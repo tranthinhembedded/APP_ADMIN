@@ -74,6 +74,10 @@ export const FILE_NAME_HEADER = "x-file-name";
 export const MAX_FILE_MB = 500;
 
 // ---- Lịch họp ----
+export const MEETING_MODES = ["meet", "in_person"] as const;
+export type MeetingMode = (typeof MEETING_MODES)[number]; // meet = Google Meet, in_person = họp trực tiếp
+export const MEETING_MODE_LABEL: Record<MeetingMode, string> = { meet: "Google Meet", in_person: "Trực tiếp" };
+export const MEETING_LOCATION_MAX = 200;
 export interface Meeting {
   id: number;
   projectId: number;
@@ -81,11 +85,13 @@ export interface Meeting {
   startsAt: string; // ISO
   minutes: number;
   attendees: string; // tên, cách nhau dấu phẩy
+  mode: MeetingMode;
   meetUrl: string; // link Google Meet, có thể trống
+  location: string; // địa điểm khi họp trực tiếp, có thể trống
   notes: string; // biên bản
   createdBy: string;
 }
-export type NewMeeting = Pick<Meeting, "title" | "startsAt" | "minutes"> & Partial<Pick<Meeting, "attendees" | "meetUrl" | "notes">>;
+export type NewMeeting = Pick<Meeting, "title" | "startsAt" | "minutes"> & Partial<Pick<Meeting, "attendees" | "mode" | "meetUrl" | "location" | "notes">>;
 export type MeetingPatch = Partial<NewMeeting>;
 
 // ---- Chat: kênh chung của từng dự án ----

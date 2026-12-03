@@ -121,6 +121,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_project_id ON chat_messages(project_id, id DESC);
   `,
+  // 6: lịch họp 2 hình thức (Google Meet / trực tiếp)
+  `
+  ALTER TABLE meetings ADD COLUMN mode TEXT NOT NULL DEFAULT 'meet' CHECK (mode IN ('meet', 'in_person'));
+  ALTER TABLE meetings ADD COLUMN location TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 export type Db = PGlite;

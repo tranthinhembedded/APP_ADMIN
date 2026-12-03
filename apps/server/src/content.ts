@@ -1,5 +1,5 @@
 // Tài liệu, file và lịch họp của dự án.
-import type { Doc, DocPatch, FileInfo, Meeting, MeetingPatch, NewMeeting } from "@app/shared";
+import type { Doc, DocPatch, FileInfo, Meeting, MeetingMode, MeetingPatch, NewMeeting } from "@app/shared";
 import type { Db } from "./db.js";
 
 const iso = (d: Date | string) => new Date(d).toISOString();
@@ -67,11 +67,11 @@ export { projectId };
 // ---------------- lịch họp ----------------
 interface MeetRow {
   id: number; project_id: number; title: string; starts_at: Date; minutes: number;
-  attendees: string; meet_url: string; notes: string; created_by: string;
+  attendees: string; mode: MeetingMode; meet_url: string; location: string; notes: string; created_by: string;
 }
 const toMeeting = (r: MeetRow): Meeting => ({
   id: r.id, projectId: r.project_id, title: r.title, startsAt: iso(r.starts_at), minutes: r.minutes,
-  attendees: r.attendees, meetUrl: r.meet_url, notes: r.notes, createdBy: r.created_by,
+  attendees: r.attendees, mode: r.mode, meetUrl: r.meet_url, location: r.location, notes: r.notes, createdBy: r.created_by,
 });
 
 export async function listMeetings(db: Db, key: string): Promise<Meeting[]> {
@@ -86,13 +86,14 @@ export async function createMeeting(db: Db, key: string, m: NewMeeting, actor: s
   const pid = await projectId(db, key);
   if (pid == null) return null;
   const r = await db.query<MeetRow>(
-    `INSERT INTO meetings (project_id, title, starts_at, minutes, attendees, meet_url, notes, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-    [pid, m.title, m.startsAt, m.minutes, m.attendees ?? "", m.meetUrl ?? "", m.notes ?? "", actor]);
+    `INSERT INTO meetings (project_id, title, starts_at, minutes, attendees, mode, meet_url, location, notes, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [pid, m.title, m.startsAt, m.minutes, m.attendees ?? "", m.mode ?? "meet", m.meetUrl ?? "", m.location ?? "", m.notes ?? "", actor]);
   return toMeeting(r.rows[0]);
 }
 const MEET_COLS: Record<keyof MeetingPatch, string> = {
-  title: "title", startsAt: "starts_at", minutes: "minutes", attendees: "attendees", meetUrl: "meet_url", notes: "notes",
+  title: "title", startsAt: "starts_at", minutes: "minutes", attendees: "attendees", mode: "mode", meetUrl: "meet_url",
+  location: "location", notes: "notes",
 };
 export async function updateMeeting(db: Db, id: number, p: MeetingPatch): Promise<Meeting | null> {
   const sets: string[] = []; const vals: unknown[] = [];
