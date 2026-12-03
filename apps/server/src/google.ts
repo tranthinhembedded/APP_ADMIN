@@ -13,7 +13,8 @@ const TOKEN_URL = process.env.APP_GOOGLE_TOKEN_URL ?? "https://oauth2.googleapis
 const REVOKE_URL = process.env.APP_GOOGLE_REVOKE_URL ?? "https://oauth2.googleapis.com/revoke";
 const API = process.env.APP_GOOGLE_API_URL ?? "https://meet.googleapis.com/v2";
 // Chỉ xin quyền tạo phòng Meet và biết email tài khoản; không xin quyền lịch, mail, Drive.
-const SCOPES = "openid email https://www.googleapis.com/auth/meetings.space.created";
+const MEET_SCOPE = "https://www.googleapis.com/auth/meetings.space.created";
+const SCOPES = `openid email ${MEET_SCOPE}`;
 const TIMEOUT = 15_000;
 
 interface Token { refreshToken: string; accessToken: string; expiresAt: number; email: string | null }
@@ -105,6 +106,11 @@ export class Google {
       grant_type: "authorization_code", code_verifier: p.verifier,
     });
     if (!t.refresh_token) throw new GoogleError("Google không trả refresh token – ngắt kết nối rồi kết nối lại");
+    // Màn đồng ý của Google cho bỏ tick từng quyền: thiếu quyền Meet thì token vô dụng, thu hồi luôn và báo rõ.
+    if (t.scope !== undefined && !t.scope.split(" ").includes(MEET_SCOPE)) {
+      await this.revoke(t.refresh_token);
+      throw new GoogleError("Chưa cho phép quyền Google Meet – kết nối lại và tick ô quyền Google Meet trên trang Google");
+    }
     this.token = {
       refreshToken: t.refresh_token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000,
       email: emailOf(t.id_token),
@@ -118,10 +124,14 @@ export class Google {
     const t = this.token;
     this.dropToken();
     this.setError(null);
-    if (t) await fetch(REVOKE_URL, {
+    if (t) await this.revoke(t.refreshToken);
+  }
+
+  private async revoke(token: string) {
+    await fetch(REVOKE_URL, {
       method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: t.refreshToken }), signal: AbortSignal.timeout(TIMEOUT),
-    }).catch(() => { /* đã xóa token trên máy, thu hồi lỗi thì thôi */ });
+      body: new URLSearchParams({ token }), signal: AbortSignal.timeout(TIMEOUT),
+    }).catch(() => { /* token trên máy đã bỏ, thu hồi lỗi thì thôi */ });
   }
 
   private async tokenCall(form: Record<string, string>) {
@@ -133,7 +143,7 @@ export class Google {
       });
     } catch { throw new GoogleError("Không kết nối được Google – kiểm tra mạng trạm chủ"); }
     const j = await r.json().catch(() => ({})) as {
-      access_token?: string; expires_in?: number; refresh_token?: string; id_token?: string; error?: string; error_description?: string;
+      access_token?: string; expires_in?: number; refresh_token?: string; id_token?: string; scope?: string; error?: string; error_description?: string;
     };
     if (!r.ok || !j.access_token) {
       if (j.error === "invalid_grant" && form.grant_type === "refresh_token") {
@@ -143,7 +153,7 @@ export class Google {
       if (j.error === "invalid_client") throw new GoogleError("Client ID hoặc Client secret không đúng");
       throw new GoogleError(`Google từ chối đăng nhập: ${j.error_description ?? j.error ?? `HTTP ${r.status}`}`);
     }
-    return j as { access_token: string; expires_in: number; refresh_token?: string; id_token?: string };
+    return j as { access_token: string; expires_in: number; refresh_token?: string; id_token?: string; scope?: string };
   }
 
   private async accessToken(): Promise<string> {
