@@ -1,0 +1,86 @@
+import type { SVGProps } from "react";
+
+type P = SVGProps<SVGSVGElement> & { size?: number };
+
+const Svg = ({ size = 16, children, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...rest}>
+    {children}
+  </svg>
+);
+
+export const IconBoard = (p: P) => (
+  <Svg {...p}><rect x="3" y="4" width="5" height="16" rx="1.5" /><rect x="10" y="4" width="5" height="11" rx="1.5" /><rect x="17" y="4" width="4" height="14" rx="1.5" /></Svg>
+);
+export const IconTimeline = (p: P) => (
+  <Svg {...p}><path d="M4 6h10" /><path d="M8 12h12" /><path d="M5 18h8" /><circle cx="14" cy="6" r="1.5" fill="currentColor" stroke="none" /><circle cx="20" cy="12" r="1.5" fill="currentColor" stroke="none" /><circle cx="13" cy="18" r="1.5" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconDocs = (p: P) => (
+  <Svg {...p}><path d="M6 3h8l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" /><path d="M14 3v5h5" /><path d="M9 13h6" /><path d="M9 17h4" /></Svg>
+);
+export const IconFiles = (p: P) => (
+  <Svg {...p}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></Svg>
+);
+export const IconMeetings = (p: P) => (
+  <Svg {...p}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M8 3v4" /><path d="M16 3v4" /><path d="M3 10h18" /><path d="M9 15h6" /></Svg>
+);
+export const IconErrors = (p: P) => (
+  <Svg {...p}><path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4.5" /><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconActivity = (p: P) => (
+  <Svg {...p}><path d="M3 12h4l2.5-6 4 12 2.5-6H21" /></Svg>
+);
+export const IconSearch = (p: P) => (
+  <Svg {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.8-3.8" /></Svg>
+);
+export const IconUserCheck = (p: P) => (
+  <Svg {...p}><circle cx="9" cy="8" r="3.5" /><path d="M3 19a6 6 0 0 1 12 0" /><path d="m16 11 2 2 4-4" /></Svg>
+);
+export const IconPlus = (p: P) => (
+  <Svg {...p}><path d="M12 5v14" /><path d="M5 12h14" /></Svg>
+);
+export const IconChevron = (p: P) => (
+  <Svg {...p}><path d="m9 6 6 6-6 6" /></Svg>
+);
+export const IconClose = (p: P) => (
+  <Svg {...p}><path d="M6 6l12 12" /><path d="M18 6 6 18" /></Svg>
+);
+export const IconCheck = (p: P) => (
+  <Svg {...p} strokeWidth={2.4}><path d="m5 12.5 4.5 4.5L19 7.5" /></Svg>
+);
+export const IconArrowLeft = (p: P) => (
+  <Svg {...p}><path d="m15 6-6 6 6 6" /></Svg>
+);
+export const IconArrowRight = (p: P) => (
+  <Svg {...p}><path d="m9 6 6 6-6 6" /></Svg>
+);
+export const IconUpload = (p: P) => (
+  <Svg {...p}><path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 20h16" /></Svg>
+);
+export const IconDownload = (p: P) => (
+  <Svg {...p}><path d="M12 4v12" /><path d="m7 11 5 5 5-5" /><path d="M4 20h16" /></Svg>
+);
+export const IconExternal = (p: P) => (
+  <Svg {...p}><path d="M14 4h6v6" /><path d="M10 14 20 4" /><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></Svg>
+);
+export const IconVideo = (p: P) => (
+  <Svg {...p}><rect x="3" y="6" width="13" height="12" rx="2" /><path d="m16 10 5-3v10l-5-3z" /></Svg>
+);
+export const IconTrash = (p: P) => (
+  <Svg {...p}><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" /></Svg>
+);
+export const IconServer = (p: P) => (
+  <Svg {...p}><rect x="3" y="4" width="18" height="6" rx="2" /><rect x="3" y="14" width="18" height="6" rx="2" /><circle cx="7" cy="7" r="0.8" fill="currentColor" stroke="none" /><circle cx="7" cy="17" r="0.8" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconLaptop = (p: P) => (
+  <Svg {...p}><rect x="4" y="5" width="16" height="11" rx="2" /><path d="M2 19h20" /></Svg>
+);
+export const IconWinMin = (p: P) => (
+  <Svg {...p} size={13}><path d="M5 12h14" /></Svg>
+);
+export const IconWinMax = (p: P) => (
+  <Svg {...p} size={13}><rect x="5" y="5" width="14" height="14" rx="2" /></Svg>
+);
+export const IconWinClose = (p: P) => (
+  <Svg {...p} size={13}><path d="M6 6l12 12" /><path d="M18 6 6 18" /></Svg>
+);

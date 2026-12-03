@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { STATUS_LABEL, type ChecklistItem, type Issue, type IssuePatch } from "@app/shared";
-import { STATUS_COLOR, STATUS_INK, fmtDateTime } from "../ui";
+import { ISSUE_STATUSES, STATUS_LABEL, type ChecklistItem, type Issue, type IssuePatch, type IssueStatus } from "@app/shared";
+import { IconCheck, IconClose } from "../icons";
+import { STATUS_COLOR, STATUS_PILL, fmtDateTime } from "../ui";
 
-/** Khung chi tiết việc bên phải board: thông tin chính + checklist việc con. */
+/** Khung chi tiết việc bên phải board/timeline: đổi trạng thái 1 chạm, thông tin chính và checklist việc con. */
 export function IssueDetail({ issue, items, onClose, onPatch, onAdd, onToggle, onRename, onRemove }: {
   issue: Issue; items: ChecklistItem[] | undefined;
   onClose: () => void;
@@ -20,10 +21,25 @@ export function IssueDetail({ issue, items, onClose, onPatch, onAdd, onToggle, o
   return (
     <aside className="detail idetail">
       <div className="dcard">
-        <div className="row"><span className="key">{issue.key}</span><div className="grow" />
-          <button className="xbtn" onClick={onClose} aria-label="Đóng chi tiết">✕</button></div>
+        <div className="row">
+          <span className="key">{issue.key}</span>
+          <span className="pill" style={STATUS_PILL[issue.status]}>{STATUS_LABEL[issue.status]}</span>
+          <div className="grow" />
+          <button className="xbtn" onClick={onClose} aria-label="Đóng chi tiết"><IconClose size={15} /></button>
+        </div>
         <h3>{issue.title}</h3>
-        <div><span className="pill" style={{ background: STATUS_COLOR[issue.status], color: STATUS_INK[issue.status] }}>{STATUS_LABEL[issue.status]}</span></div>
+        <div className="statpick" role="group" aria-label="Đổi trạng thái">
+          {ISSUE_STATUSES.map((s: IssueStatus) => {
+            const active = issue.status === s;
+            return (
+              <button key={s} className={active ? "on" : ""}
+                style={active ? { borderColor: STATUS_COLOR[s], boxShadow: `inset 0 0 0 1px ${STATUS_COLOR[s]}` } : undefined}
+                onClick={() => !active && onPatch({ status: s })}>
+                <i className="dot" style={{ background: STATUS_COLOR[s] }} />{STATUS_LABEL[s]}
+              </button>
+            );
+          })}
+        </div>
         <div className="kv kvin">
           <div>Người làm</div><TextField value={issue.assignee} placeholder="VD: An" onSave={(v) => onPatch({ assignee: v })} />
           <div>Bắt đầu</div><input type="date" className="inp" value={issue.startDate ?? ""} max={issue.dueDate ?? undefined}
@@ -35,14 +51,20 @@ export function IssueDetail({ issue, items, onClose, onPatch, onAdd, onToggle, o
       </div>
 
       <div className="dcard">
-        <div className="row"><b>Việc con</b><div className="grow" />
-          <span className={done === total && total ? "ok" : "muted"}>{done}/{total}{done === total && total ? " · XONG" : ""}</span></div>
+        <div className="row">
+          <b>Việc con</b>
+          <div className="grow" />
+          <span className={done === total && total ? "ok num" : "muted num"}>
+            {done}/{total}{done === total && total ? " · Xong" : ""}
+          </span>
+        </div>
         <div className="pbar"><i style={{ width: `${pct}%`, background: done === total && total ? "var(--good)" : "var(--acc)" }} /></div>
         <div className="checks">
           {items === undefined && <div className="muted">Đang tải…</div>}
+          {items && !items.length && <div className="muted sm" style={{ padding: "4px 0" }}>Chưa có việc con. Gõ bên dưới rồi nhấn Enter.</div>}
           {items?.map((it) => <CheckRow key={it.id} it={it} onToggle={onToggle} onRename={onRename} onRemove={onRemove} />)}
         </div>
-        <input className="inp" value={text} placeholder="VD: Đo lại tốc độ băng tải"
+        <input className="inp" value={text} placeholder="+ Thêm việc con, nhấn Enter…"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") setText("");
@@ -60,7 +82,9 @@ function CheckRow({ it, onToggle, onRename, onRemove }: {
   const save = () => { if (edit !== null && edit.trim() && edit.trim() !== it.text) onRename(it, edit.trim()); setEdit(null); };
   return (
     <div className={`crow ${it.done ? "done" : ""}`}>
-      <button className="cbox" onClick={() => onToggle(it)} aria-label={it.done ? "Bỏ đánh dấu" : "Đánh dấu xong"}>{it.done ? "✓" : ""}</button>
+      <button className="cbox" onClick={() => onToggle(it)} aria-label={it.done ? "Bỏ đánh dấu" : "Đánh dấu xong"}>
+        {it.done && <IconCheck size={13} />}
+      </button>
       <div className="grow">
         {edit !== null ? (
           <input className="inp" autoFocus value={edit} onChange={(e) => setEdit(e.target.value)} onBlur={save}
@@ -70,7 +94,7 @@ function CheckRow({ it, onToggle, onRename, onRemove }: {
         )}
         {it.done && it.doneBy && <div className="cmeta">{it.doneBy} · {it.doneAt ? fmtDateTime(it.doneAt) : ""}</div>}
       </div>
-      <button className="xbtn del" onClick={() => onRemove(it)} aria-label="Xóa việc con">✕</button>
+      <button className="xbtn del" onClick={() => onRemove(it)} aria-label="Xóa việc con"><IconClose size={13} /></button>
     </div>
   );
 }

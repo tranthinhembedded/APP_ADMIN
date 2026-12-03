@@ -1,4 +1,5 @@
 // Hàm tiện ích hiển thị dùng chung cho các màn.
+import type { CSSProperties } from "react";
 import type { ErrorSeverity, Issue, IssueStatus } from "@app/shared";
 
 export function lateDays(i: Issue): number {
@@ -27,7 +28,15 @@ export function dayLabel(iso: string): string {
 
 export const initials = (n: string) => n.trim().split(/\s+/).slice(-1)[0].slice(0, 2).toUpperCase();
 
-const AV = [["#4fc3dc", "#06222a"], ["#c4b5fd", "#1b1030"], ["#86efac", "#08210d"], ["#8b7cf6", "#15132a"], ["#fca5a5", "#2a0808"], ["#fcd34d", "#221a02"]];
+// Bảng màu avatar hài hòa nền tối tím công nghệ, tương phản cao.
+const AV = [
+  ["#38bdf8", "#071b27"],
+  ["#c4b5fd", "#180d33"],
+  ["#6ee7b7", "#062116"],
+  ["#a78bfa", "#150e2b"],
+  ["#fda4af", "#2d0911"],
+  ["#fcd34d", "#241902"],
+];
 export function avatarStyle(n: string) {
   let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   const [bg, fg] = AV[h % AV.length];
@@ -40,5 +49,24 @@ export const SEVERITY_COLOR: Record<ErrorSeverity, string> = {
 };
 
 /** Màu trạng thái việc: xám = cần làm, vàng = đang làm, tím = chờ duyệt, xanh = xong. */
-export const STATUS_COLOR: Record<IssueStatus, string> = { todo: "var(--grey)", doing: "var(--warn)", review: "var(--rev)", done: "var(--good)" };
-export const STATUS_INK: Record<IssueStatus, string> = { todo: "#fff", doing: "#1d1403", review: "#15132a", done: "#062012" };
+export const STATUS_COLOR: Record<IssueStatus, string> = {
+  todo: "var(--grey)", doing: "var(--warn)", review: "var(--rev)", done: "var(--good)",
+};
+export const STATUS_INK: Record<IssueStatus, string> = {
+  todo: "#f1effb", doing: "#1e1402", review: "#160d2d", done: "#052014",
+};
+
+/** Kiểu pill mềm (nền tint dịu + viền mảnh + chữ tương phản cao). */
+export const STATUS_PILL: Record<IssueStatus, CSSProperties> = {
+  todo: { background: "rgba(142, 139, 168, 0.16)", color: "#d5d1ea", borderColor: "rgba(142, 139, 168, 0.34)" },
+  doing: { background: "rgba(251, 191, 36, 0.14)", color: "#fcd34d", borderColor: "rgba(251, 191, 36, 0.36)" },
+  review: { background: "rgba(192, 132, 252, 0.16)", color: "#d8b4fe", borderColor: "rgba(192, 132, 252, 0.4)" },
+  done: { background: "rgba(52, 211, 153, 0.15)", color: "#6ee7b7", borderColor: "rgba(52, 211, 153, 0.36)" },
+};
+
+export const TONE_PILL = {
+  good: { background: "rgba(52, 211, 153, 0.15)", color: "#6ee7b7", borderColor: "rgba(52, 211, 153, 0.38)" },
+  warn: { background: "rgba(251, 191, 36, 0.14)", color: "#fcd34d", borderColor: "rgba(251, 191, 36, 0.38)" },
+  bad: { background: "rgba(248, 113, 113, 0.16)", color: "#fca5a5", borderColor: "rgba(248, 113, 113, 0.42)" },
+  grey: { background: "rgba(142, 139, 168, 0.15)", color: "#cbc6e2", borderColor: "rgba(142, 139, 168, 0.32)" },
+} satisfies Record<string, CSSProperties>;

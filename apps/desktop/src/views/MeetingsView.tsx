@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Meeting, MeetingPatch, NewMeeting, Project } from "@app/shared";
-import { fmtTime } from "../ui";
+import { IconArrowLeft, IconArrowRight, IconExternal, IconPlus, IconTrash, IconVideo } from "../icons";
+import { TONE_PILL, fmtTime } from "../ui";
 
 const H0 = 7, H1 = 20; // khung giờ hiển thị
 const WD = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
@@ -10,16 +11,23 @@ const ymd = (d: Date) => `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDat
 const monday = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
 const NEW_MEET = "https://meet.google.com/new";
 
-export function MeetingsView({ project, meetings, me, onCreate, onPatch, onDelete, onOpen }: {
-  project: Project; meetings: Meeting[]; me: string;
+export function MeetingsView({ project, meetings, me, focusId, onCreate, onPatch, onDelete, onOpen }: {
+  project: Project; meetings: Meeting[]; me: string; focusId?: number | null;
   onCreate: (m: NewMeeting) => Promise<Meeting | null>;
   onPatch: (id: number, p: MeetingPatch) => void;
   onDelete: (id: number) => void;
   onOpen: (url: string) => void;
 }) {
   const [shift, setShift] = useState(0);
-  const [selId, setSelId] = useState<number | null>(null);
+  const [selId, setSelId] = useState<number | null>(focusId ?? null);
   const [draft, setDraft] = useState<{ date: string; time: string } | null>(null);
+  useEffect(() => {
+    if (focusId == null) return;
+    setSelId(focusId);
+    setDraft(null);
+    const m = meetings.find((x) => x.id === focusId);
+    if (m) setShift(Math.floor((monday(new Date(m.startsAt)).getTime() - monday(new Date()).getTime()) / (7 * 86_400_000)));
+  }, [focusId, meetings]);
   const start = useMemo(() => { const m = monday(new Date()); m.setDate(m.getDate() + shift * 7); return m; }, [shift]);
   const days = Array.from({ length: 7 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
   const end = new Date(start.getTime() + 7 * 86_400_000);
@@ -38,17 +46,17 @@ export function MeetingsView({ project, meetings, me, onCreate, onPatch, onDelet
 
   return (
     <>
-      <div className="crumb"><span>{project.name}</span>/<b>Lịch họp</b></div>
+      <div className="crumb"><span>{project.name}</span><span>/</span><b>Lịch họp</b></div>
       <div className="ph">
-        <div><h2>Lịch họp</h2><div className="muted">
+        <div><h2>Lịch họp</h2><div className="muted num">
           {days[0].getDate()}/{days[0].getMonth() + 1} – {days[6].getDate()}/{days[6].getMonth() + 1}/{days[6].getFullYear()} · {inWeek.length} cuộc họp trong tuần · {upcoming.length} sắp tới</div></div>
         <div className="grow" />
         <div className="seg">
-          <div className="click" onClick={() => setShift((x) => x - 1)} aria-label="Tuần trước">←</div>
+          <div className="click" onClick={() => setShift((x) => x - 1)} aria-label="Tuần trước"><IconArrowLeft size={14} /></div>
           <div className={`click ${shift === 0 ? "on" : ""}`} onClick={() => setShift(0)}>Tuần này</div>
-          <div className="click" onClick={() => setShift((x) => x + 1)} aria-label="Tuần sau">→</div>
+          <div className="click" onClick={() => setShift((x) => x + 1)} aria-label="Tuần sau"><IconArrowRight size={14} /></div>
         </div>
-        <button className="btnp" onClick={() => openNew()}>+ Lên lịch họp</button>
+        <button className="btnp" onClick={() => openNew()}><IconPlus size={15} />Lên lịch họp</button>
       </div>
       <div className="split">
         <div className="cal">
@@ -71,7 +79,7 @@ export function MeetingsView({ project, meetings, me, onCreate, onPatch, onDelet
                     <div key={m.id} className={`mblock click ${m.id === selId ? "on" : ""} ${past ? "past" : ""}`}
                       style={{ top: `${Math.max(0, top)}%`, height: `${Math.max(3.2, (m.minutes / 60 / (H1 - H0)) * 100)}%` }}
                       onClick={(e) => { e.stopPropagation(); setDraft(null); setSelId(m.id); }}>
-                      <b>{fmtTime(m.startsAt)}</b> {m.title}
+                      <b className="num">{fmtTime(m.startsAt)}</b> {m.title}
                     </div>
                   );
                 })}
@@ -99,8 +107,8 @@ function UpcomingList({ list, onPick }: { list: Meeting[]; onPick: (id: number) 
         const t = new Date(m.startsAt);
         return (
           <div key={m.id} className="upc click" onClick={() => onPick(m.id)}>
-            <div className="muted sm">{WD[(t.getDay() + 6) % 7]} {t.getDate()}/{t.getMonth() + 1} · {fmtTime(m.startsAt)} · {m.minutes} phút</div>
-            <div className="wrap">{m.title}</div>
+            <div className="muted sm num">{WD[(t.getDay() + 6) % 7]} {t.getDate()}/{t.getMonth() + 1} · {fmtTime(m.startsAt)} · {m.minutes} phút</div>
+            <div className="wrap" style={{ fontWeight: 500, marginTop: 2 }}>{m.title}</div>
           </div>
         );
       })}
@@ -111,12 +119,12 @@ function UpcomingList({ list, onPick }: { list: Meeting[]; onPick: (id: number) 
 
 function MeetLink({ value, onChange, onOpen }: { value: string; onChange: (v: string) => void; onOpen: (u: string) => void }) {
   return (
-    <>
-      <div className="row" style={{ gap: 8 }}>
-        <input className="inp grow" value={value} onChange={(e) => onChange(e.target.value)} placeholder="VD: https://meet.google.com/abc-defg-hij" />
-        <button className="btn2" onClick={() => onOpen(NEW_MEET)} title="Mở Google Meet tạo phòng mới, copy link dán vào ô bên trái">TẠO LINK</button>
-      </div>
-    </>
+    <div className="row" style={{ gap: 8 }}>
+      <input className="inp grow" value={value} onChange={(e) => onChange(e.target.value)} placeholder="https://meet.google.com/abc-defg-hij" />
+      <button className="btn2" onClick={() => onOpen(NEW_MEET)} title="Mở Google Meet tạo phòng mới, copy link dán vào ô bên trái">
+        <IconExternal size={14} />Tạo link
+      </button>
+    </div>
   );
 }
 
@@ -140,14 +148,14 @@ function NewMeetingForm({ draft, onSubmit, onCancel, onOpen }: {
         <label>Giờ<input type="time" className="inp" value={time} onChange={(e) => setTime(e.target.value)} /></label>
       </div>
       <label>Thời lượng<div className="sevpick durpick">{DUR.map((d) => (
-        <button key={d} className={minutes === d ? "on" : ""} style={minutes === d ? { borderColor: "var(--acc)", color: "var(--ink)" } : undefined} onClick={() => setMinutes(d)}>{d} PHÚT</button>
+        <button key={d} className={minutes === d ? "on" : ""} onClick={() => setMinutes(d)}>{d} phút</button>
       ))}</div></label>
       <label>Người tham gia<input className="inp" value={attendees} onChange={(e) => setAttendees(e.target.value)} placeholder="VD: Thịnh, An, Châu" /></label>
       <label>Link Google Meet<MeetLink value={meetUrl} onChange={setMeetUrl} onOpen={onOpen} /></label>
       <div className="row" style={{ gap: 10 }}>
         <button className="btnp big grow" disabled={!ok}
-          onClick={() => onSubmit({ title: title.trim(), startsAt: new Date(`${date}T${time}:00`).toISOString(), minutes, attendees: attendees.trim(), meetUrl: meetUrl.trim() })}>LÊN LỊCH</button>
-        <button className="btn2" onClick={onCancel}>HỦY</button>
+          onClick={() => onSubmit({ title: title.trim(), startsAt: new Date(`${date}T${time}:00`).toISOString(), minutes, attendees: attendees.trim(), meetUrl: meetUrl.trim() })}>Lên lịch</button>
+        <button className="btn2" onClick={onCancel}>Hủy</button>
       </div>
     </div>
   );
@@ -163,27 +171,31 @@ function MeetingDetail({ m, me, onPatch, onDelete, onOpen }: {
   useEffect(() => setUrl(m.meetUrl), [m.meetUrl]);
   const t = new Date(m.startsAt);
   const startMs = t.getTime(), endMs = startMs + m.minutes * 60_000, nowMs = Date.now();
-  const status = nowMs > endMs ? ["ĐÃ HỌP", "var(--grey)", "#fff"] : nowMs >= startMs - 10 * 60_000 ? ["ĐANG HỌP", "var(--good)", "#062012"] : ["SẮP TỚI", "var(--warn)", "#1d1403"];
+  const status = nowMs > endMs
+    ? { label: "Đã họp", style: TONE_PILL.grey }
+    : nowMs >= startMs - 10 * 60_000
+      ? { label: "Đang họp", style: TONE_PILL.good }
+      : { label: "Sắp tới", style: TONE_PILL.warn };
   return (
     <div className="dcard dform0">
-      <div className="row"><span className="pill" style={{ background: status[1], color: status[2] }}>{status[0]}</span><div className="grow" />
+      <div className="row"><span className="pill" style={status.style}>{status.label}</span><div className="grow" />
         <span className="muted sm">{m.createdBy === me ? "Bạn" : m.createdBy} tạo</span></div>
       <h3>{m.title}</h3>
       <div className="kv">
-        <div>Thời gian</div><div>{WD[(t.getDay() + 6) % 7]} {t.getDate()}/{t.getMonth() + 1}/{t.getFullYear()} · {fmtTime(m.startsAt)} · {m.minutes} phút</div>
+        <div>Thời gian</div><div className="num">{WD[(t.getDay() + 6) % 7]} {t.getDate()}/{t.getMonth() + 1}/{t.getFullYear()} · {fmtTime(m.startsAt)} · {m.minutes} phút</div>
         <div>Tham gia</div><div>{m.attendees || "—"}</div>
       </div>
       {m.meetUrl
-        ? <button className="btng big" onClick={() => onOpen(m.meetUrl)}>VÀO HỌP</button>
+        ? <button className="btng big" onClick={() => onOpen(m.meetUrl)}><IconVideo size={17} />Vào Google Meet</button>
         : <label>Link Google Meet<MeetLink value={url} onChange={setUrl} onOpen={onOpen} />
-            {url.startsWith("https://") && <button className="btn2" onClick={() => onPatch({ meetUrl: url.trim() })}>LƯU LINK</button>}</label>}
+            {url.startsWith("https://") && <button className="btn2" onClick={() => onPatch({ meetUrl: url.trim() })}>Lưu link</button>}</label>}
       <label>Biên bản họp<textarea className="inp" rows={7} value={notes} onChange={(e) => setNotes(e.target.value)}
         onBlur={() => notes !== m.notes && onPatch({ notes })} placeholder={"VD:\n- Chốt ngưỡng 0,47\n- An viết tài liệu lắp đặt trước 07/12"} /></label>
       <div className="row" style={{ gap: 8 }}>
         <div className="grow" />
         {confirmDel
-          ? <><button className="btnbad" onClick={onDelete}>XÁC NHẬN HỦY HỌP</button><button className="btn2" onClick={() => setConfirmDel(false)}>KHÔNG</button></>
-          : <button className="btn2" onClick={() => setConfirmDel(true)}>Hủy cuộc họp</button>}
+          ? <><button className="btnbad" onClick={onDelete}>Xác nhận hủy họp</button><button className="btn2" onClick={() => setConfirmDel(false)}>Không</button></>
+          : <button className="btn2" onClick={() => setConfirmDel(true)}><IconTrash size={14} />Hủy cuộc họp</button>}
       </div>
     </div>
   );
