@@ -11,7 +11,7 @@ Phần mềm quản lý dự án cho team (tiến độ, tài liệu, chat, Goog
 | `packages/shared` | Kiểu dữ liệu dùng chung giữa app và server |
 | `docs/ui-sketch` | Phác thảo giao diện đã duyệt |
 
-Chạy demo 2 người qua Tailscale: [docs/HUONG_DAN_DEMO.md](docs/HUONG_DAN_DEMO.md). Quy trình cùng sửa code: [CONTRIBUTING.md](CONTRIBUTING.md). Kế hoạch khi có máy server riêng (mạng nội bộ + WireGuard): [docs/TRIEN_KHAI_SERVER.md](docs/TRIEN_KHAI_SERVER.md).
+Chạy demo 2 người qua Tailscale: [docs/HUONG_DAN_DEMO.md](docs/HUONG_DAN_DEMO.md). Quy trình cùng sửa code: [CONTRIBUTING.md](CONTRIBUTING.md). Kế hoạch khi có máy server riêng (mạng nội bộ + WireGuard): [docs/TRIEN_KHAI_SERVER.md](docs/TRIEN_KHAI_SERVER.md). Kết nối Google để tự tạo phòng Meet: [docs/HUONG_DAN_GOOGLE_MEET.md](docs/HUONG_DAN_GOOGLE_MEET.md).
 
 ## Mô hình chạy giai đoạn thử
 
@@ -71,3 +71,4 @@ $env:APP_DATA_DIR="data"; npm run dev:server
 | `APP_BACKUP_DIR` | (trống = tắt) | Thư mục sao lưu |
 | `APP_BACKUP_EVERY_MIN` | 30 | Chu kỳ sao lưu khi có thay đổi |
 | `APP_BACKUP_KEEP` | 30 | Số bản sao lưu giữ lại |
+| `APP_GOOGLE_DIR` | `<APP_DATA_DIR>-google` | Thư mục token và OAuth client Google, ngoài bản sao lưu |
