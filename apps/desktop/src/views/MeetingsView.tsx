@@ -92,8 +92,8 @@ export function MeetingsView({ project, meetings, me, focusId, onCreate, onPatch
                       <div className="row" style={{ gap: 4 }}>
                         {inPerson ? <IconMapPin size={11} /> : <IconVideo size={11} />}
                         <b className="num">{fmtTime(m.startsAt)}</b>
-                        <span className="ell">{m.title}</span>
                       </div>
+                      <div className="wrap" style={{ fontSize: 11.5, lineHeight: 1.28 }}>{m.title}</div>
                     </div>
                   );
                 })}
