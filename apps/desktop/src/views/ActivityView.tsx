@@ -44,13 +44,18 @@ export function activityText(a: Activity): string {
 
 const KIND_COLOR = (a: Activity) =>
   a.action === "error.fixed" || a.action === "check.done" ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)"
+  : a.action.startsWith("repo") ? "var(--tech)"
   : /^(doc|file|meeting|project)/.test(a.action) ? "var(--lav)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
 
-type Kind = "all" | "issue" | "error" | "other";
+type Kind = "all" | "issue" | "error" | "code" | "other";
 
 export function ActivityView({ project, activity }: { project: Project; activity: Activity[] }) {
   const [kind, setKind] = useState<Kind>("all");
-  const group = (a: Activity): Kind => a.action.startsWith("issue") || a.action.startsWith("check") ? "issue" : a.action.startsWith("error") ? "error" : "other";
+  const group = (a: Activity): Kind =>
+    a.action.startsWith("issue") || a.action.startsWith("check") ? "issue"
+    : a.action.startsWith("error") ? "error"
+    : a.action.startsWith("repo") ? "code"
+    : "other";
   const list = activity.filter((a) => kind === "all" || group(a) === kind);
   const groups: [string, Activity[]][] = [];
   for (const a of list) {
@@ -65,7 +70,7 @@ export function ActivityView({ project, activity }: { project: Project; activity
         <div><h2>Nhật ký hoạt động</h2><div className="muted num">{activity.length} hoạt động</div></div>
         <div className="grow" />
         <div className="seg">
-          {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"], ["other", "Tài liệu, file, họp"]] as const).map(([k, l]) => (
+          {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"], ["code", "Mã nguồn"], ["other", "Tài liệu, file, họp"]] as const).map(([k, l]) => (
             <div key={k} className={`click ${kind === k ? "on" : ""}`} onClick={() => setKind(k)}>{l}</div>
           ))}
         </div>
@@ -79,7 +84,7 @@ export function ActivityView({ project, activity }: { project: Project; activity
                 <span className="ftime">{fmtTime(a.createdAt)}</span>
                 <i className="dot" style={{ background: KIND_COLOR(a) }} />
                 <span className="av sm" style={avatarStyle(a.actor)}>{initials(a.actor)}</span>
-                <span className="grow wrap"><b>{a.actor}</b> {activityText(a)}{a.detail.title && <span className="muted"> · {a.detail.title}</span>}</span>
+                <span className="grow wrap"><b>{a.actor}</b> {activityText(a)}{a.detail.title && !a.action.startsWith("repo") && <span className="muted"> · {a.detail.title}</span>}</span>
               </div>
             ))}
           </section>

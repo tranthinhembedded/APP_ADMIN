@@ -7,14 +7,14 @@ import {
   type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
-  type Issue, type IssueStatus, type NewErrorLog, type Project,
+  type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, openExternal, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, openExternal, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import {
-  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
   IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, otherMember, sortConversations } from "./ui";
@@ -28,18 +28,20 @@ import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
 import { ChatView } from "./views/ChatView";
+import { CodeView, type CodeFocus } from "./views/CodeView";
 import { ConversationView } from "./views/ConversationView";
 import { NewConversationDialog } from "./views/NewConversation";
 
-type View = "board" | "timeline" | "chat" | "docs" | "files" | "meetings" | "errors" | "activity";
-const VIEWS: View[] = ["board", "timeline", "chat", "docs", "files", "meetings", "errors", "activity"];
+type View = "board" | "timeline" | "chat" | "code" | "docs" | "files" | "meetings" | "errors" | "activity";
+const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "files", "meetings", "errors", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  board: "Board", timeline: "Timeline", chat: "Chat", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
+  board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   board: <IconBoard size={15} />,
   timeline: <IconTimeline size={15} />,
   chat: <IconChat size={15} />,
+  code: <IconCode size={15} />,
   docs: <IconDocs size={15} />,
   files: <IconFiles size={15} />,
   meetings: <IconMeetings size={15} />,
@@ -151,6 +153,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [gitVersion, setGitVersion] = useState<string | null | undefined>(undefined);
+  const [repoRev, setRepoRev] = useState({ repoId: 0, seq: 0 });
+  const [focusCode, setFocusCode] = useState<CodeFocus | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatMore, setChatMore] = useState(false); // còn tin cũ hơn chưa tải
   // Tin cuối đã xem của dự án đang mở, lưu trên máy để tắt app mở lại vẫn biết tin nào chưa đọc.
@@ -201,7 +207,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   useEffect(() => {
     if (link !== "online") return;
-    api<HealthInfo>(base, "/api/health").then((h) => setFilesDir(h.filesDir ?? null)).catch(() => {});
+    api<HealthInfo>(base, "/api/health").then((h) => {
+      setFilesDir(h.filesDir ?? null);
+      setGitVersion(h.git ?? null);
+    }).catch(() => {});
     api<GoogleStatus>(base, "/api/google/status").then(setGoogle).catch(() => {});
     if (cfg.role !== "member" || !inTauri) return;
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
@@ -264,9 +273,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
-    // Trạm chủ bản cũ chưa có chat: bỏ qua, các màn khác vẫn chạy.
-    const cm = await api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []);
+    // Trạm chủ bản cũ chưa có chat/mã nguồn: bỏ qua, các màn khác vẫn chạy.
+    const [cm, rs] = await Promise.all([
+      api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []),
+      code.listRepos(base, key).catch(() => []),
+    ]);
     setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
+    setRepos(rs);
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -385,6 +398,12 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (ev.type === "activity.added") {
       setActivity((list) => ev.activity.projectId !== projectId.current || list.some((a) => a.id === ev.activity.id)
         ? list : [ev.activity, ...list]);
+    }
+    if (ev.type === "repo.upserted") {
+      if (mine(ev.repo.projectId)) {
+        setRepos((list) => upsert(list, ev.repo).sort((a, b) => a.name.localeCompare(b.name)));
+      }
+      setRepoRev((r) => ({ repoId: ev.repo.id, seq: r.seq + 1 }));
     }
   }, (s) => {
     setLink(s);
@@ -652,8 +671,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
-    return it ? <IssueDetail issue={it} items={checklists[it.id]} onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
-      onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck} /> : null;
+    return it ? <IssueDetail issue={it} items={checklists[it.id]} base={base} repoRev={repoRev.seq}
+      onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
+      onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck}
+      onOpenCode={(repoId, commitSha, ref) => {
+        setFocusCode((f) => ({ repoId, commitSha, ref, seq: (f?.seq ?? 0) + 1 }));
+        setView("code");
+      }} /> : null;
   };
   const viewSwitch = (
     <div className="seg">
@@ -734,6 +758,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                               {VIEW_ICON[v]}
                               <span>{VIEW_LABEL[v]}</span>
                               {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                              {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
                               {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
                               {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
                               {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
@@ -837,6 +862,12 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={cfg.userName} issues={issues}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }} />
+            : view === "code" ? <CodeView project={project} repos={repos} base={base} gitVersion={gitVersion}
+                isHost={cfg.role === "host"} lanIp={ip} tsIp={tsIp} issues={issues}
+                canEditNow={link === "online" && !versionGap} repoRev={repoRev} focus={focusCode}
+                onRepoCreated={(r) => setRepos((l) => upsert(l, r).sort((a, b) => a.name.localeCompare(b.name)))}
+                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
+                onOpenExternal={open} onFlash={flash} />
             : view === "docs" ? <DocsView project={project} docs={docs} me={cfg.userName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} />
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
                 canEdit={canEdit} onDelete={deleteFile} onFlash={flash}

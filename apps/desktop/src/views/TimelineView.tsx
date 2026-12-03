@@ -27,13 +27,13 @@ function range(scale: Scale, shift: number): Date[] {
   return Array.from({ length: n }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
 }
 
-// Màu thanh dịu mắt, có viền mảnh ánh sắc theo trạng thái: xám = cần làm, vàng = đang làm, tím = chờ duyệt, xanh = xong, đỏ = trễ.
+// Màu thanh dịu mắt, có viền mảnh ánh sắc theo trạng thái: xám = cần làm, vàng = đang làm, blurple = chờ duyệt, xanh = xong, đỏ = trễ.
 const BAR: Record<string, [string, string, string]> = {
-  todo: ["rgba(142, 139, 168, 0.22)", "#dcd8f0", "rgba(142, 139, 168, 0.4)"],
-  doing: ["rgba(251, 191, 36, 0.22)", "#fde68a", "rgba(251, 191, 36, 0.45)"],
-  review: ["rgba(155, 124, 255, 0.28)", "#e9d5ff", "rgba(192, 132, 252, 0.5)"],
-  done: ["rgba(52, 211, 153, 0.22)", "#a7f3d0", "rgba(52, 211, 153, 0.44)"],
-  late: ["rgba(248, 113, 113, 0.26)", "#fecaca", "rgba(248, 113, 113, 0.52)"],
+  todo: ["rgba(148, 163, 184, 0.22)", "#E2E8F0", "rgba(148, 163, 184, 0.38)"],
+  doing: ["rgba(240, 178, 50, 0.22)", "#FDE68A", "rgba(240, 178, 50, 0.45)"],
+  review: ["rgba(88, 101, 242, 0.28)", "#DCE1FF", "rgba(88, 101, 242, 0.52)"],
+  done: ["rgba(35, 165, 90, 0.24)", "#8CE8B2", "rgba(35, 165, 90, 0.46)"],
+  late: ["rgba(242, 63, 67, 0.26)", "#FFC2C4", "rgba(242, 63, 67, 0.52)"],
 };
 
 export function TimelineView({ project, issues, selected, onSelect, onCreate, detail, viewSwitch, filterChip }: {

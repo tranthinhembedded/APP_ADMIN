@@ -28,14 +28,14 @@ export function dayLabel(iso: string): string {
 
 export const initials = (n: string) => n.trim().split(/\s+/).slice(-1)[0].slice(0, 2).toUpperCase();
 
-// Bảng màu avatar hài hòa nền tối tím công nghệ, tương phản cao.
+// Bảng màu avatar hài hòa nền tối xanh navy → teal, tương phản cao.
 const AV = [
   ["#38bdf8", "#071b27"],
-  ["#c4b5fd", "#180d33"],
-  ["#6ee7b7", "#062116"],
-  ["#a78bfa", "#150e2b"],
-  ["#fda4af", "#2d0911"],
-  ["#fcd34d", "#241902"],
+  ["#8ea1f8", "#0d1333"],
+  ["#34d399", "#052014"],
+  ["#2dd4bf", "#042320"],
+  ["#fb7185", "#2d0911"],
+  ["#f0b232", "#241902"],
 ];
 export function avatarStyle(n: string) {
   let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) >>> 0;
@@ -43,32 +43,52 @@ export function avatarStyle(n: string) {
   return { background: bg, color: fg };
 }
 
-/** Màu mức độ lỗi: đỏ = nghiêm trọng, vàng = cao, tím = trung bình, xám = thấp. Luôn đi kèm chữ. */
+/** Thời gian tương đối gọn bằng tiếng Việt (VD: "vừa xong", "5 phút trước", "2 giờ trước"). */
+export function fmtRelativeTime(iso: string): string {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const sec = Math.floor((Date.now() - t) / 1000);
+  if (sec < 45) return "vừa xong";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} phút trước`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} giờ trước`;
+  const day = Math.floor(hr / 24);
+  if (day < 30) return `${day} ngày trước`;
+  const mon = Math.floor(day / 30);
+  if (mon < 12) return `${mon} tháng trước`;
+  return `${Math.floor(day / 365)} năm trước`;
+}
+
+export const fmtBytes = (b: number) =>
+  b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1).replace(/\.0$/, "")} KB` : `${(b / 1048576).toFixed(2)} MB`;
+
+/** Màu mức độ lỗi: đỏ = nghiêm trọng, vàng = cao, blurple = trung bình, xám = thấp. Luôn đi kèm chữ. */
 export const SEVERITY_COLOR: Record<ErrorSeverity, string> = {
   critical: "var(--bad)", high: "var(--warn)", medium: "var(--rev)", low: "var(--grey)",
 };
 
-/** Màu trạng thái việc: xám = cần làm, vàng = đang làm, tím = chờ duyệt, xanh = xong. */
+/** Màu trạng thái việc: xám = cần làm, vàng = đang làm, blurple = chờ duyệt, xanh = xong. */
 export const STATUS_COLOR: Record<IssueStatus, string> = {
   todo: "var(--grey)", doing: "var(--warn)", review: "var(--rev)", done: "var(--good)",
 };
 export const STATUS_INK: Record<IssueStatus, string> = {
-  todo: "#f1effb", doing: "#1e1402", review: "#160d2d", done: "#052014",
+  todo: "#F2F3F5", doing: "#1e1402", review: "#ffffff", done: "#052014",
 };
 
 /** Kiểu pill mềm (nền tint dịu + viền mảnh + chữ tương phản cao). */
 export const STATUS_PILL: Record<IssueStatus, CSSProperties> = {
-  todo: { background: "rgba(142, 139, 168, 0.16)", color: "#d5d1ea", borderColor: "rgba(142, 139, 168, 0.34)" },
-  doing: { background: "rgba(251, 191, 36, 0.14)", color: "#fcd34d", borderColor: "rgba(251, 191, 36, 0.36)" },
-  review: { background: "rgba(192, 132, 252, 0.16)", color: "#d8b4fe", borderColor: "rgba(192, 132, 252, 0.4)" },
-  done: { background: "rgba(52, 211, 153, 0.15)", color: "#6ee7b7", borderColor: "rgba(52, 211, 153, 0.36)" },
+  todo: { background: "rgba(148, 163, 184, 0.16)", color: "#D6DCE5", borderColor: "rgba(148, 163, 184, 0.3)" },
+  doing: { background: "rgba(240, 178, 50, 0.16)", color: "#F7C96B", borderColor: "rgba(240, 178, 50, 0.36)" },
+  review: { background: "rgba(88, 101, 242, 0.2)", color: "#B8C0FF", borderColor: "rgba(88, 101, 242, 0.44)" },
+  done: { background: "rgba(35, 165, 90, 0.18)", color: "#6CE09C", borderColor: "rgba(35, 165, 90, 0.38)" },
 };
 
 export const TONE_PILL = {
-  good: { background: "rgba(52, 211, 153, 0.15)", color: "#6ee7b7", borderColor: "rgba(52, 211, 153, 0.38)" },
-  warn: { background: "rgba(251, 191, 36, 0.14)", color: "#fcd34d", borderColor: "rgba(251, 191, 36, 0.38)" },
-  bad: { background: "rgba(248, 113, 113, 0.16)", color: "#fca5a5", borderColor: "rgba(248, 113, 113, 0.42)" },
-  grey: { background: "rgba(142, 139, 168, 0.15)", color: "#cbc6e2", borderColor: "rgba(142, 139, 168, 0.32)" },
+  good: { background: "rgba(35, 165, 90, 0.18)", color: "#6CE09C", borderColor: "rgba(35, 165, 90, 0.38)" },
+  warn: { background: "rgba(240, 178, 50, 0.16)", color: "#F7C96B", borderColor: "rgba(240, 178, 50, 0.36)" },
+  bad: { background: "rgba(242, 63, 67, 0.18)", color: "#FF9B9D", borderColor: "rgba(242, 63, 67, 0.42)" },
+  grey: { background: "rgba(148, 163, 184, 0.15)", color: "#CBD5E1", borderColor: "rgba(148, 163, 184, 0.3)" },
 } satisfies Record<string, CSSProperties>;
 
 /** Tên người kia trong chat cá nhân 1-1. */
