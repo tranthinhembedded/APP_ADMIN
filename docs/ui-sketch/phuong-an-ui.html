@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>APP ADMIN – Phác thảo giao diện (bảng màu than chì – tím)</title>
+<style>
+  :root {
+    --bg: #1d1d22;        /* nền vùng làm việc */
+    --side: #16161a;      /* thanh trái, thanh tiêu đề */
+    --sel: #2a2a32;       /* mục đang chọn */
+    --card: #29283a;      /* khung ánh tím */
+    --card2: #232230;     /* khung phụ */
+    --cardg: #232c2a;     /* khung ánh xanh (họp, đạt) */
+    --line: #3b3852;      /* viền oải hương */
+    --lineg: #36544a;
+    --split: #44406a;     /* đường chia thanh trái */
+    --ink: #e6e6ef;
+    --muted: #8b8ba3;
+    --lav: #8a83d6;       /* chữ phụ tím, link */
+    --acc: #8b7cf6;       /* nhấn chính */
+    --code: #2f2e3e;
+    --good: #3ecf6e; --warn: #f0b43c; --bad: #ef5350; --grey: #6f6f86; --rev: #a99cf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0f0f12; font-family: "Segoe UI", "DejaVu Sans", Arial, sans-serif; color: var(--ink); padding: 24px; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .note { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+  .label { font-size: 16px; font-weight: 700; margin: 26px 0 8px; }
+  .label span { font-weight: 400; color: var(--muted); font-size: 14px; }
+  .sw { display: flex; gap: 10px; flex-wrap: wrap; margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+  .sw div { display: flex; align-items: center; gap: 6px; }
+  .sw i { width: 18px; height: 18px; border-radius: 4px; border: 1px solid #555; display: inline-block; }
+
+  .frame { width: 1280px; height: 760px; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); border: 1px solid #333; }
+  .row { display: flex; align-items: center; }
+  .grow { flex: 1; min-width: 0; }
+  .nw, .tag, .chip, .seg div, .st, .late { white-space: nowrap; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .av { width: 24px; height: 24px; border-radius: 50%; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+  /* thanh tiêu đề + tab */
+  .title { height: 42px; display: flex; background: var(--side); border-bottom: 1px solid var(--line); }
+  .brandbox { width: 248px; border-right: 1px solid var(--split); padding: 0 16px; gap: 10px; font-weight: 800; font-size: 16px; }
+  .logo { width: 22px; height: 22px; border-radius: 6px; background: var(--acc); color: #15132a; font-size: 13px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; }
+  .tabs { display: flex; align-items: flex-end; padding: 0 10px; gap: 4px; }
+  .tabx { height: 34px; padding: 0 14px; display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; }
+  .tabx.on { background: var(--bg); color: var(--ink); border-color: var(--line); margin-bottom: -1px; }
+  .tabx .x { font-size: 12px; color: var(--muted); }
+  .win { gap: 26px; padding: 0 18px; color: var(--muted); font-size: 15px; }
+
+  /* thanh trái */
+  .side { width: 248px; background: var(--side); border-right: 1px solid var(--split); display: flex; flex-direction: column; font-size: 14px; }
+  .search { margin: 12px; border: 1px solid #55508a; border-radius: 6px; padding: 7px 10px; color: var(--muted); font-size: 13.5px; }
+  .it { padding: 7px 14px; margin: 0 6px; border-radius: 6px; display: flex; align-items: center; gap: 8px; }
+  .it.on { background: var(--sel); }
+  .it .r { margin-left: auto; font-size: 11px; letter-spacing: 1px; color: var(--muted); }
+  .sub { padding-left: 34px; }
+  .chev { color: var(--muted); font-size: 11px; width: 10px; }
+  .sec { color: var(--muted); font-size: 11.5px; letter-spacing: 1px; padding: 12px 20px 4px; }
+  .badge { margin-left: auto; background: var(--bad); color: #fff; border-radius: 9px; font-size: 11px; padding: 0 7px; font-weight: 700; }
+  .me { margin-top: auto; border-top: 1px solid var(--line); padding: 10px 14px; gap: 10px; }
+  .me .lv { color: var(--lav); font-size: 12.5px; }
+
+  .body { flex: 1; display: flex; min-height: 0; }
+  .main { flex: 1; padding: 12px 16px; display: flex; flex-direction: column; min-width: 0; }
+  .crumb { color: var(--muted); font-size: 13.5px; margin-bottom: 10px; gap: 8px; }
+  .crumb b { color: var(--ink); font-weight: 600; }
+  .ph { gap: 12px; margin-bottom: 12px; }
+  .ph h2 { font-size: 19px; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; font-size: 13px; }
+  .seg div { padding: 6px 12px; color: var(--muted); }
+  .seg .on { background: var(--sel); color: var(--ink); font-weight: 600; }
+  .btnp { background: var(--acc); color: #15132a; font-weight: 700; font-size: 13px; padding: 7px 12px; border-radius: 7px; white-space: nowrap; }
+
+  /* board */
+  .cols { flex: 1; display: flex; gap: 10px; min-height: 0; }
+  .col { flex: 1; background: var(--card2); border: 1px solid #2c2b3a; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 7px; }
+  .ch { font-size: 12px; font-weight: 700; letter-spacing: .5px; white-space: nowrap; padding: 4px 4px 6px; gap: 7px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; font-size: 13.5px; }
+  .card.sel { border-color: var(--acc); }
+  .card .t { margin: 3px 0 7px; line-height: 1.35; }
+  .key { font-size: 12px; font-weight: 600; color: var(--lav); }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--code); color: var(--muted); }
+  .late { color: var(--bad); font-weight: 700; font-size: 12px; }
+
+  /* chat */
+  .chat { width: 330px; background: var(--side); border-left: 1px solid var(--line); display: flex; flex-direction: column; font-size: 13.5px; }
+  .chat .hd { height: 44px; border-bottom: 1px solid var(--line); padding: 0 14px; font-weight: 700; gap: 8px; }
+  .msgs { flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+  .msg .n { font-weight: 700; font-size: 13px; }
+  .msg .n span { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 6px; }
+  .msg div:last-child { line-height: 1.4; }
+  .chip { display: inline-block; background: var(--code); border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 600; font-family: Consolas, "DejaVu Sans Mono", monospace; }
+  .meet { background: var(--cardg); border: 1px solid var(--lineg); border-radius: 10px; padding: 10px 12px; }
+  .btng { background: var(--good); color: #062012; font-weight: 700; font-size: 13px; padding: 6px 12px; border-radius: 6px; display: inline-block; }
+  .input { margin: 10px 12px 12px; background: var(--card2); border: 1px solid #2c2b3a; border-radius: 10px; padding: 12px; color: var(--muted); }
+
+  /* thanh trạng thái */
+  .status { height: 28px; background: var(--side); border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); padding: 0 14px; gap: 22px; }
+  .status span { display: inline-flex; align-items: center; gap: 6px; }
+
+  /* timeline */
+  .gantt { flex: 1; background: var(--card2); border: 1px solid #2c2b3a; border-radius: 10px; display: grid; grid-template-columns: 290px 1fr; min-height: 0; overflow: hidden; }
+  .gl { border-right: 1px solid var(--line); }
+  .gh { height: 44px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  .gr { height: 38px; border-bottom: 1px solid #2c2b3a; font-size: 13px; padding: 0 12px; gap: 8px; position: relative; }
+  .gr.grp { background: #1f1e29; font-weight: 700; font-size: 12px; letter-spacing: 1px; color: var(--lav); }
+  .days { display: grid; grid-template-columns: repeat(14, 1fr); height: 100%; }
+  .days div { border-left: 1px solid #2c2b3a; font-size: 11px; text-align: center; padding-top: 6px; line-height: 1.35; }
+  .days .we { background: #1f1e29; }
+  .days .td { color: var(--acc); font-weight: 700; }
+  .gbar { position: absolute; top: 8px; height: 22px; border-radius: 5px; font-size: 11px; font-weight: 700; padding: 3px 7px; white-space: nowrap; overflow: hidden; z-index: 2; }
+  .today { position: absolute; top: 44px; bottom: 0; width: 2px; background: var(--acc); }
+  .ms { position: absolute; top: 44px; bottom: 0; border-left: 2px dashed var(--good); }
+  .ms span { position: absolute; bottom: 8px; right: 6px; font-size: 11px; color: var(--good); font-weight: 700; white-space: nowrap; }
+
+  /* chi tiết task */
+  .detail { width: 340px; background: var(--side); border-left: 1px solid var(--line); padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; }
+  .dcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .st { display: inline-block; padding: 4px 10px; border-radius: 5px; font-weight: 800; font-size: 12px; letter-spacing: 1px; }
+  .kv { display: grid; grid-template-columns: 92px 1fr; row-gap: 7px; }
+  .kv div:nth-child(odd) { color: var(--muted); }
+  .pass { color: var(--good); font-weight: 800; font-size: 20px; }
+  .rail { width: 56px; background: var(--side); border-right: 1px solid var(--split); display: flex; flex-direction: column; align-items: center; padding-top: 12px; gap: 6px; }
+  .rail div { width: 40px; height: 36px; border-radius: 7px; color: var(--muted); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .rail .on { background: var(--sel); color: var(--acc); }
+</style>
+</head>
+<body>
+<h1>APP ADMIN – Phác thảo giao diện</h1>
+<div class="note">Bảng màu than chì – tím theo ảnh mẫu. Màu trạng thái giữ quy ước: xanh = xong, vàng = đang làm, đỏ = trễ, xám = chưa làm, tím = chờ duyệt; luôn có chữ đi kèm. Khung 1280×760, kích thước tối thiểu của app.</div>
+<div class="sw">
+  <div><i style="background:#1d1d22"></i>Nền #1d1d22</div>
+  <div><i style="background:#16161a"></i>Thanh trái #16161a</div>
+  <div><i style="background:#29283a"></i>Khung #29283a</div>
+  <div><i style="background:#3b3852"></i>Viền #3b3852</div>
+  <div><i style="background:#e6e6ef"></i>Chữ #e6e6ef</div>
+  <div><i style="background:#8b7cf6"></i>Nhấn #8b7cf6</div>
+  <div><i style="background:#3ecf6e"></i>Xanh #3ecf6e</div>
+  <div><i style="background:#f0b43c"></i>Vàng #f0b43c</div>
+  <div><i style="background:#ef5350"></i>Đỏ #ef5350</div>
+</div>
+
+<!-- ============ MÀN 1 ============ -->
+<div class="label">Màn 1. Board sprint + chat dự án <span>– tab mở nhiều mục như trình duyệt, cây dự án bên trái, thanh trạng thái trạm chủ dưới cùng</span></div>
+<div class="frame">
+  <div class="title">
+    <div class="brandbox row"><span class="logo">A</span>APP ADMIN</div>
+    <div class="tabs">
+      <div class="tabx on">DemSP · Board <span class="x">✕</span></div>
+      <div class="tabx">Hướng dẫn lắp đặt</div>
+      <div class="tabx">Kiểm vải · Timeline</div>
+      <div class="tabx">+</div>
+    </div>
+    <div class="grow"></div>
+    <div class="win row"><span>—</span><span>☐</span><span>✕</span></div>
+  </div>
+  <div class="body">
+    <div class="side">
+      <div class="search">Tìm task, tài liệu, tin nhắn, file…</div>
+      <div class="it">Việc của tôi <span class="r" style="letter-spacing:0">7</span></div>
+      <div class="it">Thông báo <span class="badge">3</span></div>
+      <div class="sec">DỰ ÁN</div>
+      <div class="it"><span class="chev">⌄</span>DemSP</div>
+      <div class="it sub on">Board <span class="r">SPRINT 4</span></div>
+      <div class="it sub">Timeline</div>
+      <div class="it sub">Tài liệu <span class="r">12</span></div>
+      <div class="it sub">File Drive</div>
+      <div class="it sub">Lịch họp</div>
+      <div class="it"><span class="chev">›</span>TNM_KIEMVAI</div>
+      <div class="it"><span class="chev">›</span>CAM360</div>
+      <div class="sec">KÊNH</div>
+      <div class="it"># demsp <span class="r" style="color:var(--acc);letter-spacing:0">2</span></div>
+      <div class="it"># chung</div>
+      <div class="me row"><span class="av" style="background:var(--acc);color:#15132a">TH</span><div class="grow">Thịnh <span class="lv">· Quản trị</span></div></div>
+    </div>
+    <div class="main">
+      <div class="crumb row"><span>←</span><span>→</span><span>DemSP</span>/<b>Sprint 4</b></div>
+      <div class="ph row">
+        <div><h2>Sprint 4</h2><div class="muted">25/11 – 08/12 · còn 5 ngày · 12/20 việc</div></div>
+        <div class="grow"></div>
+        <div class="seg"><div class="on">Board</div><div>Danh sách</div><div>Timeline</div><div>Lịch</div></div>
+        <div class="btnp">+ Tạo việc</div>
+      </div>
+      <div class="cols">
+        <div class="col">
+          <div class="ch row" style="color:var(--muted)"><span class="dot" style="background:var(--grey)"></span>CẦN LÀM<span class="grow"></span>4</div>
+          <div class="card"><div class="key">DSP-21</div><div class="t">Viết tài liệu lắp đặt cho khách</div><div class="row" style="gap:6px"><span class="tag">Tài liệu</span><div class="grow"></div><span class="muted nw" style="font-size:12px">07/12</span><span class="av" style="background:#4fc3dc;color:#06222a">AN</span></div></div>
+          <div class="card"><div class="key">DSP-22</div><div class="t">Đặt mua camera Hikrobot dự phòng</div><div class="row" style="gap:6px"><span class="tag">BOM</span><div class="grow"></div><span class="muted nw" style="font-size:12px">05/12</span><span class="av" style="background:#c4b5fd;color:#1b1030">BÌ</span></div></div>
+        </div>
+        <div class="col">
+          <div class="ch row" style="color:var(--warn)"><span class="dot" style="background:var(--warn)"></span>ĐANG LÀM<span class="grow"></span>3</div>
+          <div class="card sel"><div class="key">DSP-14</div><div class="t">Hiệu chỉnh ngưỡng đếm camera 2</div><div class="row" style="gap:6px"><span class="tag">Vision</span><div class="grow"></div><span class="muted nw" style="font-size:12px">04/12</span><span class="av" style="background:var(--acc);color:#15132a">TH</span></div></div>
+          <div class="card" style="border-color:#6a3b44"><div class="key">DSP-17</div><div class="t">Driver CAN cho board STM32 băng tải</div><div class="row" style="gap:6px"><span class="tag">Firmware</span><div class="grow"></div><span class="late">TRỄ 1 NGÀY</span><span class="av" style="background:#86efac;color:#08210d">CH</span></div></div>
+        </div>
+        <div class="col">
+          <div class="ch row" style="color:var(--rev)"><span class="dot" style="background:var(--rev)"></span>CHỜ DUYỆT<span class="grow"></span>1</div>
+          <div class="card"><div class="key">DSP-12</div><div class="t">Vẽ PCB nguồn 24 V rev B</div><div class="row" style="gap:6px"><span class="tag">PCB</span><div class="grow"></div><span class="av" style="background:#86efac;color:#08210d">CH</span></div></div>
+        </div>
+        <div class="col">
+          <div class="ch row" style="color:var(--good)"><span class="dot" style="background:var(--good)"></span>XONG<span class="grow"></span>12</div>
+          <div class="card"><div class="key">DSP-09</div><div class="t">Test chạy liên tục 8 giờ</div><div class="row" style="gap:6px"><span class="tag">Test</span><div class="grow"></div><span class="av" style="background:#4fc3dc;color:#06222a">AN</span></div></div>
+          <div class="card"><div class="key">DSP-08</div><div class="t">Gắn đèn chiếu sáng vòng</div><div class="row" style="gap:6px"><span class="tag">Cơ khí</span><div class="grow"></div><span class="av" style="background:#c4b5fd;color:#1b1030">BÌ</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="chat">
+      <div class="hd row"><span class="dot" style="background:var(--good)"></span># demsp<div class="grow"></div><span class="muted" style="font-weight:400">3 người</span></div>
+      <div class="msgs">
+        <div class="msg"><div class="n">Châu<span>09:40</span></div><div>Driver CAN còn mất frame khi bus tải 80 %, mai mình gửi log. <span class="chip">DSP-17</span></div></div>
+        <div class="msg"><div class="n">An<span>10:15</span></div><div>Ngưỡng 0,42 bị đếm đôi khi băng tải chạy nhanh, thử 0,47. <span class="chip">DSP-14</span></div></div>
+        <div class="meet">
+          <div class="row" style="gap:8px;font-weight:700"><span class="dot" style="background:var(--good)"></span>Họp sprint review</div>
+          <div class="muted" style="margin:3px 0 9px">Thứ Hai 08/12 · 15:00–16:00 · 3 người</div>
+          <div class="row"><span class="btng">Vào Google Meet</span><div class="grow"></div><span style="color:var(--lav);font-size:13px">Biên bản</span></div>
+        </div>
+        <div class="msg"><div class="n">Thịnh<span>14:30</span></div><div>Đã up ảnh mẫu lên Drive: <span class="chip">anh_mau_cam2.zip</span></div></div>
+      </div>
+      <div class="input">Nhắn # demsp…</div>
+    </div>
+  </div>
+  <div class="status row">
+    <span><i class="dot" style="background:var(--good)"></i>Trạm chủ: máy này · đang chạy</span>
+    <span>Đồng bộ: 0 thay đổi chờ</span>
+    <span><i class="dot" style="background:var(--good)"></i>Google Drive: đã liên kết</span>
+    <div class="grow"></div>
+    <span>3/3 người online</span>
+  </div>
+</div>
+
+<!-- ============ MÀN 2 ============ -->
+<div class="label">Màn 2. Timeline theo tuần + chi tiết task <span>– thanh trái thu gọn thành cột biểu tượng, bấm task là hiện chi tiết bên phải</span></div>
+<div class="frame">
+  <div class="title">
+    <div class="brandbox row" style="width:56px;padding:0 17px"><span class="logo">A</span></div>
+    <div class="tabs">
+      <div class="tabx">DemSP · Board</div>
+      <div class="tabx on">DemSP · Timeline <span class="x">✕</span></div>
+      <div class="tabx">Hướng dẫn lắp đặt</div>
+      <div class="tabx">+</div>
+    </div>
+    <div class="grow"></div>
+    <div class="win row"><span>—</span><span>☐</span><span>✕</span></div>
+  </div>
+  <div class="body">
+    <div class="rail"><div class="on">TĐ</div><div>TL</div><div>CH</div><div>FI</div><div>HỌ</div></div>
+    <div class="main">
+      <div class="crumb row"><span>←</span><span>→</span><span>DemSP</span>/<b>Timeline</b></div>
+      <div class="ph row">
+        <div><h2>Timeline</h2><div class="muted">30/11 – 13/12 · 2 mốc · 1 việc trễ</div></div>
+        <div class="grow"></div>
+        <div class="seg"><div>Ngày</div><div class="on">Tuần</div><div>Tháng</div></div>
+        <div class="btnp">+ Tạo việc</div>
+      </div>
+      <div class="gantt">
+        <div class="gl">
+          <div class="gh row" style="padding:0 12px">MÃ · VIỆC<div class="grow"></div>NGƯỜI</div>
+          <div class="gr grp row">MỐC 1 – BẢN CHẠY THỬ</div>
+          <div class="gr row"><span class="key">DSP-09</span>Test chạy liên tục 8 giờ<div class="grow"></div><span class="muted">An</span></div>
+          <div class="gr row"><span class="key">DSP-12</span>Vẽ PCB nguồn 24 V rev B<div class="grow"></div><span class="muted">Châu</span></div>
+          <div class="gr grp row">MỐC 2 – GIAO KHÁCH</div>
+          <div class="gr row" style="background:var(--sel)"><span class="key">DSP-14</span>Hiệu chỉnh ngưỡng camera 2<div class="grow"></div><span class="muted">Thịnh</span></div>
+          <div class="gr row"><span class="key">DSP-17</span>Driver CAN băng tải<div class="grow"></div><span class="muted">Châu</span></div>
+          <div class="gr row"><span class="key">DSP-22</span>Mua camera dự phòng<div class="grow"></div><span class="muted">Bình</span></div>
+          <div class="gr row"><span class="key">DSP-21</span>Tài liệu lắp đặt<div class="grow"></div><span class="muted">An</span></div>
+          <div class="gr row"><span class="key">DSP-25</span>Lắp đặt tại khách<div class="grow"></div><span class="muted">Thịnh</span></div>
+        </div>
+        <div style="position:relative">
+          <div class="gh"><div class="days">
+            <div>T2<br>30</div><div>T3<br>1</div><div>T4<br>2</div><div class="td">T5<br>3</div><div>T6<br>4</div><div class="we">T7<br>5</div><div class="we">CN<br>6</div>
+            <div>T2<br>7</div><div>T3<br>8</div><div>T4<br>9</div><div>T5<br>10</div><div>T6<br>11</div><div class="we">T7<br>12</div><div class="we">CN<br>13</div>
+          </div></div>
+          <div class="gr"></div>
+          <div class="gr"><div class="gbar" style="left:0;width:7.1%;background:#2c5a3f;color:#b9f5cf">XONG</div></div>
+          <div class="gr"><div class="gbar" style="left:0;width:21.4%;background:#3d3768;color:#d9d3ff">CHỜ DUYỆT</div></div>
+          <div class="gr"></div>
+          <div class="gr" style="background:var(--sel)"><div class="gbar" style="left:14.3%;width:21.4%;background:#5e4a1c;color:#ffd98a;outline:1px solid var(--acc)">ĐANG LÀM 60 %</div></div>
+          <div class="gr"><div class="gbar" style="left:0;width:21.4%;background:#5c2a2c;color:#ffc4c2">TRỄ 1 NGÀY</div></div>
+          <div class="gr"><div class="gbar" style="left:21.4%;width:21.4%;background:#34344a;color:#c2c2d6">CẦN LÀM</div></div>
+          <div class="gr"><div class="gbar" style="left:35.7%;width:21.4%;background:#34344a;color:#c2c2d6">CẦN LÀM</div></div>
+          <div class="gr"><div class="gbar" style="left:57.1%;width:21.4%;background:#34344a;color:#c2c2d6">CẦN LÀM</div></div>
+          <div class="today" style="left:25%"></div>
+          <div class="ms" style="left:85.7%"><span>GIAO KHÁCH 12/12</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="detail">
+      <div class="dcard">
+        <div class="row"><span class="key">DSP-14</span><div class="grow"></div><span class="muted">DemSP</span></div>
+        <div style="font-size:17px;font-weight:700;line-height:1.3">Hiệu chỉnh ngưỡng đếm camera 2</div>
+        <div><span class="st" style="background:var(--warn);color:#1d1403">ĐANG LÀM</span></div>
+        <div class="kv">
+          <div>Người làm</div><div>Thịnh</div>
+          <div>Hạn</div><div>04/12/2026</div>
+          <div>Ước lượng</div><div>6 h · đã ghi 4 h</div>
+          <div>Mốc</div><div>Giao khách</div>
+        </div>
+      </div>
+      <div class="dcard" style="background:var(--cardg);border-color:var(--lineg)">
+        <div class="muted">Kết quả đo</div>
+        <div class="row" style="gap:10px"><span class="pass">ĐẠT</span><span>99,6 % · 2 000 sp</span></div>
+      </div>
+      <div class="dcard" style="gap:4px"><div class="muted">File trên Drive</div><div><span class="chip">anh_mau_cam2.zip</span> <span class="muted">184 MB</span></div></div>
+      <div style="padding:2px 4px"><div class="muted">An · 10:15</div><div style="line-height:1.4">Ngưỡng 0,42 bị đếm đôi khi băng tải chạy nhanh, thử 0,47.</div></div>
+      <div class="grow"></div>
+      <div class="input" style="margin:0">Viết bình luận…</div>
+    </div>
+  </div>
+  <div class="status row">
+    <span><i class="dot" style="background:var(--good)"></i>Trạm chủ: máy này · đang chạy</span>
+    <span>Đồng bộ: 0 thay đổi chờ</span>
+    <span><i class="dot" style="background:var(--good)"></i>Google Drive: đã liên kết</span>
+    <div class="grow"></div>
+    <span>3/3 người online</span>
+  </div>
+</div>
+</body>
+</html>

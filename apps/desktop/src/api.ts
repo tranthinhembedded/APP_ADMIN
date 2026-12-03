@@ -1,0 +1,66 @@
+import { DEFAULT_PORT, type ServerEvent } from "@app/shared";
+import { invoke } from "@tauri-apps/api/core";
+
+export const inTauri = "__TAURI_INTERNALS__" in window;
+
+// ---- cấu hình máy: trạm chủ hay thành viên ----
+export interface MachineConfig {
+  role: "host" | "member";
+  hostAddress: string; // IP trạm chủ, chỉ dùng khi là thành viên
+  dataDir: string; // thư mục DB, chỉ dùng khi là trạm chủ; trống = mặc định của app trên ổ C
+  backupDir: string; // thư mục sao lưu (VD: Google Drive); trống = tắt sao lưu
+  userName: string;
+}
+
+export const DEFAULT_BACKUP_DIR = "G:\\My Drive\\APP_ADMIN_BACKUP";
+
+const CFG_KEY = "app-admin.machine";
+export const loadConfig = (): MachineConfig | null => {
+  try { return JSON.parse(localStorage.getItem(CFG_KEY) ?? "null"); } catch { return null; }
+};
+export const saveConfig = (c: MachineConfig | null) =>
+  c ? localStorage.setItem(CFG_KEY, JSON.stringify(c)) : localStorage.removeItem(CFG_KEY);
+
+export const baseUrl = (c: MachineConfig) =>
+  `http://${c.role === "host" ? "127.0.0.1" : c.hostAddress.trim()}:${DEFAULT_PORT}`;
+
+// ---- gọi Rust ----
+export interface HostInfo { port: number; data_dir: string; log_file: string }
+export const startHostServer = (dataDir: string, backupDir: string) =>
+  invoke<HostInfo>("start_host_server", { dataDir: dataDir || null, backupDir: backupDir || null });
+export const hostServerExitCode = () => invoke<number | null>("host_server_exit_code");
+export const lanIp = () => (inTauri ? invoke<string | null>("lan_ip") : Promise.resolve(null));
+export const tailscaleIp = () => (inTauri ? invoke<string | null>("tailscale_ip") : Promise.resolve(null));
+
+// ---- REST ----
+export async function api<T>(base: string, path: string, init?: { method: string; body?: unknown }): Promise<T> {
+  const r = await fetch(base + path, {
+    method: init?.method ?? "GET",
+    headers: init?.body ? { "content-type": "application/json" } : undefined,
+    body: init?.body ? JSON.stringify(init.body) : undefined,
+  });
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `HTTP ${r.status}`);
+  return r.json();
+}
+
+// ---- WebSocket tự nối lại ----
+export type LinkState = "connecting" | "online" | "offline";
+
+export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, onState: (s: LinkState) => void) {
+  let ws: WebSocket | null = null;
+  let timer: number | undefined;
+  let stopped = false;
+  const open = () => {
+    onState("connecting");
+    ws = new WebSocket(base.replace(/^http/, "ws") + "/ws");
+    ws.onopen = () => onState("online");
+    ws.onmessage = (m) => onEvent(JSON.parse(m.data));
+    ws.onclose = () => {
+      if (stopped) return;
+      onState("offline");
+      timer = window.setTimeout(open, 2000);
+    };
+  };
+  open();
+  return () => { stopped = true; clearTimeout(timer); ws?.close(); };
+}

@@ -1,0 +1,54 @@
+name: release
+
+# Gắn tag vX.Y.Z trên main -> build Windows + Linux -> tạo GitHub Release kèm bộ cài.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+          - os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Thư viện hệ thống cho Tauri (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build:server
+      - run: npm run prepare-sidecar -w @app/desktop
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: "APP ADMIN ${{ github.ref_name }}"
+          releaseBody: "Cài bản này cho cả trạm chủ và thành viên. Hai máy phải cùng phiên bản mới sửa được dữ liệu."
+          releaseDraft: false
+          prerelease: false

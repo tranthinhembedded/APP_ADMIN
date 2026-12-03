@@ -1,0 +1,71 @@
+# APP ADMIN
+
+Phần mềm quản lý dự án cho team (tiến độ, tài liệu, chat, Google Drive, Google Meet), chạy trên Windows và Linux. Tự xây toàn bộ, chỉ gọi API Google Drive và Google Calendar/Meet.
+
+## Cấu trúc
+
+| Thư mục | Nội dung |
+|---|---|
+| `apps/desktop` | App Tauri 2 + React. Rust (`src-tauri`) chạy server kèm app khi máy là trạm chủ |
+| `apps/server` | Server Node: Fastify (REST), WebSocket (realtime), PGlite (PostgreSQL nhúng) |
+| `packages/shared` | Kiểu dữ liệu dùng chung giữa app và server |
+| `docs/ui-sketch` | Phác thảo giao diện đã duyệt |
+
+## Mô hình chạy giai đoạn thử
+
+- Một máy làm **trạm chủ**: mở app thì server tự chạy (cổng 47800, nghe trên LAN), tắt app thì server tắt theo và đóng DB gọn.
+- Các máy khác chọn **thành viên** và nhập IP trạm chủ. Trạm chủ tắt thì máy thành viên hiện dải đỏ MẤT KẾT NỐI và tự nối lại khi trạm chủ mở lên.
+- Lần đầu mở app trên trạm chủ, Windows hỏi cho phép `node.exe` qua tường lửa: chọn **Private network** để máy trong LAN kết nối được.
+- Giai đoạn này chưa có đăng nhập: ai trong LAN biết IP đều đọc ghi được.
+
+## Dữ liệu và sao lưu
+
+- DB nằm trên ổ C (thư mục của app, `%APPDATA%\com.appadmin.desktop\server-data`), **không đặt DB trực tiếp trên ổ Google Drive**: Drive đồng bộ từng file trong lúc DB ghi, dễ hỏng dữ liệu.
+- Trạm chủ sao lưu cả DB thành một file `app-admin_YYYYMMDD-HHMMSS.tar.gz` (khoảng 4 MB) vào thư mục sao lưu, mặc định `G:\My Drive\APP_ADMIN_BACKUP`: lúc mở app, mỗi 30 phút nếu có thay đổi, và lúc tắt app nếu có thay đổi. Giữ 30 bản mới nhất, chỉ xoá file đúng mẫu tên trên.
+- Thư mục sao lưu không ghi được (Drive chưa chạy, mất ổ) thì server vẫn chạy bình thường, thanh trạng thái báo đỏ **SAO LƯU LỖI** và lần sau tự thử lại.
+
+Khôi phục vào một thư mục **mới** (công cụ từ chối ghi đè thư mục đã có dữ liệu):
+
+```powershell
+npm run restore -w @app/server -- "G:\My Drive\APP_ADMIN_BACKUP\app-admin_20261203-175350.tar.gz" "C:\APP_ADMIN_RESTORE"
+```
+
+Sau đó mở app trạm chủ, bấm **Đổi** ở góc dưới trái, nhập thư mục vừa khôi phục vào ô Thư mục dữ liệu.
+
+## Lệnh
+
+Cần Node 24 và Rust stable (Windows cần thêm Visual Studio C++ Build Tools).
+
+```powershell
+npm install
+npm run build:server
+npm run prepare-sidecar -w @app/desktop
+```
+
+```powershell
+npm run dev:desktop
+```
+
+```powershell
+npm run build:desktop
+```
+
+Bộ cài Windows nằm ở `apps/desktop/src-tauri/target/release/bundle/nsis/`. Bản Linux (`.deb`, `.AppImage`) build trên GitHub Actions (`.github/workflows/build.yml`) hoặc trên máy Linux bằng cùng lệnh.
+
+Chạy riêng server (thử API):
+
+```powershell
+$env:APP_DATA_DIR="data"; npm run dev:server
+```
+
+## Biến môi trường của server
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `APP_PORT` | 47800 | Cổng HTTP và WebSocket |
+| `APP_HOST` | 0.0.0.0 | Địa chỉ nghe |
+| `APP_DATA_DIR` | `./data` | Thư mục DB PGlite |
+| `APP_EXIT_ON_STDIN_CLOSE` | (tắt) | `1`: tắt server khi app đóng stdin |
+| `APP_BACKUP_DIR` | (trống = tắt) | Thư mục sao lưu |
+| `APP_BACKUP_EVERY_MIN` | 30 | Chu kỳ sao lưu khi có thay đổi |
+| `APP_BACKUP_KEEP` | 30 | Số bản sao lưu giữ lại |

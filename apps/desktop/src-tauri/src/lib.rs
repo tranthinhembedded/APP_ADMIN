@@ -1,0 +1,168 @@
+use std::fs::{self, File};
+use std::net::UdpSocket;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::path::BaseDirectory;
+use tauri::{Manager, RunEvent};
+
+const PORT: u16 = 47800;
+
+/// Tiến trình server khi máy này là trạm chủ.
+struct ServerProc(Mutex<Option<Child>>);
+
+/// Bỏ tiền tố `\\?\` Windows mà Tauri trả về: Node không đọc được dạng này.
+fn plain(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+fn node_path() -> Result<PathBuf, String> {
+    // Tauri đặt sidecar (externalBin) cạnh file chạy chính, bỏ phần target-triple.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    Ok(plain(exe.parent().ok_or("không có thư mục app")?.join(name)))
+}
+
+#[derive(serde::Serialize)]
+struct HostInfo {
+    port: u16,
+    data_dir: String,
+    log_file: String,
+}
+
+/// Chạy server kèm app. Đã chạy rồi thì trả về luôn.
+#[tauri::command]
+fn start_host_server(
+    app: tauri::AppHandle,
+    state: tauri::State<ServerProc>,
+    data_dir: Option<String>,
+    backup_dir: Option<String>,
+) -> Result<HostInfo, String> {
+    let app_dir = plain(app.path().app_data_dir().map_err(|e| e.to_string())?);
+    let data = match data_dir.filter(|s| !s.trim().is_empty()) {
+        Some(d) => PathBuf::from(d.trim()),
+        None => app_dir.join("server-data"),
+    };
+    let log_path = app_dir.join("server.log");
+    let info = HostInfo {
+        port: PORT,
+        data_dir: data.display().to_string(),
+        log_file: log_path.display().to_string(),
+    };
+
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    if let Some(child) = guard.as_mut() {
+        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            return Ok(info);
+        }
+    }
+
+    fs::create_dir_all(&data).map_err(|e| format!("Không tạo được thư mục dữ liệu {}: {e}", data.display()))?;
+    fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
+    let script = plain(
+        app.path()
+            .resolve("server/server.mjs", BaseDirectory::Resource)
+            .map_err(|e| e.to_string())?,
+    );
+    let log = File::create(&log_path).map_err(|e| e.to_string())?;
+    let log_err = log.try_clone().map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new(node_path()?);
+    cmd.arg(&script)
+        .env("APP_DATA_DIR", &data)
+        .env("APP_PORT", PORT.to_string())
+        .env("APP_VERSION", app.package_info().version.to_string())
+        .env("APP_BACKUP_DIR", backup_dir.unwrap_or_default().trim())
+        .env("APP_EXIT_ON_STDIN_CLOSE", "1")
+        .stdin(Stdio::piped())
+        .stdout(log)
+        .stderr(log_err);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let child = cmd.spawn().map_err(|e| format!("Không chạy được server: {e}"))?;
+    *guard = Some(child);
+    Ok(info)
+}
+
+/// Server còn chạy không. Đã thoát thì trả mã thoát để app báo lỗi rõ, không chờ mãi.
+#[tauri::command]
+fn host_server_exit_code(state: tauri::State<ServerProc>) -> Result<Option<i32>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    match guard.as_mut() {
+        Some(child) => Ok(child.try_wait().map_err(|e| e.to_string())?.map(|s| s.code().unwrap_or(-1))),
+        None => Ok(None),
+    }
+}
+
+/// IP LAN của máy này, để báo cho máy thành viên. Không gửi gói tin nào ra ngoài.
+#[tauri::command]
+fn lan_ip() -> Option<String> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("8.8.8.8:80").ok()?;
+    Some(s.local_addr().ok()?.ip().to_string())
+}
+
+/// IP Tailscale (100.x) của máy này, để máy ở xa kết nối. Không có Tailscale thì trả None.
+#[tauri::command]
+fn tailscale_ip() -> Option<String> {
+    let candidates = if cfg!(windows) {
+        vec!["tailscale".to_string(), r"C:\Program Files\Tailscale\tailscale.exe".to_string()]
+    } else {
+        vec!["tailscale".to_string()]
+    };
+    for exe in candidates {
+        let mut cmd = Command::new(&exe);
+        cmd.args(["ip", "-4"]).stdin(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = cmd.output() {
+            let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if out.status.success() && ip.starts_with("100.") {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+/// Tắt server gọn: đóng stdin để server sao lưu lần cuối và đóng DB, quá 15 s thì buộc tắt.
+fn stop_server(app: &tauri::AppHandle) {
+    let state = app.state::<ServerProc>();
+    let Ok(mut guard) = state.0.lock() else { return };
+    if let Some(mut child) = guard.take() {
+        drop(child.stdin.take());
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(15) {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(ServerProc(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip])
+        .build(tauri::generate_context!())
+        .expect("lỗi khởi động app")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                stop_server(app);
+            }
+        });
+}

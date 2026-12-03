@@ -1,0 +1,127 @@
+import { PGlite } from "@electric-sql/pglite";
+import type { Issue, IssuePatch, IssueStatus, NewIssue, Project } from "@app/shared";
+
+// Mỗi phần tử là một bước migration, chạy theo thứ tự, không sửa bước đã chạy.
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE projects (
+    id         SERIAL PRIMARY KEY,
+    key        TEXT NOT NULL UNIQUE,
+    name       TEXT NOT NULL,
+    next_num   INT  NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE TABLE issues (
+    id         SERIAL PRIMARY KEY,
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    num        INT  NOT NULL,
+    title      TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','review','done')),
+    assignee   TEXT,
+    tag        TEXT,
+    due_date   DATE,
+    position   DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, num)
+  );
+  CREATE INDEX issues_project_status ON issues(project_id, status, position);
+  `,
+];
+
+export type Db = PGlite;
+
+export async function openDb(dataDir: string): Promise<Db> {
+  const db = await PGlite.create(dataDir);
+  await db.exec(`CREATE TABLE IF NOT EXISTS schema_version (version INT NOT NULL)`);
+  const cur = (await db.query<{ v: number | null }>(`SELECT max(version) AS v FROM schema_version`)).rows[0]?.v ?? 0;
+  for (let i = cur; i < MIGRATIONS.length; i++) {
+    await db.transaction(async (tx) => {
+      await tx.exec(MIGRATIONS[i]);
+      await tx.query(`INSERT INTO schema_version(version) VALUES ($1)`, [i + 1]);
+    });
+  }
+  return db;
+}
+
+const ISSUE_SELECT = `
+  SELECT i.id, i.project_id, p.key || '-' || i.num AS key, i.title, i.status, i.assignee, i.tag,
+         to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.position, i.updated_at
+  FROM issues i JOIN projects p ON p.id = i.project_id`;
+
+interface IssueRow {
+  id: number; project_id: number; key: string; title: string; status: IssueStatus;
+  assignee: string | null; tag: string | null; due_date: string | null; position: number; updated_at: Date;
+}
+
+const toIssue = (r: IssueRow): Issue => ({
+  id: r.id, projectId: r.project_id, key: r.key, title: r.title, status: r.status,
+  assignee: r.assignee, tag: r.tag, dueDate: r.due_date, position: r.position,
+  updatedAt: new Date(r.updated_at).toISOString(),
+});
+
+export async function listProjects(db: Db): Promise<Project[]> {
+  return (await db.query<Project>(`SELECT id, key, name FROM projects ORDER BY id`)).rows;
+}
+
+export async function getIssue(db: Db, id: number): Promise<Issue | null> {
+  const r = (await db.query<IssueRow>(`${ISSUE_SELECT} WHERE i.id = $1`, [id])).rows[0];
+  return r ? toIssue(r) : null;
+}
+
+export async function listIssues(db: Db, projectKey: string): Promise<Issue[]> {
+  const rows = (await db.query<IssueRow>(`${ISSUE_SELECT} WHERE p.key = $1 ORDER BY i.status, i.position, i.id`, [projectKey])).rows;
+  return rows.map(toIssue);
+}
+
+export async function createIssue(db: Db, projectKey: string, input: NewIssue): Promise<Issue | null> {
+  const id = await db.transaction(async (tx) => {
+    const p = (await tx.query<{ id: number; num: number }>(
+      `UPDATE projects SET next_num = next_num + 1 WHERE key = $1 RETURNING id, next_num - 1 AS num`, [projectKey])).rows[0];
+    if (!p) return null;
+    const status = input.status ?? "todo";
+    const pos = (await tx.query<{ m: number | null }>(
+      `SELECT max(position) AS m FROM issues WHERE project_id = $1 AND status = $2`, [p.id, status])).rows[0].m ?? 0;
+    const r = await tx.query<{ id: number }>(
+      `INSERT INTO issues (project_id, num, title, status, assignee, tag, due_date, position)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [p.id, p.num, input.title, status, input.assignee ?? null, input.tag ?? null, input.dueDate ?? null, pos + 1]);
+    return r.rows[0].id;
+  });
+  return id == null ? null : getIssue(db, id);
+}
+
+const PATCH_COLUMNS: Record<keyof IssuePatch, string> = {
+  title: "title", status: "status", assignee: "assignee", tag: "tag", dueDate: "due_date", position: "position",
+};
+
+export async function updateIssue(db: Db, id: number, patch: IssuePatch): Promise<Issue | null> {
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  for (const [k, col] of Object.entries(PATCH_COLUMNS) as [keyof IssuePatch, string][]) {
+    if (patch[k] !== undefined) { vals.push(patch[k]); sets.push(`${col} = $${vals.length}`); }
+  }
+  if (sets.length) {
+    vals.push(id);
+    await db.query(`UPDATE issues SET ${sets.join(", ")}, updated_at = now() WHERE id = $${vals.length}`, vals);
+  }
+  return getIssue(db, id);
+}
+
+/** Dự án mẫu cho lần chạy đầu, để có dữ liệu xem board. */
+export async function seedIfEmpty(db: Db): Promise<boolean> {
+  const n = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM projects`)).rows[0].n;
+  if (n > 0) return false;
+  await db.query(`INSERT INTO projects (key, name) VALUES ('DSP', 'DemSP – Đếm sản phẩm (mẫu)')`);
+  const sample: NewIssue[] = [
+    { title: "Gắn đèn chiếu sáng vòng", status: "done", assignee: "Bình", tag: "Cơ khí" },
+    { title: "Test chạy liên tục 8 giờ", status: "done", assignee: "An", tag: "Test" },
+    { title: "Vẽ PCB nguồn 24 V rev B", status: "review", assignee: "Châu", tag: "PCB", dueDate: "2026-12-02" },
+    { title: "Hiệu chỉnh ngưỡng đếm camera 2", status: "doing", assignee: "Thịnh", tag: "Vision", dueDate: "2026-12-04" },
+    { title: "Driver CAN cho board STM32 băng tải", status: "doing", assignee: "Châu", tag: "Firmware", dueDate: "2026-12-02" },
+    { title: "Viết tài liệu lắp đặt cho khách", status: "todo", assignee: "An", tag: "Tài liệu", dueDate: "2026-12-07" },
+    { title: "Đặt mua camera Hikrobot dự phòng", status: "todo", assignee: "Bình", tag: "BOM", dueDate: "2026-12-05" },
+  ];
+  for (const s of sample) await createIssue(db, "DSP", s);
+  return true;
+}

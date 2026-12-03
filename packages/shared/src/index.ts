@@ -1,0 +1,66 @@
+// Kiểu dữ liệu dùng chung giữa server và app desktop.
+
+export const DEFAULT_PORT = 47800;
+
+export const ISSUE_STATUSES = ["todo", "doing", "review", "done"] as const;
+export type IssueStatus = (typeof ISSUE_STATUSES)[number];
+
+export const STATUS_LABEL: Record<IssueStatus, string> = {
+  todo: "CẦN LÀM",
+  doing: "ĐANG LÀM",
+  review: "CHỜ DUYỆT",
+  done: "XONG",
+};
+
+export interface Project {
+  id: number;
+  key: string; // VD: DSP
+  name: string;
+}
+
+export interface Issue {
+  id: number;
+  projectId: number;
+  key: string; // VD: DSP-14
+  title: string;
+  status: IssueStatus;
+  assignee: string | null;
+  tag: string | null;
+  dueDate: string | null; // YYYY-MM-DD
+  position: number;
+  updatedAt: string;
+}
+
+export interface NewIssue {
+  title: string;
+  status?: IssueStatus;
+  assignee?: string | null;
+  tag?: string | null;
+  dueDate?: string | null;
+}
+
+export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "dueDate" | "position">>;
+
+export interface BackupInfo {
+  dir: string | null; // null = tắt sao lưu
+  lastAt: string | null; // ISO, lần sao lưu thành công gần nhất
+  lastFile: string | null;
+  sizeKb: number | null;
+  error: string | null; // lỗi lần gần nhất, null = ổn
+}
+
+export interface HealthInfo {
+  ok: true;
+  version: string;
+  startedAt: string;
+  db: "pglite" | "postgres";
+  online: number;
+  backup: BackupInfo;
+}
+
+/** Sự kiện server đẩy qua WebSocket. */
+export type ServerEvent =
+  | { type: "hello"; online: number; backup: BackupInfo }
+  | { type: "backup"; backup: BackupInfo }
+  | { type: "presence"; online: number }
+  | { type: "issue.upserted"; issue: Issue };

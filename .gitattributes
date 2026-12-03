@@ -1,0 +1,5 @@
+# Lưu xuống dòng kiểu LF cho mọi file chữ, để Windows và Linux không tạo xung đột giả.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
