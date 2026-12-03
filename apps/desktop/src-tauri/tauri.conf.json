@@ -36,6 +36,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "linux": {
+      "deb": { "depends": ["git"] }
+    },
     "externalBin": ["binaries/node"],
     "resources": {
       "../../server/dist/": "server/"

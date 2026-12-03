@@ -1,4 +1,4 @@
-import Fastify, { type FastifyRequest } from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
@@ -7,8 +7,8 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_MAX_LEN, CHAT_PAGE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
-  type NewChatMessage, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
+  CHAT_MAX_LEN, CHAT_PAGE, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
 } from "@app/shared";
 import { createIssue, createProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
@@ -25,6 +25,8 @@ import {
   listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, touchMember, unknownMembers,
 } from "./conversations.js";
 import { Google, GoogleError, googleDirFor } from "./google.js";
+import { GitError, GitStore, cleanPath, gitVersion, httpBackend } from "./git.js";
+import { findRepoRow, getRepoRow, insertRepo, listRepoRows, setRepoDescription, toRepo, touchPushed, type RepoRow } from "./repos.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
 const VERSION = process.env.APP_VERSION ?? "dev";
@@ -38,16 +40,25 @@ const BACKUP_KEEP = Number(process.env.APP_BACKUP_KEEP ?? 30);
 const FILES_DIR = resolve(process.env.APP_FILES_DIR?.trim()
   || (BACKUP_DIR ? join(dirname(resolve(BACKUP_DIR)), "APP_ADMIN_FILES") : join(DATA_DIR, "files")));
 
+// Mã nguồn: repo git nằm cạnh thư mục DB (không để trên Google Drive vì git có rất nhiều file nhỏ).
+// Sao lưu: mỗi lần push ghi lại 1 file .bundle cho repo đó vào <thư mục sao lưu>/repos.
+const REPOS_DIR = resolve(process.env.APP_REPOS_DIR?.trim() || `${DATA_DIR.replace(/[\\/]+$/, "")}-repos`);
+const REPO_BACKUP_DIR = BACKUP_DIR ? join(resolve(BACKUP_DIR), "repos") : null;
+
 const t0 = performance.now();
 mkdirSync(DATA_DIR, { recursive: true });
 const db = await openDb(DATA_DIR);
 const seeded = await seedIfEmpty(db);
 const tDb = performance.now();
+const GIT_VERSION = await gitVersion();
+const git = new GitStore(REPOS_DIR);
 
 const app = Fastify({ logger: { level: process.env.APP_LOG ?? "info" } });
 await app.register(cors, { origin: true, methods: ["GET", "POST", "PATCH", "DELETE"], exposedHeaders: ["content-disposition"] });
 // Tải file lên: nhận luồng thô, ghi thẳng xuống đĩa, không giữ cả file trong RAM.
 app.addContentTypeParser("application/octet-stream", (_req, payload, done) => done(null, payload));
+// Cổng git: chuyển nguyên luồng cho git http-backend.
+app.addContentTypeParser(["application/x-git-upload-pack-request", "application/x-git-receive-pack-request"], (_req, payload, done) => done(null, payload));
 await app.register(websocket);
 
 // ---- realtime ----
@@ -112,7 +123,7 @@ app.get<{ Querystring: { user?: string } }>("/ws", { websocket: true }, (socket,
 // ---- API ----
 const startedAt = new Date().toISOString();
 app.get("/api/health", async (): Promise<HealthInfo> => ({
-  ok: true, version: VERSION, startedAt, db: "pglite", online: clients.size, backup: backup.info, filesDir: FILES_DIR,
+  ok: true, version: VERSION, startedAt, db: "pglite", online: clients.size, backup: backup.info, filesDir: FILES_DIR, git: GIT_VERSION,
 }));
 app.post("/api/backup", async () => { await backup.run("thủ công"); return backup.info; });
 
@@ -642,6 +653,244 @@ app.patch<{ Params: { id: string }; Body: ErrorPatch }>("/api/errors/:id", async
   }
   return error;
 });
+
+// ---- mã nguồn ----
+const NO_GIT = { error: "Trạm chủ chưa cài Git: cài Git rồi mở lại app (hoặc đặt APP_GIT trỏ tới git)" };
+type RepoRoute = { Params: { id: string }; Querystring: Record<string, string | undefined> };
+type RepoReq = FastifyRequest<RepoRoute>;
+/** Lấy repo theo :id, kèm thư mục; lỗi thì trả mã + thông báo. */
+async function repoOf(req: RepoReq): Promise<{ ok: true; row: RepoRow; dir: string } | { ok: false; code: number; error: string }> {
+  if (!GIT_VERSION) return { ok: false, code: 503, ...NO_GIT };
+  const row = await getRepoRow(db, Number(req.params.id));
+  if (!row) return { ok: false, code: 404, error: "Không có repo này" };
+  const dir = git.dir(row.project_key, row.name);
+  if (!existsSync(dir)) return { ok: false, code: 410, error: `Không thấy thư mục repo trên trạm chủ (${dir})` };
+  return { ok: true, row, dir };
+}
+/** ref trong query → sha commit; repo trống hoặc ref sai thì null. */
+const refOf = (dir: string, req: RepoReq) => git.resolve(dir, req.query.ref);
+const gitFail = (reply: FastifyReply, e: unknown) => {
+  if (e instanceof GitError) return reply.code(e.code === 504 || e.code === 503 ? e.code : 500).send({ error: e.message });
+  throw e;
+};
+
+/** Sao lưu repo sau khi push: chạy nối tiếp từng repo, lỗi chỉ ghi log. */
+const bundling = new Map<number, Promise<void>>();
+function backupRepo(row: RepoRow) {
+  if (!REPO_BACKUP_DIR) return;
+  const prev = bundling.get(row.id) ?? Promise.resolve();
+  const next = prev.then(async () => {
+    const out = join(REPO_BACKUP_DIR, row.project_key, `${row.name}.bundle`);
+    try { if (await git.bundle(git.dir(row.project_key, row.name), out)) app.log.info(`[repo-backup] ${out}`); }
+    catch (e) { app.log.error(`[repo-backup] ${row.project_key}/${row.name} LỖI: ${(e as Error).message}`); }
+  });
+  bundling.set(row.id, next);
+  void next.finally(() => { if (bundling.get(row.id) === next) bundling.delete(row.id); });
+}
+
+app.get<{ Params: { key: string } }>("/api/projects/:key/repos", async (req, reply) => {
+  if (!GIT_VERSION) return reply.code(503).send(NO_GIT);
+  return Promise.all((await listRepoRows(db, req.params.key)).map((r) => toRepo(git, r)));
+});
+
+app.post<{ Params: { key: string }; Body: NewRepo }>("/api/projects/:key/repos", async (req, reply) => {
+  if (!GIT_VERSION) return reply.code(503).send(NO_GIT);
+  const name = String(req.body?.name ?? "").trim().replace(/\.git$/i, "");
+  const description = String(req.body?.description ?? "").trim().slice(0, REPO_DESC_MAX);
+  if (!REPO_NAME_RE.test(name)) return reply.code(400).send({ error: "Tên repo 1–64 ký tự: chữ, số, dấu chấm, gạch dưới, gạch ngang; bắt đầu bằng chữ hoặc số" });
+  const pid = await projectId(db, req.params.key);
+  if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
+  const dir = git.dir(req.params.key, name);
+  if (await findRepoRow(db, req.params.key, name)) return reply.code(409).send({ error: `Repo ${name} đã có` });
+  if (existsSync(dir)) return reply.code(409).send({ error: `Thư mục ${dir} đã có trên trạm chủ, đổi tên khác` });
+  try { await git.init(dir); } catch (e) { return gitFail(reply, e); }
+  const id = await insertRepo(db, pid, name, description, actorOf(req));
+  if (id == null) { await git.discard(dir); return reply.code(409).send({ error: `Repo ${name} đã có` }); }
+  const repo = await toRepo(git, (await getRepoRow(db, id))!);
+  changed();
+  broadcast({ type: "repo.upserted", repo });
+  await log(pid, actorOf(req), "repo.created", repo.name, { title: repo.name });
+  return reply.code(201).send(repo);
+});
+
+app.get<RepoRoute>("/api/repos/:id", async (req, reply) => {
+  const r = await repoOf(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  return toRepo(git, r.row);
+});
+
+app.patch<RepoRoute & { Body: RepoPatch }>("/api/repos/:id", async (req, reply) => {
+  const r = await repoOf(req as unknown as RepoReq);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const p = req.body ?? {};
+  if (p.description !== undefined) {
+    if (typeof p.description !== "string") return reply.code(400).send({ error: "Mô tả không hợp lệ" });
+    await setRepoDescription(db, r.row.id, p.description.trim().slice(0, REPO_DESC_MAX));
+  }
+  if (p.defaultBranch !== undefined && !(await git.setDefaultBranch(r.dir, String(p.defaultBranch)))) {
+    return reply.code(400).send({ error: `Không có nhánh ${p.defaultBranch}` });
+  }
+  const repo = await toRepo(git, (await getRepoRow(db, r.row.id))!);
+  changed();
+  broadcast({ type: "repo.upserted", repo });
+  return repo;
+});
+
+app.get<RepoRoute>("/api/repos/:id/refs", async (req, reply) => {
+  const r = await repoOf(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  try { return await git.refs(r.dir); } catch (e) { return gitFail(reply, e); }
+});
+
+app.get<RepoRoute>("/api/repos/:id/tree", async (req, reply) => {
+  const r = await repoOf(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const path = cleanPath(req.query.path);
+  if (path == null) return reply.code(400).send({ error: "Đường dẫn không hợp lệ" });
+  const sha = await refOf(r.dir, req);
+  if (!sha) return reply.code(404).send({ error: req.query.ref ? `Không có nhánh hoặc commit ${req.query.ref}` : "Repo chưa có commit nào" });
+  try {
+    const tree = await git.tree(r.dir, sha, path);
+    if (!tree) return reply.code(404).send({ error: `Không có thư mục ${path}` });
+    return { ...tree, ref: req.query.ref || (await git.defaultBranch(r.dir)) };
+  } catch (e) { return gitFail(reply, e); }
+});
+
+app.get<RepoRoute>("/api/repos/:id/files", async (req, reply) => {
+  const r = await repoOf(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const sha = await refOf(r.dir, req);
+  if (!sha) return { paths: [], truncated: false };
+  try { return await git.files(r.dir, sha); } catch (e) { return gitFail(reply, e); }
+});
+
+app.get<RepoRoute>("/api/repos/:id/blob", async (req, reply) => {
+  const r = await repoOf(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const path = cleanPath(req.query.path);
+  if (!path) return reply.code(400).send({ error: "Thiếu đường dẫn file" });
+  const sha = await refOf(r.dir, req);
+  if (!sha) return reply.code(404).send({ error: `Không có nhánh hoặc commit ${req.query.ref ?? ""}`.trim() });
+  try {
+    const blob = await git.blob(r.dir, sha, path);
+    if (!blob) return reply.code(404).send({ error: `Không có file ${path}` });
+    return { ...blob, ref: req.query.ref || (await git.defaultBranch(r.dir)) };
+  } catch (e) { return gitFail(reply, e); }
+});
+
+const MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
+  bmp: "image/bmp", ico: "image/x-icon", pdf: "application/pdf",
+};
+app.get<RepoRoute>("/api/repos/:id/raw", async (req, reply) => {
+  const r = await repoOf(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const path = cleanPath(req.query.path);
+  if (!path) return reply.code(400).send({ error: "Thiếu đường dẫn file" });
+  const sha = await refOf(r.dir, req);
+  const blob = sha ? await git.blob(r.dir, sha, path).catch(() => null) : null;
+  if (!sha || !blob) return reply.code(404).send({ error: `Không có file ${path}` });
+  const name = path.split("/").pop()!;
+  const mime = MIME[name.split(".").pop()!.toLowerCase()];
+  // svg có thể chứa script: không cho mở thẳng trong app, chỉ tải về
+  const inline = mime && mime !== "image/svg+xml";
+  reply.header("content-type", inline ? mime : "application/octet-stream");
+  reply.header("content-length", blob.size);
+  reply.header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`);
+  return reply.send(git.rawStream(r.dir, sha, path));
+});
+
+/** Lịch sử commit: theo nhánh (ref), theo file/thư mục (path), hoặc mọi nhánh (all=1) để vẽ đồ thị. */
+app.get<RepoRoute>("/api/repos/:id/commits", async (req, reply) => {
+  const r = await repoOf(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const path = cleanPath(req.query.path);
+  if (path == null) return reply.code(400).send({ error: "Đường dẫn không hợp lệ" });
+  const all = req.query.all === "1" || req.query.all === "true";
+  const sha = all && !req.query.ref ? undefined : await refOf(r.dir, req);
+  if (!all && !sha) return req.query.ref ? reply.code(404).send({ error: `Không có nhánh hoặc commit ${req.query.ref}` }) : [];
+  const skip = Math.max(0, Number(req.query.skip) || 0);
+  const limit = Math.min(Math.max(1, Number(req.query.limit) || COMMIT_PAGE), 200);
+  try { return await git.log(r.dir, { sha: sha ?? undefined, all, path: path || undefined, skip, limit }); }
+  catch (e) { return gitFail(reply, e); }
+});
+
+app.get<{ Params: { id: string; sha: string } }>("/api/repos/:id/commits/:sha", async (req, reply) => {
+  const r = await repoOf(req as unknown as RepoReq);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const sha = /^[0-9a-f]{4,64}$/i.test(req.params.sha) ? await git.resolve(r.dir, req.params.sha) : null;
+  if (!sha) return reply.code(404).send({ error: `Không có commit ${req.params.sha}` });
+  try { return await git.commit(r.dir, sha); } catch (e) { return gitFail(reply, e); }
+});
+
+/** Commit và nhánh nhắc tới một việc, trong mọi repo của dự án chứa việc đó. */
+app.get<{ Params: { id: string } }>("/api/issues/:id/code", async (req, reply): Promise<IssueCode | unknown> => {
+  const issue = await getIssue(db, Number(req.params.id));
+  if (!issue) return reply.code(404).send({ error: "Không có việc này" });
+  const res: IssueCode = { commits: [], branches: [] };
+  if (!GIT_VERSION) return res;
+  const projectKey = issue.key.replace(/-\d+$/, "");
+  const re = new RegExp(`(^|[^A-Za-z0-9])${issue.key}([^0-9]|$)`, "i");
+  for (const row of await listRepoRows(db, projectKey)) {
+    const dir = git.dir(row.project_key, row.name);
+    if (!existsSync(dir)) continue;
+    const [commits, refs] = await Promise.all([git.grepIssue(dir, issue.key).catch(() => []), git.refs(dir).catch(() => [])]);
+    for (const c of commits) res.commits.push({ repoId: row.id, repoName: row.name, commit: c });
+    for (const b of refs) if (b.kind === "branch" && re.test(b.name)) res.branches.push({ repoId: row.id, repoName: row.name, branch: b });
+  }
+  res.commits.sort((a, b) => b.commit.date.localeCompare(a.commit.date));
+  return res;
+});
+
+// Cổng git: git clone/fetch/push http://<trạm chủ>:<cổng>/git/<DỰ ÁN>/<repo>.git
+// Chưa có đăng nhập: ai vào được mạng (Tailscale) đều push được. Tên trong http://<tên>@... dùng làm người push.
+const GIT_URL = /^\/git\/([A-Z][A-Z0-9]{1,5})\/([A-Za-z0-9][A-Za-z0-9._-]{0,63}?)(?:\.git)?(\/.*)?$/;
+const gitHandler = async (req: FastifyRequest, reply: FastifyReply) => {
+  if (!GIT_VERSION) return reply.code(503).send(NO_GIT.error);
+  const m = GIT_URL.exec(decodeURIComponent((req.raw.url ?? "").split("?")[0]));
+  const row = m ? await findRepoRow(db, m[1], m[2]) : null;
+  if (!m || !row) return reply.code(404).send("Không có repo này");
+  const rest = m[3] ?? "/";
+  const pushing = rest === "/git-receive-pack";
+  const auth = String(req.headers.authorization ?? "");
+  const basicUser = auth.startsWith("Basic ") ? Buffer.from(auth.slice(6), "base64").toString("utf8").split(":")[0].trim() : "";
+  const dir = git.dir(row.project_key, row.name);
+  const before = pushing ? await git.snapshot(dir).catch(() => null) : null;
+
+  reply.hijack();
+  const code = await httpBackend({
+    root: REPOS_DIR, pathInfo: `/${row.project_key}/${row.name}.git${rest}`, req: req.raw, res: reply.raw,
+    body: req.method === "POST" ? (req.body as import("node:stream").Readable) : null, remoteUser: basicUser || "app-admin",
+  });
+  if (!pushing || code !== 0 || !before) return;
+  void afterPush(row, dir, before, basicUser).catch((e) => app.log.error(`[push] ${(e as Error).message}`));
+};
+app.get("/git/*", gitHandler);
+app.post("/git/*", gitHandler);
+
+/** Sau khi push: ghi nhật ký từng nhánh đổi, cập nhật giờ push, đẩy realtime, sao lưu repo. */
+async function afterPush(row: RepoRow, dir: string, before: Map<string, string>, basicUser: string) {
+  const after = await git.snapshot(dir);
+  const changedRefs = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
+  if (!changedRefs.length) return;
+  for (const ref of changedRefs) {
+    const from = before.get(ref) ?? "", to = after.get(ref) ?? "";
+    // Nhánh cũ: số commit mới so với đầu cũ. Nhánh mới: commit chưa có ở nhánh nào khác. Tag: không đếm.
+    const others = [...after].filter(([k]) => k !== ref && k.startsWith("refs/heads/")).map(([, v]) => v);
+    const count = !to || ref.startsWith("refs/tags/") ? 0
+      : await git.countNew(dir, to, from ? [from] : others).catch(() => 0);
+    const tip = to ? (await git.log(dir, { sha: to, limit: 1 }).catch(() => []))[0] : undefined;
+    const actor = basicUser || tip?.author || "Không rõ";
+    await log(row.project_id, actor, "repo.pushed", row.name, {
+      title: row.name, item: ref.replace(/^refs\/(heads|tags)\//, ref.startsWith("refs/tags/") ? "tag " : ""),
+      from, to, count,
+    });
+  }
+  await touchPushed(db, row.id);
+  changed();
+  broadcast({ type: "repo.upserted", repo: await toRepo(git, (await getRepoRow(db, row.id))!) });
+  backupRepo(row);
+}
 
 // ---- nhật ký hoạt động ----
 app.get<{ Params: { key: string }; Querystring: { limit?: string } }>("/api/projects/:key/activity",

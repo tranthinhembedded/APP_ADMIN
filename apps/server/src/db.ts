@@ -159,6 +159,19 @@ const MIGRATIONS: string[] = [
   ALTER TABLE chat_messages ADD CONSTRAINT chat_one_target CHECK ((project_id IS NULL) <> (conversation_id IS NULL));
   CREATE INDEX chat_conversation_id ON chat_messages(conversation_id, id DESC);
   `,
+  // 8: mã nguồn – repo git của dự án (nội dung repo nằm ở thư mục <dữ liệu>-repos, đây chỉ là thông tin)
+  `
+  CREATE TABLE repos (
+    id          SERIAL PRIMARY KEY,
+    project_id  INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_by  TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    pushed_at   TIMESTAMPTZ
+  );
+  CREATE UNIQUE INDEX repos_project_name ON repos(project_id, lower(name));
+  `,
 ];
 
 export type Db = PGlite;

@@ -34,6 +34,11 @@ export function activityText(a: Activity): string {
     case "meeting.created": return `lên lịch họp ${when(a.detail.to)}`;
     case "meeting.updated": return `đổi lịch họp ${when(a.detail.to)}`;
     case "meeting.deleted": return "hủy cuộc họp";
+    case "repo.created": return `tạo repo ${a.detail.title ?? k}`;
+    case "repo.pushed":
+      if (!a.detail.from) return `tạo ${a.detail.item} trong repo ${a.detail.title ?? k}`;
+      if (!a.detail.to) return `xóa ${a.detail.item} trong repo ${a.detail.title ?? k}`;
+      return `push ${a.detail.count ?? 0} commit lên ${a.detail.item} (${a.detail.title ?? k})`;
   }
 }
 

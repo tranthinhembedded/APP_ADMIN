@@ -34,6 +34,20 @@ npm run restore -w @app/server -- "G:\My Drive\APP_ADMIN_BACKUP\app-admin_202612
 
 Sau đó mở app trạm chủ, bấm **Đổi** ở góc dưới trái, nhập thư mục vừa khôi phục vào ô Thư mục dữ liệu.
 
+## Mã nguồn (git trên trạm chủ)
+
+- Mỗi dự án có các repo git, lưu ở `%APPDATA%\com.appadmin.desktop\server-data-repos\<DỰ ÁN>\<repo>.git` (cạnh DB, **không** đặt trên Google Drive vì git có rất nhiều file nhỏ).
+- Trạm chủ cần cài [Git](https://git-scm.com/download/win). Chưa có git thì các trang khác vẫn chạy, chỉ trang Mã nguồn báo lỗi. Bản `.deb` tự kéo gói `git`.
+- Tạo repo trên app, rồi trên máy thành viên:
+
+```powershell
+git clone http://<IP-tram-chu>:47800/git/DSP/firmware.git
+```
+
+- Push xong thì app hiện ngay: nhật ký "push N commit lên main", commit có `DSP-12` hoặc nhánh tên `…DSP-12…` tự hiện trong việc DSP-12.
+- Sao lưu: sau mỗi lần push, trạm chủ ghi lại `<thư mục sao lưu>epos\<DỰ ÁN>\<repo>.bundle`. Khôi phục: `git clone <file>.bundle <thư mục>`.
+- Chưa có đăng nhập: ai vào được mạng (Tailscale) đều push được. Muốn ghi tên người push thì clone bằng `http://<tên>@<IP>:47800/...` (không cần mật khẩu).
+
 ## Lệnh
 
 Cần Node 24 và Rust stable (Windows cần thêm Visual Studio C++ Build Tools).
@@ -72,3 +86,5 @@ $env:APP_DATA_DIR="data"; npm run dev:server
 | `APP_BACKUP_EVERY_MIN` | 30 | Chu kỳ sao lưu khi có thay đổi |
 | `APP_BACKUP_KEEP` | 30 | Số bản sao lưu giữ lại |
 | `APP_GOOGLE_DIR` | `<APP_DATA_DIR>-google` | Thư mục token và OAuth client Google, ngoài bản sao lưu |
+| `APP_REPOS_DIR` | `<APP_DATA_DIR>-repos` | Thư mục chứa các repo git |
+| `APP_GIT` | `git` | Đường dẫn tới git nếu git không nằm trong PATH |
