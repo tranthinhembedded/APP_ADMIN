@@ -1,4 +1,4 @@
-import Fastify, { type FastifyRequest } from "fastify";
+import Fastify, { LogController, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
@@ -44,7 +44,12 @@ const db = await openDb(DATA_DIR);
 const seeded = await seedIfEmpty(db);
 const tDb = performance.now();
 
-const app = Fastify({ logger: { level: process.env.APP_LOG ?? "info" } });
+// Không ghi log từng yêu cầu (khoảng 420 byte mỗi lần, ghi đĩa liên tục); lỗi và sự kiện chính vẫn ghi.
+// Cần soi từng yêu cầu thì đặt APP_LOG_REQUESTS=1.
+const app = Fastify({
+  logger: { level: process.env.APP_LOG ?? "info" },
+  logController: new LogController({ disableRequestLogging: process.env.APP_LOG_REQUESTS !== "1" }),
+});
 await app.register(cors, { origin: true, methods: ["GET", "POST", "PATCH", "DELETE"], exposedHeaders: ["content-disposition"] });
 // Tải file lên: nhận luồng thô, ghi thẳng xuống đĩa, không giữ cả file trong RAM.
 app.addContentTypeParser("application/octet-stream", (_req, payload, done) => done(null, payload));
@@ -65,7 +70,11 @@ const presence = (): ServerEvent => ({ type: "presence", online: clients.size, u
 
 // ---- sao lưu: lúc mở, định kỳ nếu có thay đổi, và lúc tắt ----
 const backup = new Backup(db, BACKUP_DIR, BACKUP_KEEP, (b) => broadcast({ type: "backup", backup: b }));
-void backup.run("khởi động");
+// Sao lưu lúc mở app chặn server khoảng 0,4 s: hoãn 60 s để app tải dữ liệu lần đầu cho nhanh.
+// Tắt app trước lúc đó thì sao lưu ngay khi tắt.
+const STARTUP_BACKUP_DELAY_SEC = Number(process.env.APP_STARTUP_BACKUP_DELAY_SEC ?? 60);
+let startupBackupPending = true;
+const startupBackup = setTimeout(() => { startupBackupPending = false; void backup.run("khởi động"); }, STARTUP_BACKUP_DELAY_SEC * 1000);
 const backupTimer = setInterval(() => { if (backup.dirty) void backup.run("định kỳ"); }, BACKUP_EVERY_MIN * 60_000);
 const changed = () => { backup.dirty = true; };
 
@@ -654,8 +663,9 @@ async function shutdown(sig: string) {
   closing = true;
   app.log.info(`Nhận ${sig}, đang tắt server`);
   clearInterval(backupTimer);
+  clearTimeout(startupBackup);
   await app.close();
-  if (backup.dirty) await backup.run("tắt app");
+  if (backup.dirty || startupBackupPending) await backup.run("tắt app");
   await db.close();
   process.exit(0);
 }
