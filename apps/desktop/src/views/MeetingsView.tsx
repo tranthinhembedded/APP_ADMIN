@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   MEETING_LOCATION_MAX, MEETING_MODES, MEETING_MODE_LABEL,
-  type Meeting, type MeetingMode, type MeetingPatch, type NewMeeting, type Project,
+  type GoogleClientConfig, type GoogleStatus, type Meeting, type MeetingMode, type MeetingPatch, type NewMeeting, type Project,
 } from "@app/shared";
-import { IconArrowLeft, IconArrowRight, IconExternal, IconMapPin, IconPlus, IconTrash, IconVideo } from "../icons";
+import {
+  IconArrowLeft, IconArrowRight, IconCheck, IconClose, IconCopy, IconExternal, IconMapPin, IconPlus, IconTrash, IconVideo,
+} from "../icons";
 import { STATUS_PILL, TONE_PILL, fmtTime } from "../ui";
 
 const H0 = 7, H1 = 20; // khung giờ hiển thị
@@ -14,16 +16,36 @@ const ymd = (d: Date) => `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDat
 const monday = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
 const NEW_MEET = "https://meet.google.com/new";
 
-export function MeetingsView({ project, meetings, me, focusId, onCreate, onPatch, onDelete, onOpen }: {
+/** Trích mã phòng Meet từ URL (https://meet.google.com/abc-defg-hij -> abc-defg-hij). */
+export function meetCode(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)meet\.google\.com$/i.test(u.hostname)) return null;
+    const seg = u.pathname.replace(/^\/+|\/+$/g, "").split("/").pop() ?? "";
+    return /^[a-z0-9-]+$/i.test(seg) && seg.length >= 6 ? seg : null;
+  } catch { return null; }
+}
+
+export function MeetingsView({
+  project, meetings, me, focusId, google, isHost,
+  onCreate, onPatch, onDelete, onCreateMeetRoom, onGoogleConfig, onGoogleConnect, onGoogleDisconnect, onOpen,
+}: {
   project: Project; meetings: Meeting[]; me: string; focusId?: number | null;
+  google: GoogleStatus | null; isHost: boolean;
   onCreate: (m: NewMeeting) => Promise<Meeting | null>;
   onPatch: (id: number, p: MeetingPatch) => void;
   onDelete: (id: number) => void;
+  onCreateMeetRoom: (id: number) => Promise<Meeting | null>;
+  onGoogleConfig: (cfg: GoogleClientConfig) => Promise<boolean>;
+  onGoogleConnect: () => Promise<void>;
+  onGoogleDisconnect: () => Promise<boolean>;
   onOpen: (url: string) => void;
 }) {
   const [shift, setShift] = useState(0);
   const [selId, setSelId] = useState<number | null>(focusId ?? null);
   const [draft, setDraft] = useState<{ date: string; time: string } | null>(null);
+  const [googleModal, setGoogleModal] = useState(false);
+
   useEffect(() => {
     if (focusId == null) return;
     setSelId(focusId);
@@ -47,6 +69,12 @@ export function MeetingsView({ project, meetings, me, focusId, onCreate, onPatch
     setDraft({ date: ymd(base), time: `${z(h)}:00` });
   };
 
+  const gDot = google?.connected ? "var(--good)" : google?.error ? "var(--bad)" : google?.configured ? "var(--warn)" : "var(--grey)";
+  const gCls = google?.connected ? "ok" : google?.error ? "err" : "";
+  const gText = google?.connected
+    ? (google.email ? `Meet · ${google.email}` : "Meet · Đã kết nối")
+    : google?.configured ? "Meet · Chưa đăng nhập" : "Meet · Chưa kết nối";
+
   return (
     <>
       <div className="crumb"><span>{project.name}</span><span>/</span><b>Lịch họp</b></div>
@@ -58,6 +86,17 @@ export function MeetingsView({ project, meetings, me, focusId, onCreate, onPatch
           <span><i className="dot" style={{ background: "var(--acc)" }} />{MEETING_MODE_LABEL.meet}</span>
           <span><i className="dot" style={{ background: "var(--tech)" }} />{MEETING_MODE_LABEL.in_person}</span>
         </div>
+        {google && (isHost ? (
+          <button className={`gstat ${gCls}`} onClick={() => setGoogleModal(true)} title={google.error ?? gText}>
+            <i className="dot" style={{ background: gDot }} />
+            <span className="ell">{gText}</span>
+          </button>
+        ) : (
+          <span className={`gstat ${gCls}`} title={google.error ?? gText}>
+            <i className="dot" style={{ background: gDot }} />
+            <span className="ell">{gText}</span>
+          </span>
+        ))}
         <div className="seg">
           <div className="click" onClick={() => setShift((x) => x - 1)} aria-label="Tuần trước"><IconArrowLeft size={14} /></div>
           <div className={`click ${shift === 0 ? "on" : ""}`} onClick={() => setShift(0)}>Tuần này</div>
@@ -83,11 +122,12 @@ export function MeetingsView({ project, meetings, me, focusId, onCreate, onPatch
                   const top = ((t.getHours() + t.getMinutes() / 60 - H0) / (H1 - H0)) * 100;
                   const past = t.getTime() + m.minutes * 60_000 < Date.now();
                   const inPerson = m.mode === "in_person";
+                  const code = !inPerson && m.meetUrl ? meetCode(m.meetUrl) : null;
                   return (
                     <div key={m.id}
                       className={`mblock click ${inPerson ? "inperson" : ""} ${m.id === selId ? "on" : ""} ${past ? "past" : ""}`}
                       style={{ top: `${Math.max(0, top)}%`, height: `${Math.max(3.6, (m.minutes / 60 / (H1 - H0)) * 100)}%` }}
-                      title={`${fmtTime(m.startsAt)} · ${MEETING_MODE_LABEL[m.mode]}${inPerson && m.location ? ` · ${m.location}` : ""} · ${m.title}`}
+                      title={`${fmtTime(m.startsAt)} · ${MEETING_MODE_LABEL[m.mode]}${inPerson && m.location ? ` · ${m.location}` : code ? ` · ${code}` : ""} · ${m.title}`}
                       onClick={(e) => { e.stopPropagation(); setDraft(null); setSelId(m.id); }}>
                       <div className="row" style={{ gap: 4 }}>
                         {inPerson ? <IconMapPin size={11} /> : <IconVideo size={11} />}
@@ -103,12 +143,23 @@ export function MeetingsView({ project, meetings, me, focusId, onCreate, onPatch
           </div>
         </div>
         <aside className="detail idetail">
-          {draft ? <NewMeetingForm draft={draft} onOpen={onOpen} onCancel={() => setDraft(null)}
-            onSubmit={async (m) => { const r = await onCreate(m); if (r) { setDraft(null); setSelId(r.id); } }} />
-            : sel ? <MeetingDetail key={sel.id} m={sel} me={me} onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }} onOpen={onOpen} />
-            : <UpcomingList list={upcoming} onPick={(id) => { setSelId(id); const m = meetings.find((x) => x.id === id); if (m) setShift(Math.floor((monday(new Date(m.startsAt)).getTime() - monday(new Date()).getTime()) / (7 * 86_400_000))); }} />}
+          {draft ? (
+            <NewMeetingForm draft={draft} google={google} isHost={isHost} onOpen={onOpen}
+              onOpenGoogle={() => setGoogleModal(true)} onCancel={() => setDraft(null)}
+              onSubmit={async (m) => { const r = await onCreate(m); if (r) { setDraft(null); setSelId(r.id); } return !!r; }} />
+          ) : sel ? (
+            <MeetingDetail key={sel.id} m={sel} me={me} google={google} isHost={isHost}
+              onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }}
+              onCreateMeetRoom={() => onCreateMeetRoom(sel.id)} onOpenGoogle={() => setGoogleModal(true)} onOpen={onOpen} />
+          ) : (
+            <UpcomingList list={upcoming} onPick={(id) => { setSelId(id); const m = meetings.find((x) => x.id === id); if (m) setShift(Math.floor((monday(new Date(m.startsAt)).getTime() - monday(new Date()).getTime()) / (7 * 86_400_000))); }} />
+          )}
         </aside>
       </div>
+      {googleModal && google && isHost && (
+        <GoogleModal google={google} onConfig={onGoogleConfig} onConnect={onGoogleConnect}
+          onDisconnect={onGoogleDisconnect} onClose={() => setGoogleModal(false)} />
+      )}
     </>
   );
 }
@@ -135,12 +186,28 @@ function ModePicker({ value, onChange }: { value: MeetingMode; onChange: (m: Mee
   );
 }
 
+function CopyButton({ value, label = "Chép mã" }: { value: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    navigator.clipboard?.writeText(value).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }).catch(() => {});
+  };
+  return (
+    <button type="button" className="btn2" style={{ padding: "5px 10px", fontSize: 12 }} onClick={copy}>
+      {copied ? <><IconCheck size={13} />Đã chép</> : <><IconCopy size={13} />{label}</>}
+    </button>
+  );
+}
+
 function UpcomingList({ list, onPick }: { list: Meeting[]; onPick: (id: number) => void }) {
   return (
     <div className="dcard">
       <b>Sắp tới</b>
       {list.slice(0, 8).map((m) => {
         const t = new Date(m.startsAt);
+        const code = m.mode === "meet" && m.meetUrl ? meetCode(m.meetUrl) : null;
         return (
           <div key={m.id} className="upc click" onClick={() => onPick(m.id)}>
             <div className="row" style={{ gap: 6, marginBottom: 3 }}>
@@ -150,6 +217,7 @@ function UpcomingList({ list, onPick }: { list: Meeting[]; onPick: (id: number) 
             </div>
             <div className="wrap" style={{ fontWeight: 500 }}>{m.title}</div>
             {m.mode === "in_person" && m.location && <div className="muted sm ell" style={{ marginTop: 2 }}>{m.location}</div>}
+            {code && <div className="key" style={{ marginTop: 2 }}>{code}</div>}
           </div>
         );
       })}
@@ -158,31 +226,54 @@ function UpcomingList({ list, onPick }: { list: Meeting[]; onPick: (id: number) 
   );
 }
 
-function MeetLink({ value, onChange, onOpen }: { value: string; onChange: (v: string) => void; onOpen: (u: string) => void }) {
+function MeetLink({ value, onChange, onOpen, placeholder = "https://meet.google.com/abc-defg-hij", showManual = true }: {
+  value: string; onChange: (v: string) => void; onOpen: (u: string) => void; placeholder?: string; showManual?: boolean;
+}) {
   return (
     <div className="row" style={{ gap: 8 }}>
-      <input className="inp grow" value={value} onChange={(e) => onChange(e.target.value)} placeholder="https://meet.google.com/abc-defg-hij" />
-      <button className="btn2" type="button" onClick={() => onOpen(NEW_MEET)} title="Mở Google Meet tạo phòng mới, copy link dán vào ô bên trái">
-        <IconExternal size={14} />Tạo link
-      </button>
+      <input className="inp grow" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+      {showManual && (
+        <button className="btn2" type="button" onClick={() => onOpen(NEW_MEET)} title="Mở Google Meet tạo phòng thủ công">
+          <IconExternal size={14} />Tạo tay
+        </button>
+      )}
     </div>
   );
 }
 
-function NewMeetingForm({ draft, onSubmit, onCancel, onOpen }: {
-  draft: { date: string; time: string }; onSubmit: (m: NewMeeting) => void; onCancel: () => void; onOpen: (u: string) => void;
+function NewMeetingForm({ draft, google, isHost, onSubmit, onCancel, onOpen, onOpenGoogle }: {
+  draft: { date: string; time: string }; google: GoogleStatus | null; isHost: boolean;
+  onSubmit: (m: NewMeeting) => Promise<boolean>; onCancel: () => void; onOpen: (u: string) => void; onOpenGoogle: () => void;
 }) {
   const [title, setTitle] = useState("");
   const [date, setDate] = useState(draft.date);
   const [time, setTime] = useState(draft.time);
   const [minutes, setMinutes] = useState(30);
   const [attendees, setAttendees] = useState("");
-  const [mode, setMode] = useState<MeetingMode>("in_person");
+  const [mode, setMode] = useState<MeetingMode>("meet");
   const [meetUrl, setMeetUrl] = useState("");
   const [location, setLocation] = useState("");
+  const [busy, setBusy] = useState(false);
   useEffect(() => { setDate(draft.date); setTime(draft.time); }, [draft]);
   const urlOk = mode === "in_person" || !meetUrl || meetUrl.startsWith("https://");
-  const ok = title.trim() && date && time && urlOk;
+  const ok = !!title.trim() && !!date && !!time && urlOk && !busy;
+  const willAutoCreate = mode === "meet" && !meetUrl.trim() && !!google?.connected;
+
+  const submit = async () => {
+    if (!ok) return;
+    setBusy(true);
+    const done = await onSubmit({
+      title: title.trim(),
+      startsAt: new Date(`${date}T${time}:00`).toISOString(),
+      minutes,
+      attendees: attendees.trim(),
+      mode,
+      meetUrl: mode === "meet" ? meetUrl.trim() : "",
+      location: mode === "in_person" ? location.trim() : "",
+    });
+    if (!done) setBusy(false);
+  };
+
   return (
     <div className="dcard dform0">
       <b>Lên lịch họp</b>
@@ -195,35 +286,41 @@ function NewMeetingForm({ draft, onSubmit, onCancel, onOpen }: {
       {mode === "in_person" ? (
         <label>Địa điểm<input className="inp" value={location} maxLength={MEETING_LOCATION_MAX} onChange={(e) => setLocation(e.target.value)} placeholder="VD: Phòng họp tầng 2, Xưởng lắp ráp" /></label>
       ) : (
-        <label>Link Google Meet<MeetLink value={meetUrl} onChange={setMeetUrl} onOpen={onOpen} /></label>
+        <label>
+          <div className="row">
+            <span>Link Google Meet</span>
+            <div className="grow" />
+            {google?.connected
+              ? <span className="gauto"><i className="dot" style={{ background: "var(--good)" }} />Tự tạo mã phòng</span>
+              : isHost && <button type="button" className="link" style={{ padding: 0 }} onClick={onOpenGoogle}>Kết nối Google</button>}
+          </div>
+          <MeetLink value={meetUrl} onChange={setMeetUrl} onOpen={onOpen} showManual={!google?.connected}
+            placeholder={google?.connected ? "Để trống để tự tạo phòng, hoặc dán link…" : "https://meet.google.com/abc-defg-hij"} />
+        </label>
       )}
       <label>Thời lượng<div className="sevpick durpick">{DUR.map((d) => (
         <button key={d} type="button" className={minutes === d ? "on" : ""} onClick={() => setMinutes(d)}>{d} phút</button>
       ))}</div></label>
       <label>Người tham gia<input className="inp" value={attendees} onChange={(e) => setAttendees(e.target.value)} placeholder="VD: Thịnh, An, Châu" /></label>
       <div className="row" style={{ gap: 10 }}>
-        <button className="btnp big grow" disabled={!ok}
-          onClick={() => onSubmit({
-            title: title.trim(),
-            startsAt: new Date(`${date}T${time}:00`).toISOString(),
-            minutes,
-            attendees: attendees.trim(),
-            mode,
-            meetUrl: mode === "meet" ? meetUrl.trim() : "",
-            location: mode === "in_person" ? location.trim() : "",
-          })}>Lên lịch</button>
-        <button className="btn2" type="button" onClick={onCancel}>Hủy</button>
+        <button className="btnp big grow" disabled={!ok} onClick={() => void submit()}>
+          {busy ? (willAutoCreate ? "Đang tạo phòng Meet…" : "Đang lưu…") : "Lên lịch"}
+        </button>
+        <button className="btn2" type="button" disabled={busy} onClick={onCancel}>Hủy</button>
       </div>
     </div>
   );
 }
 
-function MeetingDetail({ m, me, onPatch, onDelete, onOpen }: {
-  m: Meeting; me: string; onPatch: (p: MeetingPatch) => void; onDelete: () => void; onOpen: (u: string) => void;
+function MeetingDetail({ m, me, google, isHost, onPatch, onDelete, onCreateMeetRoom, onOpenGoogle, onOpen }: {
+  m: Meeting; me: string; google: GoogleStatus | null; isHost: boolean;
+  onPatch: (p: MeetingPatch) => void; onDelete: () => void;
+  onCreateMeetRoom: () => Promise<Meeting | null>; onOpenGoogle: () => void; onOpen: (u: string) => void;
 }) {
   const [notes, setNotes] = useState(m.notes);
   const [url, setUrl] = useState(m.meetUrl);
   const [loc, setLoc] = useState(m.location);
+  const [makingMeet, setMakingMeet] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   useEffect(() => setNotes(m.notes), [m.notes]);
   useEffect(() => setUrl(m.meetUrl), [m.meetUrl]);
@@ -236,6 +333,14 @@ function MeetingDetail({ m, me, onPatch, onDelete, onOpen }: {
       ? { label: "Đang họp", style: TONE_PILL.good }
       : { label: "Sắp tới", style: TONE_PILL.warn };
   const saveLoc = () => { if (loc.trim() !== m.location) onPatch({ location: loc.trim() }); };
+  const code = m.meetUrl ? meetCode(m.meetUrl) : null;
+
+  const makeRoom = async () => {
+    setMakingMeet(true);
+    await onCreateMeetRoom();
+    setMakingMeet(false);
+  };
+
   return (
     <div className="dcard dform0">
       <div className="row" style={{ gap: 6 }}>
@@ -257,11 +362,35 @@ function MeetingDetail({ m, me, onPatch, onDelete, onOpen }: {
             onBlur={saveLoc} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
             placeholder="VD: Phòng họp tầng 2, Xưởng lắp ráp" /></label>
         </>
+      ) : m.meetUrl ? (
+        <>
+          <div className="meetbox">
+            <IconVideo size={18} />
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div className="meetcode">{code ?? "Google Meet"}</div>
+              <div className="meeturl ell" title={m.meetUrl}>{m.meetUrl}</div>
+            </div>
+            <CopyButton value={code ?? m.meetUrl} label={code ? "Chép mã" : "Chép link"} />
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btng big grow" onClick={() => onOpen(m.meetUrl)}><IconVideo size={17} />Vào Google Meet</button>
+            {code && <CopyButton value={m.meetUrl} label="Chép link" />}
+          </div>
+        </>
       ) : (
-        m.meetUrl
-          ? <button className="btng big" onClick={() => onOpen(m.meetUrl)}><IconVideo size={17} />Vào Google Meet</button>
-          : <label>Link Google Meet<MeetLink value={url} onChange={setUrl} onOpen={onOpen} />
-              {url.startsWith("https://") && <button className="btn2" onClick={() => onPatch({ meetUrl: url.trim() })}>Lưu link</button>}</label>
+        <>
+          {google?.connected ? (
+            <button className="btnp big" disabled={makingMeet} onClick={() => void makeRoom()}>
+              <IconVideo size={16} />{makingMeet ? "Đang tạo phòng Meet…" : "Tự tạo phòng Google Meet"}
+            </button>
+          ) : isHost && (
+            <button className="btn2" onClick={onOpenGoogle}><IconVideo size={15} />Kết nối Google để tự tạo phòng</button>
+          )}
+          <label>Hoặc dán link Google Meet
+            <MeetLink value={url} onChange={setUrl} onOpen={onOpen} showManual={!google?.connected} />
+            {url.startsWith("https://") && <button className="btn2" onClick={() => onPatch({ meetUrl: url.trim() })}>Lưu link</button>}
+          </label>
+        </>
       )}
       <label>Biên bản họp<textarea className="inp" rows={6} value={notes} onChange={(e) => setNotes(e.target.value)}
         onBlur={() => notes !== m.notes && onPatch({ notes })} placeholder={"VD:\n- Chốt ngưỡng 0,47\n- An viết tài liệu lắp đặt trước 07/12"} /></label>
@@ -270,6 +399,95 @@ function MeetingDetail({ m, me, onPatch, onDelete, onOpen }: {
         {confirmDel
           ? <><button className="btnbad" onClick={onDelete}>Xác nhận hủy họp</button><button className="btn2" onClick={() => setConfirmDel(false)}>Không</button></>
           : <button className="btn2" onClick={() => setConfirmDel(true)}><IconTrash size={14} />Hủy cuộc họp</button>}
+      </div>
+    </div>
+  );
+}
+
+/** Hộp thoại cấu hình & kết nối Google OAuth trên máy trạm chủ. */
+function GoogleModal({ google, onConfig, onConnect, onDisconnect, onClose }: {
+  google: GoogleStatus;
+  onConfig: (cfg: GoogleClientConfig) => Promise<boolean>;
+  onConnect: () => Promise<void>;
+  onDisconnect: () => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [editCfg, setEditCfg] = useState(!google.configured);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmOut, setConfirmOut] = useState(false);
+
+  const saveCfg = async () => {
+    if (!clientId.trim() || !clientSecret.trim() || busy) return;
+    setBusy(true);
+    if (await onConfig({ clientId: clientId.trim(), clientSecret: clientSecret.trim() })) {
+      setEditCfg(false);
+      setClientSecret("");
+    }
+    setBusy(false);
+  };
+  const connect = async () => {
+    setBusy(true);
+    await onConnect();
+    setBusy(false);
+  };
+  const disconnect = async () => {
+    setBusy(true);
+    if (await onDisconnect()) setConfirmOut(false);
+    setBusy(false);
+  };
+
+  return (
+    <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="mbox2" role="dialog" aria-label="Kết nối Google Meet" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+        <div className="row">
+          <h3>Kết nối Google Meet</h3>
+          <div className="grow" />
+          <button className="xbtn" onClick={onClose} aria-label="Đóng"><IconClose size={15} /></button>
+        </div>
+
+        <div className="row" style={{ gap: 8 }}>
+          <i className="dot" style={{ background: google.connected ? "var(--good)" : google.configured ? "var(--warn)" : "var(--grey)" }} />
+          <span>{google.connected ? `Đã kết nối · ${google.email ?? "Google"}` : google.configured ? "Đã có OAuth client · chưa đăng nhập" : "Chưa cấu hình OAuth client"}</span>
+        </div>
+
+        {google.error && <div className="gerr">{google.error}</div>}
+
+        {editCfg ? (
+          <>
+            <label>Client ID<input className="inp" autoFocus value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="xxxx.apps.googleusercontent.com" /></label>
+            <label>Client secret<input className="inp" type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder="GOCSPX-..." /></label>
+            <div className="row" style={{ gap: 10, marginTop: 4 }}>
+              <button className="btnp big grow" disabled={!clientId.trim() || !clientSecret.trim() || busy} onClick={() => void saveCfg()}>
+                {busy ? "Đang lưu…" : "Lưu cấu hình"}
+              </button>
+              {google.configured && <button className="btn2" onClick={() => setEditCfg(false)}>Hủy</button>}
+            </div>
+          </>
+        ) : google.connected ? (
+          <div className="row" style={{ gap: 10, marginTop: 4 }}>
+            {confirmOut ? (
+              <>
+                <button className="btnbad grow" disabled={busy} onClick={() => void disconnect()}>Xác nhận ngắt kết nối</button>
+                <button className="btn2" onClick={() => setConfirmOut(false)}>Hủy</button>
+              </>
+            ) : (
+              <>
+                <button className="btn2" onClick={() => setEditCfg(true)}>Đổi OAuth client</button>
+                <div className="grow" />
+                <button className="btnbad" onClick={() => setConfirmOut(true)}>Ngắt kết nối</button>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="row" style={{ gap: 10, marginTop: 4 }}>
+            <button className="btnp big grow" disabled={busy} onClick={() => void connect()}>
+              <IconExternal size={15} />{busy ? "Đang mở trình duyệt…" : "Đăng nhập Google"}
+            </button>
+            <button className="btn2" onClick={() => setEditCfg(true)}>Sửa cấu hình</button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -3,8 +3,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type ChatMessage, type BackupInfo, type ChecklistItem, type Doc, type DocPatch, type FileInfo, type IssuePatch, type Meeting,
-  type MeetingPatch, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
+  type Activity, type ChatMessage, type BackupInfo, type ChecklistItem, type Doc, type DocPatch, type FileInfo,
+  type GoogleClientConfig, type GoogleStatus, type IssuePatch, type Meeting, type MeetingPatch, type MeetingResult,
+  type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
 } from "@app/shared";
 import {
   DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, openExternal, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
@@ -21,7 +22,7 @@ import { ActivityView } from "./views/ActivityView";
 import { TimelineView } from "./views/TimelineView";
 import { DocsView } from "./views/DocsView";
 import { FilesView } from "./views/FilesView";
-import { MeetingsView } from "./views/MeetingsView";
+import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
 import { ChatView } from "./views/ChatView";
@@ -162,6 +163,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   projectId.current = project?.id ?? null;
   const [toast, setToast] = useState<{ m: string; ok: boolean } | null>(null);
   const [backup, setBackup] = useState<BackupInfo | null>(null);
+  const [google, setGoogle] = useState<GoogleStatus | null>(null);
   // Thành viên phải cùng phiên bản với trạm chủ, khác thì chỉ xem, không sửa.
   const [versionGap, setVersionGap] = useState<{ mine: string; host: string } | null>(null);
 
@@ -180,6 +182,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   useEffect(() => {
     if (link !== "online") return;
     api<HealthInfo>(base, "/api/health").then((h) => setFilesDir(h.filesDir ?? null)).catch(() => {});
+    api<GoogleStatus>(base, "/api/google/status").then(setGoogle).catch(() => {});
     if (cfg.role !== "member" || !inTauri) return;
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
       .then(([mine, h]) => setVersionGap(h.version !== "dev" && h.version !== mine ? { mine, host: h.version } : null))
@@ -231,6 +234,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   useEffect(() => connectEvents(base, (ev) => {
     if (ev.type === "hello" || ev.type === "presence") setOnline(ev.online);
     if (ev.type === "hello" || ev.type === "backup") setBackup(ev.backup);
+    if (ev.type === "google") setGoogle(ev.google);
     if (ev.type === "issue.upserted") {
       setIssues((list) => {
         if (ev.issue.projectId !== projectId.current) return list;
@@ -376,9 +380,39 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const deleteDoc = async (id: number) => { if (await call(`/api/docs/${id}`, "DELETE")) setDocs((l) => l.filter((x) => x.id !== id)); };
   const deleteFile = async (id: number) => { if (await call(`/api/files/${id}`, "DELETE")) setFiles((l) => l.filter((x) => x.id !== id)); };
   const createMeeting = async (m: NewMeeting) => {
-    const r = active ? await call<Meeting>(`/api/projects/${active}/meetings`, "POST", m) : null;
-    if (r) setMeetings((l) => upsert(l, r).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
+    const r = active ? await call<MeetingResult>(`/api/projects/${active}/meetings`, "POST", m) : null;
+    if (r) {
+      setMeetings((l) => upsert(l, r).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
+      if (r.googleError) flash(`Đã lưu lịch họp, chưa tạo được phòng Meet: ${r.googleError}`);
+      else if (m.mode === "meet" && !m.meetUrl && r.meetUrl) {
+        const c = meetCode(r.meetUrl);
+        flash(c ? `Đã tạo phòng Meet ${c}` : "Đã tạo phòng Google Meet", true);
+      }
+    }
     return r;
+  };
+  const createMeetRoom = async (id: number) => {
+    const r = await call<Meeting>(`/api/meetings/${id}/meet`, "POST");
+    if (r) {
+      setMeetings((l) => upsert(l, r));
+      const c = meetCode(r.meetUrl);
+      flash(c ? `Đã tạo phòng Meet ${c}` : "Đã tạo phòng Google Meet", true);
+    }
+    return r;
+  };
+  const saveGoogleConfig = async (gcfg: GoogleClientConfig) => {
+    const s = await call<GoogleStatus>("/api/google/config", "PUT", gcfg);
+    if (s) { setGoogle(s); flash("Đã lưu cấu hình Google", true); }
+    return !!s;
+  };
+  const connectGoogle = async () => {
+    const r = await call<{ url: string }>("/api/google/connect", "POST");
+    if (r?.url) open(r.url);
+  };
+  const disconnectGoogle = async () => {
+    const s = await call<GoogleStatus>("/api/google/disconnect", "POST");
+    if (s) { setGoogle(s); flash("Đã ngắt kết nối Google", true); }
+    return !!s;
   };
   const patchMeeting = async (id: number, p: MeetingPatch) => {
     const r = await call<Meeting>(`/api/meetings/${id}`, "PATCH", p);
@@ -512,8 +546,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
                 canEdit={canEdit} onDelete={deleteFile} onFlash={flash}
                 onOpenFolder={() => filesDir && open(files.length ? `${filesDir}${filesDir.includes("\\") ? "\\" : "/"}${project.key}` : filesDir)} />
-            : view === "meetings" ? <MeetingsView project={project} meetings={meetings} me={cfg.userName} focusId={focusMeeting} onCreate={createMeeting} onPatch={patchMeeting}
-                onDelete={deleteMeeting} onOpen={open} />
+            : view === "meetings" ? <MeetingsView project={project} meetings={meetings} me={cfg.userName} focusId={focusMeeting}
+                google={google} isHost={cfg.role === "host"} onCreate={createMeeting} onPatch={patchMeeting} onDelete={deleteMeeting}
+                onCreateMeetRoom={createMeetRoom} onGoogleConfig={saveGoogleConfig} onGoogleConnect={connectGoogle} onGoogleDisconnect={disconnectGoogle} onOpen={open} />
             : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} focusId={focusError} onCreate={createError} onPatch={patchError} />
             : view === "activity" ? <ActivityView project={project} activity={activity} />
             : <Board project={project} issues={visibleIssues} onMove={move} onCreate={create} selected={selIssue} onSelect={setSelIssue}
