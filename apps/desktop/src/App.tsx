@@ -754,7 +754,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                       {VIEWS.map((v) => {
                         if (v !== "chat") {
                           return (
-                            <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
+                            <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); setView(v); }}>
                               {VIEW_ICON[v]}
                               <span>{VIEW_LABEL[v]}</span>
                               {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}

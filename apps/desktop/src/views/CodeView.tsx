@@ -423,12 +423,12 @@ export function CodeView({
   onOpenExternal: (url: string) => void;
   onFlash: (m: string, ok?: boolean) => void;
 }) {
-  const [activeRepoId, setActiveRepoId] = useState<number | null>(null);
+  const [activeRepoId, setActiveRepoId] = useState<number | null>(() => focus?.repoId ?? null);
   const [createOpen, setCreateOpen] = useState(false);
 
   // Refs & file explorer state
   const [refs, setRefs] = useState<GitRef[]>([]);
-  const [activeRef, setActiveRef] = useState<string>("");
+  const [activeRef, setActiveRef] = useState<string>(() => focus?.ref ?? "");
   const [treeCache, setTreeCache] = useState<Record<string, TreeEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [treeLoading, setTreeLoading] = useState(false);
@@ -454,16 +454,19 @@ export function CodeView({
   const [commitsMore, setCommitsMore] = useState(false);
   const [allBranches, setAllBranches] = useState(true);
   const [filterByFile, setFilterByFile] = useState(false);
-  const [histExpanded, setHistExpanded] = useState(false);
-  const [selectedSha, setSelectedSha] = useState<string | null>(null);
+  const [histExpanded, setHistExpanded] = useState(() => Boolean(focus?.commitSha));
+  const [selectedSha, setSelectedSha] = useState<string | null>(() => focus?.commitSha ?? null);
   const [commitDetail, setCommitDetail] = useState<CommitDetail | null>(null);
   const [commitDetailLoading, setCommitDetailLoading] = useState(false);
 
   const activeRepo = useMemo(() => repos.find((r) => r.id === activeRepoId) ?? null, [repos, activeRepoId]);
   const issueIdByKey = useMemo(() => new Map(issues.map((i) => [i.key.toUpperCase(), i.id])), [issues]);
 
-  // Reset khi đổi dự án
+  // Reset khi thực sự đổi dự án (không xóa nhầm state khởi tạo từ focus trong StrictMode)
+  const prevProjectKey = useRef(project.key);
   useEffect(() => {
+    if (prevProjectKey.current === project.key) return;
+    prevProjectKey.current = project.key;
     setActiveRepoId(null);
     setSelectedFile(null);
     setSelectedSha(null);
@@ -471,26 +474,27 @@ export function CodeView({
     setCloneOpen(false);
   }, [project.key]);
 
-  // Nếu repo đang xem không còn trong danh sách
+  // Nếu danh sách repo đã tải mà repo đang xem không còn tồn tại thì quay lại danh sách
   useEffect(() => {
-    if (activeRepoId != null && !repos.some((r) => r.id === activeRepoId)) {
+    if (repos.length > 0 && activeRepoId != null && !repos.some((r) => r.id === activeRepoId)) {
       setActiveRepoId(null);
     }
   }, [repos, activeRepoId]);
 
-  // Nhảy tới repo / commit / nhánh từ chi tiết việc (IssueDetail)
-  const lastFocusSeq = useRef(0);
+  // Nhảy tới repo / commit / nhánh mới từ chi tiết việc (IssueDetail) khi CodeView đang mở sẵn
+  const lastFocusSeq = useRef(focus?.seq ?? 0);
   useEffect(() => {
     if (!focus || focus.seq === lastFocusSeq.current) return;
     lastFocusSeq.current = focus.seq;
     setActiveRepoId(focus.repoId);
-    if (focus.ref) setActiveRef(focus.ref);
-    else setActiveRef("");
+    setActiveRef(focus.ref ?? "");
     if (focus.commitSha) {
       setSelectedSha(focus.commitSha);
       setAllBranches(true);
       setFilterByFile(false);
       setHistExpanded(true);
+    } else {
+      setSelectedSha(null);
     }
   }, [focus]);
 
@@ -727,6 +731,16 @@ export function CodeView({
       <>
         <div className="crumb"><span>{project.name}</span><span>/</span><b>Mã nguồn</b></div>
         <div className="empty">Trạm chủ chưa cài Git</div>
+      </>
+    );
+  }
+
+  // ---- Đang chờ danh sách repo tải về cho deep-link ----
+  if (!activeRepo && activeRepoId != null && repos.length === 0) {
+    return (
+      <>
+        <div className="crumb"><span>{project.name}</span><span>/</span><b>Mã nguồn</b></div>
+        <div className="empty">Đang tải repo…</div>
       </>
     );
   }
