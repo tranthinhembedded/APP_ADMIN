@@ -299,6 +299,43 @@ export interface IssueCode {
   branches: Array<{ repoId: number; repoName: string; branch: GitRef }>;
 }
 
+// ---- Thông báo: riêng cho từng người, server tự tạo ----
+export const NOTIFICATION_KINDS = ["chat", "mention", "issue.assigned", "issue.moved", "meeting.soon", "error.critical"] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
+  chat: "Tin nhắn", mention: "Nhắc tên", "issue.assigned": "Giao việc", "issue.moved": "Đổi trạng thái",
+  "meeting.soon": "Sắp họp", "error.critical": "Lỗi nghiêm trọng",
+};
+/** Họp sắp bắt đầu trong bao nhiêu phút thì báo. */
+export const MEETING_REMIND_MIN = 10;
+export const NOTIFICATION_PAGE = 50;
+
+/** Bấm thông báo thì mở tới đâu. */
+export interface NotificationLink {
+  projectKey?: string;
+  issueId?: number;
+  issueKey?: string;
+  conversationId?: number; // chat nhóm/cá nhân
+  messageId?: number;
+  meetingId?: number;
+  errorId?: number;
+  errorKey?: string;
+  view?: "chat" | "issue" | "meetings" | "errors";
+}
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  title: string; // VD: "Minh" hoặc "Nhóm Firmware"
+  body: string; // VD: nội dung tin mới nhất, "giao cho bạn DSP-12: Sửa CAN"
+  actor: string; // ai gây ra; "" nếu do hệ thống (sắp họp)
+  count: number; // gộp nhiều tin cùng cuộc trò chuyện: số tin chưa đọc
+  link: NotificationLink;
+  read: boolean;
+  createdAt: string;
+  updatedAt: string; // lần gộp gần nhất, dùng để sắp xếp
+}
+export interface NotificationList { items: AppNotification[]; unread: number }
+
 // ---- Nhật ký hoạt động: server tự ghi, không sửa được ----
 export type ActivityAction =
   | "issue.created" | "issue.moved" | "issue.updated"
@@ -367,4 +404,7 @@ export type ServerEvent =
   | { type: "dm.deleted"; id: number; conversationId: number }
   | { type: "error.upserted"; error: ErrorLog }
   | { type: "activity.added"; activity: Activity }
-  | { type: "repo.upserted"; repo: Repo }; // tạo, sửa mô tả, hoặc vừa có push
+  | { type: "repo.upserted"; repo: Repo } // tạo, sửa mô tả, hoặc vừa có push
+  // chỉ gửi tới người nhận: thông báo mới hoặc vừa gộp thêm (play âm thanh khi isNew/count tăng)
+  | { type: "notification.upserted"; notification: AppNotification; unread: number }
+  | { type: "notification.read"; ids: number[] | "all"; unread: number }; // đã đọc trên máy này hoặc máy khác
