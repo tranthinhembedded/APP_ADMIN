@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type BackupInfo, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
+  type Activity, type BackupInfo, type ChecklistItem, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
 } from "@app/shared";
 import {
   DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
-import { avatarStyle, fmtDate, initials, lateDays } from "./ui";
+import { STATUS_COLOR, avatarStyle, fmtDate, initials, lateDays } from "./ui";
+import { IssueDetail } from "./views/IssueDetail";
 import { ErrorLogView } from "./views/ErrorLogView";
 import { ActivityView } from "./views/ActivityView";
 
@@ -99,6 +100,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [active, setActive] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [view, setView] = useState<View>("board");
+  const [selIssue, setSelIssue] = useState<number | null>(null);
+  const [checklists, setChecklists] = useState<Record<number, ChecklistItem[]>>({});
   const [errors, setErrors] = useState<ErrorLog[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   useEffect(() => setApiUser(cfg.userName), [cfg]);
@@ -163,6 +166,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         return i < 0 ? [...list, ev.issue] : list.map((x) => (x.id === ev.issue.id ? ev.issue : x));
       });
     }
+    if (ev.type === "checklist.changed") {
+      setChecklists((c) => (ev.issueId in c ? { ...c, [ev.issueId]: ev.items } : c));
+    }
     if (ev.type === "error.upserted") {
       setErrors((list) => {
         if (ev.error.projectId !== projectId.current) return list;
@@ -205,6 +211,28 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     catch (e) { flash(`Không tạo được: ${(e as Error).message}`); }
   };
 
+  // Mở chi tiết việc thì tải checklist; nối lại mạng thì tải lại cho chắc.
+  useEffect(() => {
+    if (selIssue == null || link !== "online") return;
+    api<ChecklistItem[]>(base, `/api/issues/${selIssue}/checklist`)
+      .then((items) => setChecklists((c) => ({ ...c, [selIssue]: items })))
+      .catch(() => {});
+  }, [selIssue, link, base]);
+
+  const checkCall = async (path: string, method: string, body?: unknown) => {
+    if (!canEdit()) return;
+    try { await api(base, path, { method, body }); }
+    catch (e) { flash(`Không lưu được: ${(e as Error).message}`); }
+  };
+  const addCheck = (issueId: number, text: string) => checkCall(`/api/issues/${issueId}/checklist`, "POST", { text });
+  const toggleCheck = (it: ChecklistItem) => {
+    if (!canEdit()) return;
+    setChecklists((c) => ({ ...c, [it.issueId]: (c[it.issueId] ?? []).map((x) => (x.id === it.id ? { ...x, done: !x.done } : x)) }));
+    void checkCall(`/api/checklist/${it.id}`, "PATCH", { done: !it.done });
+  };
+  const renameCheck = (it: ChecklistItem, text: string) => checkCall(`/api/checklist/${it.id}`, "PATCH", { text });
+  const removeCheck = (it: ChecklistItem) => checkCall(`/api/checklist/${it.id}`, "DELETE");
+
   const createError = async (input: NewErrorLog): Promise<ErrorLog | null> => {
     if (!active || !canEdit()) return null;
     try {
@@ -246,7 +274,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="sec">DỰ ÁN</div>
           {projects.map((p) => (
             <div key={p.id}>
-              <div className={`it ${p.key === active ? "" : "click"}`} onClick={() => { setActive(p.key); setView("board"); }}>
+              <div className={`it ${p.key === active ? "" : "click"}`} onClick={() => { setActive(p.key); setView("board"); setSelIssue(null); }}>
                 <span className="chev">{p.key === active ? "⌄" : "›"}</span>{p.name}
               </div>
               {p.key === active && (
@@ -272,7 +300,12 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           {project ? (
             view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} onCreate={createError} onPatch={patchError} />
             : view === "activity" ? <ActivityView project={project} activity={activity} />
-            : <Board project={project} issues={issues} onMove={move} onCreate={create} />
+            : <Board project={project} issues={issues} onMove={move} onCreate={create} selected={selIssue} onSelect={setSelIssue}
+                detail={(() => {
+                  const it = issues.find((i) => i.id === selIssue);
+                  return it ? <IssueDetail issue={it} items={checklists[it.id]} onClose={() => setSelIssue(null)}
+                    onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck} /> : null;
+                })()} />
           ) : (
             <div className="empty">{link === "online" ? "Chưa có dự án" : "Đang kết nối…"}</div>
           )}
@@ -304,11 +337,11 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 }
 
 // ================= board =================
-const STATUS_COLOR: Record<IssueStatus, string> = { todo: "var(--grey)", doing: "var(--warn)", review: "var(--rev)", done: "var(--good)" };
 
-function Board({ project, issues, onMove, onCreate }: {
+function Board({ project, issues, onMove, onCreate, selected, onSelect, detail }: {
   project: Project; issues: Issue[];
   onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void;
+  selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode;
 }) {
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState("");
@@ -324,6 +357,7 @@ function Board({ project, issues, onMove, onCreate }: {
         <div className="seg"><div className="on">Board</div><div className="off">Danh sách</div><div className="off">Timeline</div><div className="off">Lịch</div></div>
         <button className="btnp" onClick={() => setAdding(true)}>+ Tạo việc</button>
       </div>
+      <div className="split">
       <div className="cols">
         {ISSUE_STATUSES.map((s) => {
           const list = issues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
@@ -345,24 +379,33 @@ function Board({ project, issues, onMove, onCreate }: {
                   }} />
               )}
               <div className="cards">
-                {list.map((i) => <Card key={i.id} issue={i} />)}
+                {list.map((i) => <Card key={i.id} issue={i} on={i.id === selected} onClick={() => onSelect(i.id === selected ? null : i.id)} />)}
               </div>
             </section>
           );
         })}
       </div>
+      {detail}
+      </div>
     </>
   );
 }
 
-function Card({ issue }: { issue: Issue }) {
+function Card({ issue, on, onClick }: { issue: Issue; on: boolean; onClick: () => void }) {
   const late = lateDays(issue);
+  const full = issue.checkTotal > 0 && issue.checkDone === issue.checkTotal;
   return (
-    <div className={`card ${late ? "late-card" : ""}`} draggable onDragStart={(e) => e.dataTransfer.setData("text/plain", String(issue.id))}>
+    <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""}`} draggable onClick={onClick}
+      onDragStart={(e) => e.dataTransfer.setData("text/plain", String(issue.id))}>
       <div className="key">{issue.key}</div>
       <div className="t">{issue.title}</div>
       <div className="row">
         {issue.tag && <span className="tag">{issue.tag}</span>}
+        {issue.checkTotal > 0 && (
+          <span className={`chk ${full ? "full" : ""}`} title="Việc con đã xong">
+            <span className="mbar"><i style={{ width: `${(issue.checkDone / issue.checkTotal) * 100}%` }} /></span>{issue.checkDone}/{issue.checkTotal}
+          </span>
+        )}
         <div className="grow" />
         {late ? <span className="late">TRỄ {late} NGÀY</span> : issue.dueDate && issue.status !== "done" && <span className="due">{fmtDate(issue.dueDate)}</span>}
         {issue.assignee && <span className="av" style={avatarStyle(issue.assignee)}>{initials(issue.assignee)}</span>}

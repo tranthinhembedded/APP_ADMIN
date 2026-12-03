@@ -6,11 +6,12 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   DEFAULT_PORT, ERROR_SEVERITIES, ISSUE_STATUSES, USER_HEADER,
-  type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
+  type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
 } from "@app/shared";
 import { createIssue, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
 import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
+import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
 const VERSION = process.env.APP_VERSION ?? "dev";
@@ -97,6 +98,51 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
   const fields = (["title", "assignee", "tag", "dueDate"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
   if (fields.length) await log(issue.projectId, actorOf(req), "issue.updated", issue.key, { title: issue.title, fields });
   return issue;
+});
+
+// ---- checklist việc con ----
+app.get<{ Params: { id: string } }>("/api/issues/:id/checklist", async (req) => listChecklist(db, Number(req.params.id)));
+
+/** Sau mỗi thay đổi: đẩy danh sách mới + số đếm trên thẻ việc, ghi nhật ký. */
+async function checklistChanged(req: FastifyRequest, issueId: number, action: "check.added" | "check.done" | "check.undone" | "check.removed", item: string) {
+  const issue = await getIssue(db, issueId);
+  if (!issue) return;
+  changed();
+  broadcast({ type: "checklist.changed", issueId, items: await listChecklist(db, issueId) });
+  broadcast({ type: "issue.upserted", issue });
+  await log(issue.projectId, actorOf(req), action, issue.key, { title: issue.title, item });
+}
+
+app.post<{ Params: { id: string }; Body: { text?: string } }>("/api/issues/:id/checklist", async (req, reply) => {
+  const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+  if (!text) return reply.code(400).send({ error: "Thiếu nội dung việc con" });
+  const issueId = Number(req.params.id);
+  if (!(await getIssue(db, issueId))) return reply.code(404).send({ error: "Không có việc này" });
+  const item = await addCheck(db, issueId, text);
+  await checklistChanged(req, issueId, "check.added", item.text);
+  return reply.code(201).send(item);
+});
+
+app.patch<{ Params: { id: string }; Body: ChecklistPatch }>("/api/checklist/:id", async (req, reply) => {
+  const p = req.body ?? {};
+  if (p.text !== undefined && (typeof p.text !== "string" || !p.text.trim())) return reply.code(400).send({ error: "Nội dung trống" });
+  const before = await getCheck(db, Number(req.params.id));
+  if (!before) return reply.code(404).send({ error: "Không có việc con này" });
+  const item = await updateCheck(db, before.id, { ...p, text: p.text?.trim() }, actorOf(req));
+  if (!item) return reply.code(404).send({ error: "Không có việc con này" });
+  if (before.done !== item.done) await checklistChanged(req, item.issueId, item.done ? "check.done" : "check.undone", item.text);
+  else {
+    changed();
+    broadcast({ type: "checklist.changed", issueId: item.issueId, items: await listChecklist(db, item.issueId) });
+  }
+  return item;
+});
+
+app.delete<{ Params: { id: string } }>("/api/checklist/:id", async (req, reply) => {
+  const item = await deleteCheck(db, Number(req.params.id));
+  if (!item) return reply.code(404).send({ error: "Không có việc con này" });
+  await checklistChanged(req, item.issueId, "check.removed", item.text);
+  return item;
 });
 
 // ---- error log ----

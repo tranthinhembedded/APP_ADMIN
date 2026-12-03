@@ -1,5 +1,5 @@
 // Hàm tiện ích hiển thị dùng chung cho các màn.
-import type { ErrorSeverity, Issue } from "@app/shared";
+import type { ErrorSeverity, Issue, IssueStatus } from "@app/shared";
 
 export function lateDays(i: Issue): number {
   if (!i.dueDate || i.status === "done") return 0;
@@ -38,3 +38,7 @@ export function avatarStyle(n: string) {
 export const SEVERITY_COLOR: Record<ErrorSeverity, string> = {
   critical: "var(--bad)", high: "var(--warn)", medium: "var(--rev)", low: "var(--grey)",
 };
+
+/** Màu trạng thái việc: xám = cần làm, vàng = đang làm, tím = chờ duyệt, xanh = xong. */
+export const STATUS_COLOR: Record<IssueStatus, string> = { todo: "var(--grey)", doing: "var(--warn)", review: "var(--rev)", done: "var(--good)" };
+export const STATUS_INK: Record<IssueStatus, string> = { todo: "#fff", doing: "#1d1403", review: "#15132a", done: "#062012" };
