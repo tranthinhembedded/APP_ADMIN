@@ -3,35 +3,43 @@ import {
   ERROR_SEVERITIES, SEVERITY_LABEL,
   type Activity, type ErrorLog, type ErrorPatch, type ErrorSeverity, type Issue, type NewErrorLog, type Project,
 } from "@app/shared";
-import { SEVERITY_COLOR, avatarStyle, fmtDateTime, initials } from "../ui";
+import { IconCheck, IconPlus } from "../icons";
+import { SEVERITY_COLOR, TONE_PILL, avatarStyle, fmtDateTime, initials } from "../ui";
 import { activityText } from "./ActivityView";
 
 type Filter = "open" | "fixed" | "all";
 
-export function ErrorLogView({ project, errors, issues, activity, onCreate, onPatch }: {
-  project: Project; errors: ErrorLog[]; issues: Issue[]; activity: Activity[];
+export function ErrorLogView({ project, errors, issues, activity, focusId, onCreate, onPatch }: {
+  project: Project; errors: ErrorLog[]; issues: Issue[]; activity: Activity[]; focusId?: number | null;
   onCreate: (e: NewErrorLog) => Promise<ErrorLog | null>;
   onPatch: (id: number, p: ErrorPatch) => void;
 }) {
   const [filter, setFilter] = useState<Filter>("open");
-  const [selId, setSelId] = useState<number | null>(null);
+  const [selId, setSelId] = useState<number | null>(focusId ?? null);
   const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    if (focusId == null) return;
+    setSelId(focusId);
+    setCreating(false);
+    const e = errors.find((x) => x.id === focusId);
+    if (e && e.status === "fixed") setFilter("all");
+  }, [focusId, errors]);
   const open = errors.filter((e) => e.status === "open").length;
   const list = errors.filter((e) => filter === "all" || e.status === filter);
   const sel = errors.find((e) => e.id === selId) ?? null;
 
   return (
     <>
-      <div className="crumb"><span>{project.name}</span>/<b>Error log</b></div>
+      <div className="crumb"><span>{project.name}</span><span>/</span><b>Error log</b></div>
       <div className="ph">
-        <div><h2>Error log</h2><div className="muted">{open} đang mở · {errors.length - open} đã xử lý</div></div>
+        <div><h2>Error log</h2><div className="muted num">{open} đang mở · {errors.length - open} đã xử lý</div></div>
         <div className="grow" />
         <div className="seg">
           {([["open", "Đang mở"], ["fixed", "Đã xử lý"], ["all", "Tất cả"]] as const).map(([f, l]) => (
             <div key={f} className={`click ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)}>{l}</div>
           ))}
         </div>
-        <button className="btnp" onClick={() => { setCreating(true); setSelId(null); }}>+ Ghi lỗi</button>
+        <button className="btnp" onClick={() => { setCreating(true); setSelId(null); }}><IconPlus size={15} />Ghi lỗi</button>
       </div>
       <div className="split">
         <div className="tbl">
@@ -44,7 +52,7 @@ export function ErrorLogView({ project, errors, issues, activity, onCreate, onPa
                 <div className="wrap">{e.title}</div>
                 <div><Stat e={e} /></div>
                 <div title={e.reporter}><span className="av sm" style={avatarStyle(e.reporter)}>{initials(e.reporter)}</span></div>
-                <div className="muted">{fmtDateTime(e.createdAt)}</div>
+                <div className="muted num">{fmtDateTime(e.createdAt)}</div>
               </div>
             ))}
             {!list.length && <div className="empty-row">{filter === "open" ? "Không có lỗi đang mở" : "Chưa có lỗi nào"}</div>}
@@ -70,14 +78,15 @@ const Sev = ({ s }: { s: ErrorSeverity }) => (
 );
 const Stat = ({ e }: { e: ErrorLog }) =>
   e.status === "open"
-    ? <span className="pill" style={{ background: "var(--bad)", color: "#fff" }}>ĐANG MỞ</span>
-    : <span className="pill" style={{ background: "var(--good)", color: "#062012" }}>ĐÃ XỬ LÝ</span>;
+    ? <span className="pill" style={TONE_PILL.bad}>Đang mở</span>
+    : <span className="pill" style={TONE_PILL.good}>Đã xử lý</span>;
 
 function SevPicker({ value, onChange }: { value: ErrorSeverity; onChange: (s: ErrorSeverity) => void }) {
   return (
     <div className="sevpick">
       {ERROR_SEVERITIES.map((s) => (
-        <button key={s} className={value === s ? "on" : ""} style={value === s ? { borderColor: SEVERITY_COLOR[s], color: SEVERITY_COLOR[s] } : undefined}
+        <button key={s} className={value === s ? "on" : ""}
+          style={value === s ? { borderColor: SEVERITY_COLOR[s], color: SEVERITY_COLOR[s] } : undefined}
           onClick={() => onChange(s)}>{SEVERITY_LABEL[s]}</button>
       ))}
     </div>
@@ -106,8 +115,8 @@ function NewError({ issues, onSubmit, onCancel }: { issues: Issue[]; onSubmit: (
       <label>Mức độ<SevPicker value={severity} onChange={setSeverity} /></label>
       <label>Việc liên quan<IssuePicker value={issueKey} issues={issues} onChange={setIssueKey} /></label>
       <div className="row" style={{ gap: 10, marginTop: 4 }}>
-        <button className="btnp big grow" disabled={!title.trim()} onClick={() => onSubmit({ title: title.trim(), symptom: symptom.trim(), severity, issueKey })}>GHI LỖI</button>
-        <button className="btn2" onClick={onCancel}>HỦY</button>
+        <button className="btnp big grow" disabled={!title.trim()} onClick={() => onSubmit({ title: title.trim(), symptom: symptom.trim(), severity, issueKey })}>Ghi lỗi</button>
+        <button className="btn2" onClick={onCancel}>Hủy</button>
       </div>
     </div>
   );
@@ -138,16 +147,18 @@ function ErrorDetail({ e, issues, history, onPatch }: { e: ErrorLog; issues: Iss
       <label>Việc liên quan<IssuePicker value={e.issueKey} issues={issues} onChange={(issueKey) => onPatch({ issueKey })} /></label>
       <div className="kv">
         <div>Người ghi</div><div>{e.reporter}</div>
-        <div>Ghi lúc</div><div>{fmtDateTime(e.createdAt)}</div>
-        {e.fixedAt && <><div>Xử lý xong</div><div>{fmtDateTime(e.fixedAt)}</div></>}
+        <div>Ghi lúc</div><div className="num">{fmtDateTime(e.createdAt)}</div>
+        {e.fixedAt && <><div>Xử lý xong</div><div className="num">{fmtDateTime(e.fixedAt)}</div></>}
       </div>
-      {e.status === "open"
-        ? <button className="btng big" onClick={() => onPatch({ status: "fixed" })}>ĐÃ XỬ LÝ</button>
-        : <button className="btn2 big" onClick={() => onPatch({ status: "open" })}>MỞ LẠI</button>}
+      <div className="dfoot">
+        {e.status === "open"
+          ? <button className="btng big" onClick={() => onPatch({ status: "fixed" })}><IconCheck size={16} />Đã xử lý</button>
+          : <button className="btn2 big" onClick={() => onPatch({ status: "open" })}>Mở lại lỗi</button>}
+      </div>
       {history.length > 0 && (
         <div className="hist">
           <div className="muted">Nhật ký của lỗi này</div>
-          {history.map((a) => <div key={a.id} className="hrow"><span className="muted">{fmtDateTime(a.createdAt)}</span> {a.actor} {activityText(a)}</div>)}
+          {history.map((a) => <div key={a.id} className="hrow"><span className="muted num">{fmtDateTime(a.createdAt)}</span> {a.actor} {activityText(a)}</div>)}
         </div>
       )}
     </div>

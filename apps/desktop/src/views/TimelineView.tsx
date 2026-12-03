@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { STATUS_LABEL, type Issue, type Project } from "@app/shared";
+import { IconArrowLeft, IconArrowRight, IconPlus } from "../icons";
 import { lateDays } from "../ui";
 
 type Scale = "week" | "twoweeks" | "month";
@@ -26,14 +27,18 @@ function range(scale: Scale, shift: number): Date[] {
   return Array.from({ length: n }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
 }
 
-// Màu thanh theo phác thảo: xám = cần làm, vàng = đang làm, tím = chờ duyệt, xanh = xong, đỏ = trễ.
-const BAR: Record<string, [string, string]> = {
-  todo: ["#34344a", "#c2c2d6"], doing: ["#5e4a1c", "#ffd98a"], review: ["#3d3768", "#d9d3ff"], done: ["#2c5a3f", "#b9f5cf"], late: ["#5c2a2c", "#ffc4c2"],
+// Màu thanh dịu mắt, có viền mảnh ánh sắc theo trạng thái: xám = cần làm, vàng = đang làm, tím = chờ duyệt, xanh = xong, đỏ = trễ.
+const BAR: Record<string, [string, string, string]> = {
+  todo: ["rgba(142, 139, 168, 0.22)", "#dcd8f0", "rgba(142, 139, 168, 0.4)"],
+  doing: ["rgba(251, 191, 36, 0.22)", "#fde68a", "rgba(251, 191, 36, 0.45)"],
+  review: ["rgba(155, 124, 255, 0.28)", "#e9d5ff", "rgba(192, 132, 252, 0.5)"],
+  done: ["rgba(52, 211, 153, 0.22)", "#a7f3d0", "rgba(52, 211, 153, 0.44)"],
+  late: ["rgba(248, 113, 113, 0.26)", "#fecaca", "rgba(248, 113, 113, 0.52)"],
 };
 
-export function TimelineView({ project, issues, selected, onSelect, onCreate, detail, viewSwitch }: {
+export function TimelineView({ project, issues, selected, onSelect, onCreate, detail, viewSwitch, filterChip }: {
   project: Project; issues: Issue[]; selected: number | null; onSelect: (id: number | null) => void;
-  onCreate: () => void; detail: ReactNode; viewSwitch: ReactNode;
+  onCreate: () => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode;
 }) {
   const [scale, setScale] = useState<Scale>("twoweeks");
   const [shift, setShift] = useState(0);
@@ -52,18 +57,19 @@ export function TimelineView({ project, issues, selected, onSelect, onCreate, de
     const a = Math.max(0, Math.round((s.getTime() - first.getTime()) / DAY));
     const b = Math.min(days.length - 1, Math.round((e.getTime() - first.getTime()) / DAY));
     const lt = lateDays(i);
-    const [bg, fg] = BAR[lt ? "late" : i.status];
+    const [bg, fg, bd] = BAR[lt ? "late" : i.status];
     const pct = i.checkTotal ? ` ${Math.round((i.checkDone / i.checkTotal) * 100)} %` : "";
-    const text = lt ? `TRỄ ${lt} NGÀY` : `${STATUS_LABEL[i.status]}${i.status === "doing" ? pct : ""}`;
+    const text = lt ? `Trễ ${lt} ngày` : `${STATUS_LABEL[i.status]}${i.status === "doing" ? pct : ""}`;
     return (
-      <div className="gbar" style={{ left: `${(a / days.length) * 100}%`, width: `${((b - a + 1) / days.length) * 100}%`, background: bg, color: fg,
-        outline: i.id === selected ? "2px solid var(--acc)" : undefined }} title={`${i.key} · ${i.title}`}>{text}</div>
+      <div className={`gbar ${i.id === selected ? "sel" : ""}`}
+        style={{ left: `${(a / days.length) * 100}%`, width: `${((b - a + 1) / days.length) * 100}%`, background: bg, color: fg, borderColor: bd }}
+        title={`${i.key} · ${i.title}`}>{text}</div>
     );
   };
 
   const row = (i: Issue, withBar: boolean) => (
     <div key={i.id} className={`grow2 click ${i.id === selected ? "on" : ""}`} onClick={() => onSelect(i.id === selected ? null : i.id)}>
-      <div className="gname"><span className="key">{i.key}</span><span className="ell grow">{i.title}</span><span className="muted">{i.assignee ?? ""}</span></div>
+      <div className="gname"><span className="key">{i.key}</span><span className="ell grow">{i.title}</span><span className="muted sm">{i.assignee ?? ""}</span></div>
       <div className="gcell">
         <div className="gdays" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
           {days.map((d, k) => <div key={k} className={d.getDay() % 6 === 0 ? "we" : ""} />)}
@@ -76,14 +82,17 @@ export function TimelineView({ project, issues, selected, onSelect, onCreate, de
 
   return (
     <>
-      <div className="crumb"><span>{project.name}</span>/<b>Timeline</b></div>
+      <div className="crumb"><span>{project.name}</span><span>/</span><b>Timeline</b></div>
       <div className="ph">
-        <div><h2>Timeline</h2><div className="muted">{dm(first)} – {dm(last)}/{last.getFullYear()} · {dated.length} việc có ngày{late ? ` · ${late} việc trễ` : ""}</div></div>
+        <div>
+          <div className="row" style={{ gap: 10 }}><h2>Timeline</h2>{filterChip}</div>
+          <div className="muted num">{dm(first)} – {dm(last)}/{last.getFullYear()} · {dated.length} việc có ngày{late ? ` · ${late} việc trễ` : ""}</div>
+        </div>
         <div className="grow" />
         <div className="seg">
-          <div className="click" onClick={() => setShift((x) => x - 1)} aria-label="Trước">←</div>
+          <div className="click" onClick={() => setShift((x) => x - 1)} aria-label="Trước"><IconArrowLeft size={14} /></div>
           <div className={`click ${shift === 0 ? "on" : ""}`} onClick={() => setShift(0)}>Hôm nay</div>
-          <div className="click" onClick={() => setShift((x) => x + 1)} aria-label="Sau">→</div>
+          <div className="click" onClick={() => setShift((x) => x + 1)} aria-label="Sau"><IconArrowRight size={14} /></div>
         </div>
         <div className="seg">
           {(Object.keys(SCALE_LABEL) as Scale[]).map((s) => (
@@ -91,7 +100,7 @@ export function TimelineView({ project, issues, selected, onSelect, onCreate, de
           ))}
         </div>
         {viewSwitch}
-        <button className="btnp" onClick={onCreate}>+ Tạo việc</button>
+        <button className="btnp" onClick={onCreate}><IconPlus size={15} />Tạo việc</button>
       </div>
       <div className="split">
         <div className="gantt">
@@ -107,7 +116,7 @@ export function TimelineView({ project, issues, selected, onSelect, onCreate, de
           </div>
           <div className="gbody">
             {dated.map((i) => row(i, true))}
-            {undated.length > 0 && <div className="ggrp">CHƯA CÓ NGÀY · BẤM VIỆC ĐỂ ĐẶT NGÀY BẮT ĐẦU VÀ HẠN</div>}
+            {undated.length > 0 && <div className="ggrp">CHƯA CÓ NGÀY</div>}
             {undated.map((i) => row(i, false))}
             {!issues.length && <div className="empty-row">Chưa có việc nào</div>}
           </div>

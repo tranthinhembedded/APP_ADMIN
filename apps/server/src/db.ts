@@ -109,6 +109,23 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX meetings_project_time ON meetings(project_id, starts_at);
   `,
+  // 5: chat theo dự án
+  `
+  CREATE TABLE chat_messages (
+    id          SERIAL PRIMARY KEY,
+    project_id  INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    sender      TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    reply_to_id INT  REFERENCES chat_messages(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX chat_project_id ON chat_messages(project_id, id DESC);
+  `,
+  // 6: lịch họp 2 hình thức (Google Meet / trực tiếp)
+  `
+  ALTER TABLE meetings ADD COLUMN mode TEXT NOT NULL DEFAULT 'meet' CHECK (mode IN ('meet', 'in_person'));
+  ALTER TABLE meetings ADD COLUMN location TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 export type Db = PGlite;
@@ -229,6 +246,15 @@ export async function seedIfEmpty(db: Db): Promise<boolean> {
        SELECT i.id, $1, $2, $3, CASE WHEN $2 THEN 'Thịnh' END, CASE WHEN $2 THEN now() END
        FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.key = 'DSP' AND i.num = 4`,
       [text, done, i + 1]);
+  }
+  // Vài tin chat mẫu
+  const chat: [string, string][] = [
+    ["Châu", "Board CAN băng tải đã nạp firmware bản mới, chiều nay test tiếp."],
+    ["Thịnh", "Ok. Camera 2 còn đếm thiếu ở tốc độ cao, mình đang chỉnh ngưỡng DSP-4."],
+    ["An", "Mai mình gửi bản nháp tài liệu lắp đặt cho khách nhé."],
+  ];
+  for (const [sender, body] of chat) {
+    await db.query(`INSERT INTO chat_messages (project_id, sender, body) SELECT id, $1, $2 FROM projects WHERE key = 'DSP'`, [sender, body]);
   }
   return true;
 }

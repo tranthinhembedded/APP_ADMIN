@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { FILE_NAME_HEADER, MAX_FILE_MB, USER_HEADER, type FileInfo, type Project } from "@app/shared";
+import { IconClose, IconDownload, IconFiles, IconUpload } from "../icons";
 import { avatarStyle, fmtDateTime, initials } from "../ui";
 
 export const fmtSize = (b: number) =>
@@ -43,12 +44,12 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
 
   return (
     <>
-      <div className="crumb"><span>{project.name}</span>/<b>File Drive</b></div>
+      <div className="crumb"><span>{project.name}</span><span>/</span><b>File Drive</b></div>
       <div className="ph">
-        <div><h2>File Drive</h2><div className="muted">{files.length} file · {fmtSize(total)}{filesDir ? ` · lưu tại trạm chủ: ${filesDir}\\${project.key}` : ""}</div></div>
+        <div><h2>File Drive</h2><div className="muted num">{files.length} file · {fmtSize(total)}</div></div>
         <div className="grow" />
-        {isHost && <button className="btn2" onClick={onOpenFolder}>MỞ THƯ MỤC</button>}
-        <button className="btnp" onClick={() => input.current?.click()}>+ Tải file lên</button>
+        {isHost && <button className="btn2" onClick={onOpenFolder}><IconFiles size={15} />Mở thư mục</button>}
+        <button className="btnp" onClick={() => input.current?.click()}><IconUpload size={15} />Tải file lên</button>
         <input ref={input} type="file" multiple hidden onChange={(e) => { void uploadAll(e.target.files); e.target.value = ""; }} />
       </div>
       <div className={`tbl drop ${over ? "over" : ""}`}
@@ -61,31 +62,31 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
             <div key={"up" + u.name} className="tr ftr">
               <div className="wrap">{u.name}</div>
               <div className="grow2col">
-                {u.error ? <b style={{ color: "var(--bad)" }}>LỖI – {u.error}</b>
-                  : <div className="pbar"><i style={{ width: `${u.pct}%`, background: "var(--acc)" }} /></div>}
+                {u.error ? <b style={{ color: "var(--bad)" }}>Lỗi – {u.error}</b>
+                  : <div className="pbar"><i style={{ width: `${u.pct}%`, background: "linear-gradient(90deg, var(--acc), var(--tech))" }} /></div>}
               </div>
-              <div /><div className="muted">{u.error ? "" : `${u.pct} %`}</div>
+              <div /><div className="muted num">{u.error ? "" : `${u.pct} %`}</div>
               <div>{u.error && <button className="btn2" onClick={() => setUps((l) => l.filter((x) => x !== u))}>Bỏ</button>}</div>
             </div>
           ))}
           {files.map((f) => (
             <div key={f.id} className="tr ftr">
               <div className="wrap">{f.name}</div>
-              <div className="muted">{fmtSize(f.size)}</div>
+              <div className="muted num">{fmtSize(f.size)}</div>
               <div title={f.uploadedBy}><span className="av sm" style={avatarStyle(f.uploadedBy)}>{initials(f.uploadedBy)}</span></div>
-              <div className="muted">{fmtDateTime(f.createdAt)}</div>
+              <div className="muted num">{fmtDateTime(f.createdAt)}</div>
               <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
                 {confirmId === f.id ? (
-                  <><button className="btnbad" onClick={() => { onDelete(f.id); setConfirmId(null); }}>XÓA</button>
-                    <button className="btn2" onClick={() => setConfirmId(null)}>HỦY</button></>
+                  <><button className="btnbad" onClick={() => { onDelete(f.id); setConfirmId(null); }}>Xóa</button>
+                    <button className="btn2" onClick={() => setConfirmId(null)}>Hủy</button></>
                 ) : (
-                  <><a className="btn2" href={`${base}/api/files/${f.id}/download`} download={f.name}>TẢI VỀ</a>
-                    <button className="xbtn" onClick={() => canEdit() && setConfirmId(f.id)} aria-label="Xóa file">✕</button></>
+                  <><a className="btn2" href={`${base}/api/files/${f.id}/download`} download={f.name}><IconDownload size={14} />Tải về</a>
+                    <button className="xbtn" onClick={() => canEdit() && setConfirmId(f.id)} aria-label="Xóa file"><IconClose size={14} /></button></>
                 )}
               </div>
             </div>
           ))}
-          {!files.length && !ups.length && <div className="empty-row">Chưa có file. Kéo thả file vào đây hoặc bấm + Tải file lên.</div>}
+          {!files.length && !ups.length && <div className="empty-row">Chưa có file</div>}
         </div>
       </div>
     </>

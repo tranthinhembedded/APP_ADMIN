@@ -3,7 +3,7 @@ import { SEVERITY_LABEL, STATUS_LABEL, type Activity, type ErrorSeverity, type I
 import { avatarStyle, dayLabel, fmtTime, initials } from "../ui";
 
 const FIELD_LABEL: Record<string, string> = {
-  title: "tiêu đề", assignee: "người làm", tag: "nhãn", dueDate: "hạn",
+  title: "tiêu đề", assignee: "người làm", tag: "nhãn", dueDate: "hạn", startDate: "ngày bắt đầu",
   symptom: "hiện tượng", cause: "nguyên nhân", fix: "cách xử lý", severity: "mức độ", issueKey: "việc liên quan",
 };
 
@@ -18,7 +18,7 @@ export function activityText(a: Activity): string {
     case "issue.moved": return `chuyển ${k} từ ${STATUS_LABEL[a.detail.from as IssueStatus] ?? a.detail.from} sang ${STATUS_LABEL[a.detail.to as IssueStatus] ?? a.detail.to}`;
     case "issue.updated": return `sửa ${k} (${fields})`;
     case "error.created": return `ghi lỗi ${k}, mức ${SEVERITY_LABEL[a.detail.to as ErrorSeverity] ?? ""}`;
-    case "error.fixed": return `đánh dấu ${k} ĐÃ XỬ LÝ`;
+    case "error.fixed": return `đánh dấu ${k} đã xử lý`;
     case "error.reopened": return `mở lại lỗi ${k}`;
     case "error.updated": return `cập nhật lỗi ${k} (${fields})`;
     case "check.added": return `thêm việc con vào ${k}: ${a.detail.item ?? ""}`;
@@ -55,9 +55,9 @@ export function ActivityView({ project, activity }: { project: Project; activity
   }
   return (
     <>
-      <div className="crumb"><span>{project.name}</span>/<b>Nhật ký</b></div>
+      <div className="crumb"><span>{project.name}</span><span>/</span><b>Nhật ký</b></div>
       <div className="ph">
-        <div><h2>Nhật ký hoạt động</h2><div className="muted">{activity.length} thao tác gần nhất · server tự ghi, không sửa được</div></div>
+        <div><h2>Nhật ký hoạt động</h2><div className="muted num">{activity.length} hoạt động</div></div>
         <div className="grow" />
         <div className="seg">
           {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"], ["other", "Tài liệu, file, họp"]] as const).map(([k, l]) => (

@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Phác thảo UI — Chat nhóm &amp; Lịch họp 2 hình thức</title>
+<style>
+  :root {
+    --bg-void: #0d0c15;
+    --bg: #12111d;
+    --side: #0f0e19;
+    --surface: #181626;
+    --surface-2: #211e35;
+    --surface-hi: #2b2646;
+    --line: rgba(167, 139, 250, 0.15);
+    --line2: rgba(167, 139, 250, 0.1);
+    --line-glow: rgba(167, 139, 250, 0.42);
+    --ink: #f1effb;
+    --muted: #9a94b8;
+    --subtle: #7c769d;
+    --lav: #b79dff;
+    --acc: #9b7cff;
+    --acc-soft: rgba(155, 124, 255, 0.15);
+    --tech: #38e8ff;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --rev: #c084fc;
+    --grey: #8e8ba8;
+    --font-sans: "Segoe UI Variable Text", "Segoe UI", Inter, "DejaVu Sans", system-ui, sans-serif;
+    --font-mono: "Cascadia Code", Consolas, "DejaVu Sans Mono", monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #08070d; color: var(--ink); font-family: var(--font-sans); padding: 28px 24px 60px; display: flex; flex-direction: column; align-items: center; gap: 36px; -webkit-font-smoothing: antialiased; }
+
+  .doc-head { width: 1366px; display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+  .doc-head h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .doc-head p { color: var(--muted); font-size: 13.5px; margin-top: 4px; }
+  .nav-pills { display: flex; gap: 8px; }
+  .nav-pills a { text-decoration: none; color: var(--muted); font-size: 13px; font-weight: 600; padding: 7px 13px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); }
+  .nav-pills a:hover { color: var(--ink); border-color: var(--line-glow); }
+
+  .section { width: 1366px; display: flex; flex-direction: column; gap: 12px; }
+  .sec-bar { display: flex; align-items: center; gap: 12px; }
+  .sec-bar h2 { font-size: 17px; font-weight: 700; }
+  .rec { font-size: 11.5px; font-weight: 700; color: #a7f3d0; background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.36); padding: 3px 10px; border-radius: 999px; }
+  .alt { font-size: 11.5px; font-weight: 700; color: var(--lav); background: var(--acc-soft); border: 1px solid var(--line-glow); padding: 3px 10px; border-radius: 999px; }
+  .sec-note { color: var(--muted); font-size: 13px; margin-left: auto; }
+
+  /* Khung app 1366x820 chuẩn */
+  .app { width: 1366px; height: 820px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line-glow); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65); display: flex; flex-direction: column; background: radial-gradient(900px 420px at 78% -10%, rgba(124, 92, 255, 0.08), transparent 65%), var(--bg); }
+  .title { height: 44px; background: var(--bg-void); border-bottom: 1px solid var(--line); display: flex; align-items: center; flex: none; }
+  .brandbox { width: 256px; height: 100%; border-right: 1px solid var(--line); padding: 0 16px; display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 14.5px; }
+  .logo { width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg, #b794ff, #7c5cff); color: #120b28; font-size: 13px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 2px 12px rgba(155, 124, 255, 0.45); }
+  .tabs { display: flex; align-items: flex-end; height: 100%; padding: 0 12px; }
+  .tabx { height: 35px; padding: 0 14px; display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-bottom: none; border-radius: 10px 10px 0 0; margin-bottom: -1px; box-shadow: inset 0 2px 0 rgba(155, 124, 255, 0.55); }
+  .win { margin-left: auto; display: flex; height: 100%; }
+  .win span { width: 46px; height: 44px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+
+  .body { flex: 1; display: flex; min-height: 0; }
+  .side { width: 256px; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding-top: 10px; font-size: 13.5px; flex: none; }
+  .searchbtn { margin: 2px 12px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .kbd { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle); background: var(--bg-void); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+  .it { padding: 7px 12px; margin: 1px 8px; border-radius: 9px; display: flex; align-items: center; gap: 9px; color: var(--muted); white-space: nowrap; }
+  .it.on { background: rgba(155, 124, 255, 0.16); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.32), 0 2px 12px rgba(124, 92, 255, 0.16); }
+  .it.on svg { color: var(--lav); }
+  .it.proj { color: var(--ink); font-weight: 600; margin-top: 2px; }
+  .sub { padding-left: 28px; }
+  .it .r { margin-left: auto; font-size: 11.5px; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: rgba(167, 139, 250, 0.1); font-variant-numeric: tabular-nums; }
+  .it .r.unread { background: rgba(155, 124, 255, 0.28); color: #ede9fe; border: 1px solid rgba(167, 139, 250, 0.45); font-weight: 700; }
+  .it .r.badge { background: rgba(248, 113, 113, 0.2); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.42); font-weight: 700; }
+  .sec-lbl { color: var(--subtle); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; padding: 14px 16px 6px; display: flex; align-items: center; justify-content: space-between; }
+  .me { margin-top: auto; border-top: 1px solid var(--line); padding: 11px 14px; display: flex; align-items: center; gap: 10px; background: rgba(13, 12, 21, 0.45); }
+  .av { width: 26px; height: 26px; border-radius: 50%; font-size: 10.5px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .av.lg { width: 32px; height: 32px; font-size: 11.5px; }
+  .av.sm { width: 20px; height: 20px; font-size: 9.5px; }
+
+  .status { height: 30px; background: var(--bg-void); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); padding: 0 14px; display: flex; align-items: center; gap: 20px; flex: none; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+  .main { flex: 1; padding: 14px 18px; display: flex; flex-direction: column; min-width: 0; }
+  .crumb { color: var(--subtle); font-size: 12.5px; margin-bottom: 8px; display: flex; gap: 7px; }
+  .crumb b { color: var(--ink); font-weight: 600; }
+  .ph { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .ph h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .grow { flex: 1; min-width: 0; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .btnp { background: linear-gradient(135deg, #a78bfa, #7c5cff); color: #110a24; font-weight: 700; font-size: 13px; padding: 8px 14px; border-radius: 9px; display: inline-flex; align-items: center; gap: 6px; border: none; cursor: pointer; box-shadow: 0 4px 18px rgba(139, 108, 255, 0.32); }
+  .btn2 { background: var(--surface-2); color: var(--ink); font-weight: 600; font-size: 13px; padding: 7px 13px; border-radius: 9px; border: 1px solid var(--line); display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .btn2.on { background: var(--acc-soft); border-color: var(--line-glow); color: var(--lav); }
+  .seg { display: inline-flex; background: var(--bg-void); border: 1px solid var(--line); border-radius: 9px; padding: 3px; gap: 2px; font-size: 13px; }
+  .seg > span { padding: 5px 11px; border-radius: 6px; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+  .seg > span.on { background: var(--surface-hi); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.28); }
+
+  /* ===== CHAT PHƯƠNG ÁN A ===== */
+  .chat-grid { flex: 1; display: flex; gap: 14px; min-height: 0; }
+  .chat-main { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+  .chat-top { padding: 12px 16px; border-bottom: 1px solid var(--line); background: rgba(13, 12, 21, 0.45); display: flex; align-items: center; gap: 10px; }
+  .chat-top b { font-size: 15px; }
+  .online-pill { font-size: 11.5px; color: #a7f3d0; background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.32); padding: 2px 9px; border-radius: 999px; display: inline-flex; align-items: center; gap: 6px; }
+  .msgs { flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .day-sep { display: flex; align-items: center; gap: 12px; color: var(--subtle); font-size: 11.5px; font-weight: 700; }
+  .day-sep::before, .day-sep::after { content: ""; flex: 1; height: 1px; background: var(--line2); }
+
+  .msg { display: flex; gap: 11px; align-items: flex-start; padding: 4px 8px; border-radius: 10px; }
+  .msg:hover { background: rgba(155, 124, 255, 0.05); }
+  .msg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .msg-meta { display: flex; align-items: baseline; gap: 8px; }
+  .msg-meta b { font-size: 13.5px; font-weight: 700; }
+  .msg-meta span { font-family: var(--font-mono); font-size: 11px; color: var(--subtle); }
+  .msg-txt { font-size: 14px; line-height: 1.52; color: #e8e5f5; }
+  .mention { color: #d8c8ff; background: rgba(155, 124, 255, 0.22); padding: 1px 5px; border-radius: 5px; font-weight: 600; }
+  .ref-key { font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--tech); background: rgba(56, 232, 255, 0.12); border: 1px solid rgba(56, 232, 255, 0.28); padding: 1px 6px; border-radius: 5px; }
+
+  .quote { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); background: rgba(13, 12, 21, 0.55); border: 1px solid var(--line2); border-radius: 8px; padding: 5px 10px; margin-bottom: 2px; max-width: 520px; }
+  .quote b { color: var(--lav); font-weight: 600; }
+
+  /* Thẻ nhúng việc / họp gọn gàng trong tin nhắn */
+  .embed-card { margin-top: 4px; max-width: 440px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 13px; display: flex; align-items: center; gap: 12px; }
+  .embed-ico { width: 34px; height: 34px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .embed-ico.meet { background: rgba(155, 124, 255, 0.18); color: var(--lav); }
+  .embed-ico.inperson { background: rgba(56, 232, 255, 0.14); color: var(--tech); }
+
+  .composer { padding: 12px 14px; border-top: 1px solid var(--line); background: rgba(13, 12, 21, 0.5); display: flex; flex-direction: column; gap: 8px; }
+  .reply-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--lav); background: var(--acc-soft); border: 1px solid rgba(167, 139, 250, 0.26); border-radius: 8px; padding: 5px 10px; }
+  .comp-box { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--line-glow); border-radius: 11px; padding: 7px 10px; box-shadow: 0 0 0 3px rgba(155, 124, 255, 0.14); }
+  .comp-box input { flex: 1; background: none; border: none; outline: none; color: var(--ink); font: inherit; font-size: 14px; }
+  .comp-box input::placeholder { color: var(--subtle); }
+
+  .chat-aside { width: 264px; flex: none; display: flex; flex-direction: column; gap: 12px; }
+  .dcard { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+  .dcard h4 { font-size: 12px; font-weight: 700; letter-spacing: 0.05em; color: var(--subtle); text-transform: uppercase; }
+  .mem-row { display: flex; align-items: center; gap: 9px; padding: 4px 0; }
+
+  /* ===== BOARD + CHAT TRƯỢT (PHƯƠNG ÁN B) ===== */
+  .cols { flex: 1; display: flex; gap: 10px; min-height: 0; min-width: 0; }
+  .col { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--line2); border-radius: 14px; padding: 9px; display: flex; flex-direction: column; gap: 8px; }
+  .ch { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 700; padding: 3px 4px 7px; border-bottom: 1px solid var(--line2); }
+  .card { background: var(--surface-2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 11px; font-size: 13px; }
+  .card .key { font-family: var(--font-mono); font-size: 11px; color: var(--lav); font-weight: 600; }
+  .card .t { margin: 4px 0 8px; line-height: 1.38; font-weight: 500; }
+  .tag { font-size: 10.5px; padding: 2px 6px; border-radius: 5px; background: rgba(155, 124, 255, 0.12); color: #cfc7ee; }
+  .drawer { width: 344px; flex: none; background: var(--surface); border: 1px solid var(--line-glow); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 10px 32px rgba(5, 4, 14, 0.5); }
+
+  /* ===== LỊCH HỌP 2 HÌNH THỨC ===== */
+  .split { flex: 1; display: flex; gap: 14px; min-height: 0; }
+  .cal { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .calhead { display: grid; grid-template-columns: 54px repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--line); background: rgba(13, 12, 21, 0.55); }
+  .calhead > div { padding: 10px 6px; font-size: 12px; font-weight: 700; color: var(--muted); text-align: center; }
+  .calhead .td { color: var(--lav); background: rgba(155, 124, 255, 0.08); }
+  .calbody { flex: 1; display: grid; grid-template-columns: 54px repeat(7, minmax(0, 1fr)); min-height: 0; }
+  .hours { display: flex; flex-direction: column; }
+  .hours > div { flex: 1; font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle); text-align: right; padding: 3px 7px 0 0; border-top: 1px solid var(--line2); }
+  .calday { position: relative; display: flex; flex-direction: column; border-left: 1px solid var(--line2); }
+  .calday.we { background: rgba(7, 6, 14, 0.28); }
+  .slot { flex: 1; border-top: 1px solid var(--line2); }
+
+  .mblock { position: absolute; left: 4px; right: 4px; border-radius: 8px; padding: 4px 7px; font-size: 11.5px; line-height: 1.32; overflow: hidden; z-index: 2; display: flex; flex-direction: column; gap: 2px; }
+  .mblock.meet { background: rgba(124, 92, 255, 0.24); color: #eeeaff; border: 1px solid rgba(167, 139, 250, 0.5); }
+  .mblock.inperson { background: rgba(56, 232, 255, 0.14); color: #cffafe; border: 1px solid rgba(56, 232, 255, 0.45); box-shadow: 0 4px 14px rgba(56, 232, 255, 0.14); }
+  .mblock.on { box-shadow: 0 0 0 1px rgba(56, 232, 255, 0.65), 0 4px 16px rgba(56, 232, 255, 0.22); }
+  .mb-top { display: flex; align-items: center; gap: 5px; font-weight: 700; font-size: 11px; }
+  .mb-sub { font-size: 10.5px; opacity: 0.82; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .side-panel { width: 372px; flex: none; display: flex; flex-direction: column; gap: 12px; }
+  .modepick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .modebtn { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer; transition: all 150ms ease; }
+  .modebtn.on-meet { background: rgba(155, 124, 255, 0.18); border-color: var(--acc); color: var(--ink); box-shadow: 0 0 0 1px rgba(155, 124, 255, 0.4); }
+  .modebtn.on-inperson { background: rgba(56, 232, 255, 0.14); border-color: var(--tech); color: #ecfeff; box-shadow: 0 0 0 1px rgba(56, 232, 255, 0.35); }
+  .lbl { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .inp { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; color: var(--ink); font: inherit; font-size: 13.5px; padding: 8px 11px; }
+  .inp.focus-cyan { border-color: var(--tech); box-shadow: 0 0 0 3px rgba(56, 232, 255, 0.16); }
+  .durgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .dur { min-height: 34px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--muted); font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  .dur.on { background: var(--surface-hi); border-color: var(--acc); color: var(--ink); }
+  .loc-box { background: rgba(56, 232, 255, 0.08); border: 1px solid rgba(56, 232, 255, 0.32); border-radius: 10px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; color: #cffafe; font-size: 13.5px; font-weight: 600; }
+  .pill-cyan { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: rgba(56, 232, 255, 0.14); color: #67e8f9; border: 1px solid rgba(56, 232, 255, 0.38); }
+  .pill-warn { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: rgba(251, 191, 36, 0.14); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.38); }
+  .legend { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+
+<div class="doc-head">
+  <div>
+    <h1>Phác thảo UI — Chat nhóm &amp; Lịch họp 2 hình thức</h1>
+    <p>Hệ màu Obsidian Violet Neon · Kích thước chuẩn 1366×820 · Mở trong trình duyệt có thể bấm thử chuyển hình thức họp</p>
+  </div>
+  <div class="nav-pills">
+    <a href="#pa-a">1. Chat — Phương án A</a>
+    <a href="#pa-b">2. Chat — Phương án B</a>
+    <a href="#lich-hop">3. Lịch họp 2 hình thức</a>
+  </div>
+</div>
+
+<!-- ==================== MÀN 1: CHAT PHƯƠNG ÁN A ==================== -->
+<section id="pa-a" class="section">
+  <div class="sec-bar">
+    <h2>1. Chat nhóm — Phương án A: Màn Chat riêng trong cây dự án</h2>
+    <span class="rec">Nên chọn</span>
+    <span class="sec-note">Khớp trực tiếp với ChatView.tsx Claude đang dựng · Đọc tin dài thoáng, có trích dẫn &amp; nhúng mã việc</span>
+  </div>
+
+  <div class="app">
+    <div class="title">
+      <div class="brandbox"><span class="logo">A</span>APP ADMIN</div>
+      <div class="tabs"><div class="tabx">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        DemSP · Chat
+      </div></div>
+      <div class="win"><span>—</span><span>☐</span><span>✕</span></div>
+    </div>
+
+    <div class="body">
+      <aside class="side">
+        <div class="searchbtn">Tìm nhanh… <span class="kbd">Ctrl K</span></div>
+        <div class="it">Việc của tôi <span class="r">2</span></div>
+        <div class="sec-lbl">DỰ ÁN <span>+</span></div>
+        <div class="it proj">⌄ DemSP – Đếm sản phẩm</div>
+        <div class="it sub">Board</div>
+        <div class="it sub">Timeline</div>
+        <div class="it sub on">Chat <span class="r unread">3</span></div>
+        <div class="it sub">Tài liệu <span class="r">4</span></div>
+        <div class="it sub">File Drive <span class="r">6</span></div>
+        <div class="it sub">Lịch họp <span class="r">2</span></div>
+        <div class="it sub">Error log <span class="r badge">1</span></div>
+        <div class="it sub">Nhật ký</div>
+        <div class="me">
+          <span class="av" style="background:#fcd34d;color:#241902">TH</span>
+          <div class="grow">Thịnh <span style="color:var(--lav);font-size:12px">· Trạm chủ</span></div>
+          <span style="color:var(--lav);font-size:12px">Đổi</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="crumb"><span>DemSP – Đếm sản phẩm</span>/<b>Chat</b></div>
+        <div class="ph">
+          <div><h2>Chat dự án</h2><div class="muted">3 thành viên · đồng bộ realtime</div></div>
+          <div class="grow"></div>
+          <span class="online-pill"><i class="dot" style="background:var(--good)"></i>3 đang online</span>
+        </div>
+
+        <div class="chat-grid">
+          <div class="chat-main">
+            <div class="chat-top">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--lav)" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <b>Kênh chung · DemSP</b>
+              <div class="grow"></div>
+              <span class="muted">24 tin nhắn</span>
+            </div>
+
+            <div class="msgs">
+              <div class="day-sep">Hôm nay · 03/12</div>
+
+              <div class="msg">
+                <span class="av lg" style="background:#c4b5fd;color:#180d33">AN</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><b>An</b><span>19:42</span></div>
+                  <div class="msg-txt">Mình vừa đo lại tốc độ băng tải 1,2 m/s cho <span class="ref-key">DSP-4</span>, giảm exposure xuống 3 ms là hết bị mờ ảnh.</div>
+                </div>
+              </div>
+
+              <div class="msg">
+                <span class="av lg" style="background:#fda4af;color:#2d0911">CH</span>
+                <div class="msg-body">
+                  <div class="quote">Trả lời <b>An</b> · “giảm exposure xuống 3 ms là hết bị mờ ảnh”</div>
+                  <div class="msg-meta"><b>Châu</b><span>19:45</span></div>
+                  <div class="msg-txt"><span class="mention">@Thịnh</span> để mình cập nhật thông số mới vào tài liệu lắp đặt luôn, chiều mai test ghép với board CAN nhé.</div>
+                </div>
+              </div>
+
+              <div class="msg">
+                <span class="av lg" style="background:#fcd34d;color:#241902">TH</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><b>Thịnh</b><span>19:50</span></div>
+                  <div class="msg-txt">OK, sáng mai 09:00 họp nhanh trực tiếp ở xưởng kiểm tra khung gá camera trước khi chốt BOM.</div>
+                  <div class="embed-card">
+                    <div class="embed-ico inperson">
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>
+                    </div>
+                    <div class="grow">
+                      <div style="font-weight:700;font-size:13.5px">Kiểm tra gá camera băng tải</div>
+                      <div class="muted">T6 04/12 · 09:00 · Trực tiếp · Xưởng lắp ráp B2</div>
+                    </div>
+                    <span class="pill-cyan">Trực tiếp</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="msg">
+                <span class="av lg" style="background:#c4b5fd;color:#180d33">AN</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><b>An</b><span>19:52</span></div>
+                  <div class="msg-txt">Đã nhận, mình mang sẵn bộ đèn vòng 24 V xuống xưởng.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="composer">
+              <div class="reply-bar">
+                <span>Đang trả lời <b>An</b>: “Đã nhận, mình mang sẵn bộ đèn vòng 24 V…”</span>
+                <div class="grow"></div>
+                <span style="cursor:pointer;color:var(--muted)">✕</span>
+              </div>
+              <div class="comp-box">
+                <input placeholder="Nhắn vào kênh chung DemSP… (gõ @ để nhắc tên)" />
+                <button class="btnp" style="padding:7px 14px">Gửi</button>
+              </div>
+            </div>
+          </div>
+
+          <aside class="chat-aside">
+            <div class="dcard">
+              <h4>Thành viên</h4>
+              <div class="mem-row"><span class="av" style="background:#fcd34d;color:#241902">TH</span><span class="grow"><b>Thịnh</b></span><i class="dot" style="background:var(--good)"></i></div>
+              <div class="mem-row"><span class="av" style="background:#c4b5fd;color:#180d33">AN</span><span class="grow">An</span><i class="dot" style="background:var(--good)"></i></div>
+              <div class="mem-row"><span class="av" style="background:#fda4af;color:#2d0911">CH</span><span class="grow">Châu</span><i class="dot" style="background:var(--good)"></i></div>
+            </div>
+            <div class="dcard">
+              <h4>Việc vừa nhắc</h4>
+              <div class="row" style="justify-content:space-between"><span class="ref-key">DSP-4</span><span class="muted">Đang làm</span></div>
+              <div style="font-size:13px;line-height:1.4">Hiệu chỉnh ngưỡng đếm camera 2</div>
+            </div>
+            <div class="dcard">
+              <h4>Cuộc họp kế tiếp</h4>
+              <div style="font-weight:600">Kiểm tra gá camera băng tải</div>
+              <div class="muted">09:00 ngày mai · Xưởng lắp ráp B2</div>
+              <span class="pill-cyan" style="align-self:flex-start">Trực tiếp</span>
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <div class="status">
+      <span><i class="dot" style="background:var(--good)"></i> Trạm chủ: máy này · Tailscale 100.123.247.112 · đang chạy</span>
+      <span><i class="dot" style="background:var(--good)"></i> Sao lưu Drive: 20:12</span>
+      <div class="grow"></div>
+      <span>3 máy đang mở</span>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== MÀN 2: CHAT PHƯƠNG ÁN B ==================== -->
+<section id="pa-b" class="section">
+  <div class="sec-bar">
+    <h2>2. Chat nhóm — Phương án B: Ngăn Chat trượt bên phải Board</h2>
+    <span class="alt">Phương án thay thế</span>
+    <span class="sec-note">Vừa nhìn Board vừa nhắn · Khi mở Chi tiết việc sẽ đóng ngăn Chat để không chật ở 1366px</span>
+  </div>
+
+  <div class="app">
+    <div class="title">
+      <div class="brandbox"><span class="logo">A</span>APP ADMIN</div>
+      <div class="tabs"><div class="tabx">DemSP · Board</div></div>
+      <div class="win"><span>—</span><span>☐</span><span>✕</span></div>
+    </div>
+
+    <div class="body">
+      <aside class="side">
+        <div class="searchbtn">Tìm nhanh… <span class="kbd">Ctrl K</span></div>
+        <div class="it">Việc của tôi <span class="r">2</span></div>
+        <div class="sec-lbl">DỰ ÁN <span>+</span></div>
+        <div class="it proj">⌄ DemSP – Đếm sản phẩm</div>
+        <div class="it sub on">Board</div>
+        <div class="it sub">Timeline</div>
+        <div class="it sub">Tài liệu <span class="r">4</span></div>
+        <div class="it sub">File Drive <span class="r">6</span></div>
+        <div class="it sub">Lịch họp <span class="r">2</span></div>
+        <div class="it sub">Error log <span class="r badge">1</span></div>
+        <div class="it sub">Nhật ký</div>
+        <div class="me">
+          <span class="av" style="background:#fcd34d;color:#241902">TH</span>
+          <div class="grow">Thịnh <span style="color:var(--lav);font-size:12px">· Trạm chủ</span></div>
+          <span style="color:var(--lav);font-size:12px">Đổi</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="crumb"><span>DemSP – Đếm sản phẩm</span>/<b>Board</b></div>
+        <div class="ph">
+          <div><h2>Board</h2><div class="muted">2/7 việc đã xong</div></div>
+          <div class="grow"></div>
+          <div class="seg"><span class="on">Board</span><span>Timeline</span></div>
+          <button class="btn2 on">Chat <span style="background:rgba(155,124,255,0.28);padding:0 6px;border-radius:99px;font-size:11px">3</span></button>
+          <button class="btnp">+ Tạo việc</button>
+        </div>
+
+        <div class="split">
+          <div class="cols">
+            <div class="col">
+              <div class="ch" style="color:var(--muted)"><i class="dot" style="background:var(--grey)"></i>CẦN LÀM<div class="grow"></div>2</div>
+              <div class="card"><div class="key">DSP-6</div><div class="t">Viết tài liệu lắp đặt cho khách</div><span class="tag">Tài liệu</span></div>
+              <div class="card"><div class="key">DSP-7</div><div class="t">Đặt mua camera Hikrobot dự phòng</div><span class="tag">BOM</span></div>
+            </div>
+            <div class="col">
+              <div class="ch" style="color:var(--warn)"><i class="dot" style="background:var(--warn)"></i>ĐANG LÀM<div class="grow"></div>2</div>
+              <div class="card"><div class="key">DSP-4</div><div class="t">Hiệu chỉnh ngưỡng đếm camera 2</div><span class="tag">Vision</span></div>
+              <div class="card"><div class="key">DSP-5</div><div class="t">Driver CAN cho board STM32</div><span class="tag">Firmware</span></div>
+            </div>
+            <div class="col">
+              <div class="ch" style="color:var(--rev)"><i class="dot" style="background:var(--rev)"></i>CHỜ DUYỆT<div class="grow"></div>1</div>
+              <div class="card"><div class="key">DSP-3</div><div class="t">Vẽ PCB nguồn 24 V rev B</div><span class="tag">PCB</span></div>
+            </div>
+            <div class="col">
+              <div class="ch" style="color:var(--good)"><i class="dot" style="background:var(--good)"></i>XONG<div class="grow"></div>2</div>
+              <div class="card"><div class="key">DSP-1</div><div class="t">Gắn đèn chiếu sáng vòng</div><span class="tag">Cơ khí</span></div>
+            </div>
+          </div>
+
+          <aside class="drawer">
+            <div class="chat-top">
+              <b>Chat · DemSP</b>
+              <span class="online-pill" style="padding:1px 7px"><i class="dot" style="background:var(--good)"></i>3</span>
+              <div class="grow"></div>
+              <span style="color:var(--muted);cursor:pointer">✕</span>
+            </div>
+            <div class="msgs" style="padding:12px">
+              <div class="msg" style="padding:2px">
+                <span class="av" style="background:#c4b5fd;color:#180d33">AN</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><b>An</b><span>19:42</span></div>
+                  <div class="msg-txt" style="font-size:13px">Đã đo lại <span class="ref-key">DSP-4</span>, exposure 3 ms đạt.</div>
+                </div>
+              </div>
+              <div class="msg" style="padding:2px">
+                <span class="av" style="background:#fda4af;color:#2d0911">CH</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><b>Châu</b><span>19:45</span></div>
+                  <div class="msg-txt" style="font-size:13px">Chiều mai ghép test với board CAN nhé.</div>
+                </div>
+              </div>
+              <div class="msg" style="padding:2px">
+                <span class="av" style="background:#fcd34d;color:#241902">TH</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><b>Thịnh</b><span>19:50</span></div>
+                  <div class="msg-txt" style="font-size:13px">Sáng mai 09:00 họp trực tiếp ở xưởng B2.</div>
+                </div>
+              </div>
+            </div>
+            <div class="composer" style="padding:10px">
+              <div class="comp-box" style="padding:6px 9px">
+                <input placeholder="Nhắn nhanh…" style="font-size:13px" />
+                <button class="btnp" style="padding:6px 11px;font-size:12.5px">Gửi</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <div class="status">
+      <span><i class="dot" style="background:var(--good)"></i> Trạm chủ: máy này · đang chạy</span>
+      <div class="grow"></div>
+      <span>3 máy đang mở</span>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== MÀN 3: LỊCH HỌP 2 HÌNH THỨC ==================== -->
+<section id="lich-hop" class="section">
+  <div class="sec-bar">
+    <h2>3. Lịch họp — 2 hình thức: Trực tiếp &amp; Google Meet</h2>
+    <span class="rec">Bấm thử nút hình thức ở khung phải</span>
+    <span class="sec-note">Màu tím = Google Meet · Màu xanh cyan dịu = Họp trực tiếp (kèm địa điểm)</span>
+  </div>
+
+  <div class="app">
+    <div class="title">
+      <div class="brandbox"><span class="logo">A</span>APP ADMIN</div>
+      <div class="tabs"><div class="tabx">DemSP · Lịch họp</div></div>
+      <div class="win"><span>—</span><span>☐</span><span>✕</span></div>
+    </div>
+
+    <div class="body">
+      <aside class="side">
+        <div class="searchbtn">Tìm nhanh… <span class="kbd">Ctrl K</span></div>
+        <div class="it">Việc của tôi <span class="r">2</span></div>
+        <div class="sec-lbl">DỰ ÁN <span>+</span></div>
+        <div class="it proj">⌄ DemSP – Đếm sản phẩm</div>
+        <div class="it sub">Board</div>
+        <div class="it sub">Timeline</div>
+        <div class="it sub">Chat <span class="r unread">3</span></div>
+        <div class="it sub">Tài liệu <span class="r">4</span></div>
+        <div class="it sub">File Drive <span class="r">6</span></div>
+        <div class="it sub on">Lịch họp <span class="r">2</span></div>
+        <div class="it sub">Error log <span class="r badge">1</span></div>
+        <div class="it sub">Nhật ký</div>
+        <div class="me">
+          <span class="av" style="background:#fcd34d;color:#241902">TH</span>
+          <div class="grow">Thịnh <span style="color:var(--lav);font-size:12px">· Trạm chủ</span></div>
+          <span style="color:var(--lav);font-size:12px">Đổi</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="crumb"><span>DemSP – Đếm sản phẩm</span>/<b>Lịch họp</b></div>
+        <div class="ph">
+          <div><h2>Lịch họp</h2><div class="muted">30/11 – 06/12/2026 · 2 trong tuần · 2 sắp tới</div></div>
+          <div class="grow"></div>
+          <div class="legend">
+            <span><i class="dot" style="background:var(--acc)"></i>Google Meet</span>
+            <span><i class="dot" style="background:var(--tech)"></i>Trực tiếp</span>
+          </div>
+          <div class="seg"><span>←</span><span class="on">Tuần này</span><span>→</span></div>
+          <button class="btnp">+ Lên lịch họp</button>
+        </div>
+
+        <div class="split">
+          <div class="cal">
+            <div class="calhead">
+              <div></div>
+              <div>T2 30/11</div><div>T3 1/12</div><div>T4 2/12</div><div class="td">T5 3/12</div><div>T6 4/12</div><div>T7 5/12</div><div>CN 6/12</div>
+            </div>
+            <div class="calbody">
+              <div class="hours">
+                <div>07:00</div><div>08:00</div><div>09:00</div><div>10:00</div><div>11:00</div><div>12:00</div><div>13:00</div><div>14:00</div><div>15:00</div><div>16:00</div><div>17:00</div><div>18:00</div><div>19:00</div>
+              </div>
+              <div class="calday"><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div></div>
+              <div class="calday"><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div></div>
+              <div class="calday"><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div></div>
+              <div class="calday">
+                <div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div>
+                <div class="mblock meet" style="top:54%;height:8%">
+                  <div class="mb-top">14:00 · Meet</div>
+                  <div class="mb-sub">Review tiến độ tuần 49</div>
+                </div>
+              </div>
+              <div class="calday">
+                <div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div>
+                <div class="mblock inperson on" style="top:15.4%;height:11.5%">
+                  <div class="mb-top">09:00 · Trực tiếp</div>
+                  <div class="mb-sub">Kiểm tra gá camera · Xưởng B2</div>
+                </div>
+              </div>
+              <div class="calday we"><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div></div>
+              <div class="calday we"><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div><div class="slot"></div></div>
+            </div>
+          </div>
+
+          <aside class="side-panel">
+            <!-- Form tạo lịch họp có chọn 2 hình thức -->
+            <div class="dcard" style="gap:11px">
+              <div class="row"><b style="font-size:15px">Lên lịch họp</b><div class="grow"></div><span class="muted">Form tạo mới</span></div>
+              <div class="lbl">Tên cuộc họp<input class="inp" value="Kiểm tra gá camera băng tải" /></div>
+              <div class="row">
+                <div class="lbl grow">Ngày<input class="inp" value="04/12/2026" /></div>
+                <div class="lbl" style="width:108px">Giờ<input class="inp" value="09:00" /></div>
+              </div>
+              <div class="lbl">Hình thức họp
+                <div class="modepick">
+                  <button id="btn-inperson" class="modebtn on-inperson" onclick="setMode('in_person')">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>
+                    Trực tiếp
+                  </button>
+                  <button id="btn-meet" class="modebtn" onclick="setMode('meet')">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/></svg>
+                    Google Meet
+                  </button>
+                </div>
+              </div>
+              <div id="field-loc" class="lbl">Địa điểm
+                <input class="inp focus-cyan" value="Xưởng lắp ráp B2 · Bàn test camera" placeholder="VD: Phòng họp tầng 2, Xưởng B2" />
+              </div>
+              <div id="field-meet" class="lbl" style="display:none">Link Google Meet
+                <div class="row"><input class="inp grow" placeholder="https://meet.google.com/abc-defg-hij" /><button class="btn2">Tạo link</button></div>
+              </div>
+              <div class="lbl">Thời lượng
+                <div class="durgrid"><span class="dur">30 phút</span><span class="dur on">60 phút</span><span class="dur">90 phút</span></div>
+              </div>
+              <div class="row"><button class="btnp grow" style="justify-content:center;min-height:42px">Lên lịch</button><button class="btn2" style="min-height:42px">Hủy</button></div>
+            </div>
+
+            <!-- Xem trước thẻ chi tiết họp trực tiếp -->
+            <div class="dcard" style="gap:9px">
+              <div class="row">
+                <span class="pill-warn">Sắp tới</span>
+                <span class="pill-cyan">Trực tiếp</span>
+                <div class="grow"></div>
+                <span class="muted">Chi tiết khi bấm xem</span>
+              </div>
+              <div style="font-size:15px;font-weight:700">Kiểm tra gá camera băng tải</div>
+              <div class="loc-box">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>
+                <span>Xưởng lắp ráp B2 · Bàn test camera</span>
+              </div>
+              <div class="muted">T6 04/12/2026 · 09:00 · 60 phút · Thịnh, An, Châu</div>
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <div class="status">
+      <span><i class="dot" style="background:var(--good)"></i> Trạm chủ: máy này · đang chạy</span>
+      <div class="grow"></div>
+      <span>3 máy đang mở</span>
+    </div>
+  </div>
+</section>
+
+<script>
+function setMode(m) {
+  document.getElementById('btn-inperson').className = 'modebtn' + (m === 'in_person' ? ' on-inperson' : '');
+  document.getElementById('btn-meet').className = 'modebtn' + (m === 'meet' ? ' on-meet' : '');
+  document.getElementById('field-loc').style.display = m === 'in_person' ? 'flex' : 'none';
+  document.getElementById('field-meet').style.display = m === 'meet' ? 'flex' : 'none';
+}
+</script>
+</body>
+</html>
