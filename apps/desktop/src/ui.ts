@@ -1,6 +1,6 @@
 // Hàm tiện ích hiển thị dùng chung cho các màn.
 import type { CSSProperties } from "react";
-import type { ErrorSeverity, Issue, IssueStatus } from "@app/shared";
+import type { ConversationInfo, ErrorSeverity, Issue, IssueStatus } from "@app/shared";
 
 export function lateDays(i: Issue): number {
   if (!i.dueDate || i.status === "done") return 0;
@@ -70,3 +70,19 @@ export const TONE_PILL = {
   bad: { background: "rgba(248, 113, 113, 0.16)", color: "#fca5a5", borderColor: "rgba(248, 113, 113, 0.42)" },
   grey: { background: "rgba(142, 139, 168, 0.15)", color: "#cbc6e2", borderColor: "rgba(142, 139, 168, 0.32)" },
 } satisfies Record<string, CSSProperties>;
+
+/** Tên người kia trong chat cá nhân 1-1. */
+export const otherMember = (c: Pick<ConversationInfo, "members">, me: string): string =>
+  c.members.find((m) => m !== me) ?? c.members[0] ?? "";
+
+/** Tên hiển thị của cuộc trò chuyện (nhóm = tên đặt, cá nhân = tên người kia). */
+export const convTitle = (c: Pick<ConversationInfo, "kind" | "name" | "members">, me: string): string =>
+  c.kind === "group" ? c.name : otherMember(c, me);
+
+/** Xếp cuộc trò chuyện mới hoạt động nhất lên đầu (khớp thứ tự server). */
+export const sortConversations = <T extends ConversationInfo>(list: T[]): T[] =>
+  [...list].sort((a, b) => {
+    const ta = a.lastMessage?.createdAt ?? a.createdAt;
+    const tb = b.lastMessage?.createdAt ?? b.createdAt;
+    return tb.localeCompare(ta) || b.id - a.id;
+  });

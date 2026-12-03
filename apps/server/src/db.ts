@@ -126,6 +126,39 @@ const MIGRATIONS: string[] = [
   ALTER TABLE meetings ADD COLUMN mode TEXT NOT NULL DEFAULT 'meet' CHECK (mode IN ('meet', 'in_person'));
   ALTER TABLE meetings ADD COLUMN location TEXT NOT NULL DEFAULT '';
   `,
+  // 7: trò chuyện kiểu Teams (nhóm, cá nhân) và danh sách thành viên
+  `
+  CREATE TABLE members (
+    name       TEXT PRIMARY KEY,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  INSERT INTO members (name)
+    SELECT DISTINCT n FROM (SELECT sender AS n FROM chat_messages UNION SELECT actor FROM activity) t
+    WHERE n IS NOT NULL AND btrim(n) <> '' AND n <> 'Không rõ'
+    ON CONFLICT DO NOTHING;
+  CREATE TABLE conversations (
+    id         SERIAL PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('group', 'direct')),
+    name       TEXT NOT NULL DEFAULT '',
+    direct_key TEXT UNIQUE,
+    created_by TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK ((kind = 'direct') = (direct_key IS NOT NULL))
+  );
+  CREATE TABLE conversation_members (
+    conversation_id INT  NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    member          TEXT NOT NULL,
+    last_read_id    INT  NOT NULL DEFAULT 0,
+    joined_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (conversation_id, member)
+  );
+  CREATE INDEX conversation_members_member ON conversation_members(member);
+  ALTER TABLE chat_messages ALTER COLUMN project_id DROP NOT NULL;
+  ALTER TABLE chat_messages ADD COLUMN conversation_id INT REFERENCES conversations(id) ON DELETE CASCADE;
+  ALTER TABLE chat_messages ADD CONSTRAINT chat_one_target CHECK ((project_id IS NULL) <> (conversation_id IS NULL));
+  CREATE INDEX chat_conversation_id ON chat_messages(conversation_id, id DESC);
+  `,
 ];
 
 export type Db = PGlite;

@@ -3,9 +3,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type ChatMessage, type BackupInfo, type ChecklistItem, type Doc, type DocPatch, type FileInfo,
+  type Activity, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
+  type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type Meeting, type MeetingPatch, type MeetingResult,
-  type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
+  type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
+  type Issue, type IssueStatus, type NewErrorLog, type Project,
 } from "@app/shared";
 import {
   DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, openExternal, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
@@ -13,9 +15,9 @@ import {
 } from "./api";
 import {
   IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
-import { STATUS_COLOR, avatarStyle, fmtDate, initials, lateDays } from "./ui";
+import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, otherMember, sortConversations } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
 import { ErrorLogView } from "./views/ErrorLogView";
 import { ActivityView } from "./views/ActivityView";
@@ -26,6 +28,8 @@ import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
 import { ChatView } from "./views/ChatView";
+import { ConversationView } from "./views/ConversationView";
+import { NewConversationDialog } from "./views/NewConversation";
 
 type View = "board" | "timeline" | "chat" | "docs" | "files" | "meetings" | "errors" | "activity";
 const VIEWS: View[] = ["board", "timeline", "chat", "docs", "files", "meetings", "errors", "activity"];
@@ -153,6 +157,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [chatSeen, setChatSeen] = useState({ key: "", id: 0 });
   const seenUpTo = (id: number) => setChatSeen((s) => (id > s.id ? { ...s, id } : s));
   useEffect(() => { if (chatSeen.key) localStorage.setItem(`app-admin.chatSeen.${chatSeen.key}`, String(chatSeen.id)); }, [chatSeen]);
+  // Trò chuyện kiểu Teams (nhóm / cá nhân), dùng chung mọi dự án.
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  conversationsRef.current = conversations;
+  const [members, setMembers] = useState<Member[]>([]);
+  const [onlineUsers, setOnlineUsers] = useState<Set<string>>(() => new Set());
+  const [chatOpen, setChatOpen] = useState(true);
+  const [activeConvId, setActiveConvId] = useState<number | null>(null);
+  const activeConvIdRef = useRef<number | null>(null);
+  activeConvIdRef.current = activeConvId;
+  const userNameRef = useRef(cfg.userName);
+  userNameRef.current = cfg.userName;
+  const [convMessages, setConvMessages] = useState<ConversationMessage[]>([]);
+  const [convMore, setConvMore] = useState(false);
+  const [newConvOpen, setNewConvOpen] = useState(false);
+  const convReqRef = useRef(0);
   const [filesDir, setFilesDir] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
   const [addSignal, setAddSignal] = useState(0);
@@ -215,6 +235,25 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     setActive((a) => a ?? ps[0]?.key ?? null);
   }, [base]);
 
+  const loadConversations = useCallback(async () => {
+    const list = await api<Conversation[]>(base, "/api/conversations").catch(() => null);
+    if (list) setConversations(sortConversations(list));
+  }, [base]);
+
+  const loadMembers = useCallback(async () => {
+    const list = await api<Member[]>(base, "/api/members").catch(() => null);
+    if (list) setMembers(list);
+  }, [base]);
+
+  const markConvRead = useCallback((id: number, lastId: number) => {
+    if (lastId <= 0) return;
+    setConversations((list) => list.map((c) => (
+      c.id === id ? { ...c, lastReadId: Math.max(c.lastReadId, lastId), unread: 0 } : c
+    )));
+    api<{ id: number; lastReadId: number }>(base, `/api/conversations/${id}/read`, { method: "POST", body: { lastId } })
+      .catch(() => {});
+  }, [base]);
+
   const loadIssues = useCallback(async (key: string) => {
     const [is, es, as, ds, fs, ms] = await Promise.all([
       api<Issue[]>(base, `/api/projects/${key}/issues`),
@@ -232,7 +271,30 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
   useEffect(() => connectEvents(base, (ev) => {
-    if (ev.type === "hello" || ev.type === "presence") setOnline(ev.online);
+    if (ev.type === "hello" || ev.type === "presence") {
+      setOnline(ev.online);
+      if (ev.users) {
+        const uSet = new Set(ev.users);
+        setOnlineUsers(uSet);
+        setMembers((list) => list.map((m) => ({ ...m, online: uSet.has(m.name) })));
+      }
+    }
+    if (ev.type === "member.added") {
+      setMembers((list) => {
+        const next = list.some((m) => m.name === ev.member.name)
+          ? list.map((m) => (m.name === ev.member.name ? ev.member : m))
+          : [...list, ev.member];
+        return next.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+      });
+      if (ev.member.online) {
+        setOnlineUsers((prev) => {
+          if (prev.has(ev.member.name)) return prev;
+          const next = new Set(prev);
+          next.add(ev.member.name);
+          return next;
+        });
+      }
+    }
     if (ev.type === "hello" || ev.type === "backup") setBackup(ev.backup);
     if (ev.type === "google") setGoogle(ev.google);
     if (ev.type === "issue.upserted") {
@@ -262,10 +324,63 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (ev.type === "meeting.deleted" && mine(ev.projectId)) setMeetings((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "chat.added" && mine(ev.message.projectId)) {
       setMessages((l) => (l.some((x) => x.id === ev.message.id) ? l : [...l, ev.message]));
-      if (viewRef.current === "chat") seenUpTo(ev.message.id);
+      if (viewRef.current === "chat" && activeConvIdRef.current === null) seenUpTo(ev.message.id);
     }
     if (ev.type === "chat.deleted" && mine(ev.projectId)) {
       setMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
+    }
+    if (ev.type === "conversation.upserted") {
+      setConversations((list) => {
+        const prev = list.find((c) => c.id === ev.conversation.id);
+        const merged: Conversation = {
+          ...ev.conversation,
+          lastReadId: prev?.lastReadId ?? 0,
+          unread: prev?.unread ?? 0,
+        };
+        return sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+      });
+    }
+    if (ev.type === "conversation.removed") {
+      setConversations((list) => list.filter((c) => c.id !== ev.id));
+      if (activeConvIdRef.current === ev.id) {
+        setActiveConvId(null);
+        setConvMessages([]);
+      }
+    }
+    if (ev.type === "conversation.read") {
+      setConversations((list) => list.map((c) => (
+        c.id === ev.id ? { ...c, lastReadId: Math.max(c.lastReadId, ev.lastReadId), unread: 0 } : c
+      )));
+    }
+    if (ev.type === "dm.added") {
+      const m = ev.message;
+      const isOpen = viewRef.current === "chat" && activeConvIdRef.current === m.conversationId;
+      const isMine = m.sender === userNameRef.current;
+      if (isOpen) {
+        setConvMessages((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
+        if (!isMine) markConvRead(m.conversationId, m.id);
+      }
+      if (!conversationsRef.current.some((c) => c.id === m.conversationId)) {
+        void loadConversations();
+      } else {
+        setConversations((list) => sortConversations(list.map((c) => {
+          if (c.id !== m.conversationId) return c;
+          const isNewer = m.id > (c.lastMessage?.id ?? 0);
+          const lastMessage = isNewer
+            ? { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }
+            : c.lastMessage;
+          const unread = isOpen || isMine ? 0 : (isNewer ? c.unread + 1 : c.unread);
+          const lastReadId = isOpen || isMine ? Math.max(c.lastReadId, m.id) : c.lastReadId;
+          return { ...c, lastMessage, unread, lastReadId };
+        })));
+      }
+    }
+    if (ev.type === "dm.deleted") {
+      if (activeConvIdRef.current === ev.conversationId) {
+        setConvMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
+      }
+      const c = conversationsRef.current.find((x) => x.id === ev.conversationId);
+      if (!c || c.lastMessage?.id === ev.id || c.unread > 0) void loadConversations();
     }
     if (ev.type === "activity.added") {
       setActivity((list) => ev.activity.projectId !== projectId.current || list.some((a) => a.id === ev.activity.id)
@@ -273,13 +388,40 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     }
   }, (s) => {
     setLink(s);
-    if (s === "online") loadProjects().catch(() => {});
-  }), [base, loadProjects]);
+    if (s === "online") {
+      loadProjects().catch(() => {});
+      void loadConversations();
+      void loadMembers();
+    }
+  }), [base, loadProjects, loadConversations, loadMembers, markConvRead]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
-  useEffect(() => { if (view === "chat") seenUpTo(messages.at(-1)?.id ?? 0); }, [view, messages]);
+  useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
+  // Mở cuộc trò chuyện: tải tin và báo đã đọc tới tin cuối.
+  useEffect(() => {
+    if (view !== "chat" || activeConvId == null || link !== "online") return;
+    const reqId = ++convReqRef.current;
+    const cid = activeConvId;
+    setConvMessages([]);
+    setConvMore(false);
+    api<ConversationMessage[]>(base, `/api/conversations/${cid}/messages?limit=${CHAT_PAGE}`)
+      .then((list) => {
+        if (convReqRef.current !== reqId) return;
+        setConvMessages(list);
+        setConvMore(list.length === CHAT_PAGE);
+        const lastId = list.at(-1)?.id ?? 0;
+        if (lastId > 0) markConvRead(cid, lastId);
+      })
+      .catch((e) => {
+        if (convReqRef.current === reqId) flash(`Không tải được tin nhắn: ${(e as Error).message}`);
+      });
+  }, [view, activeConvId, link, base, markConvRead]);
   // Tin chưa đọc: tin người khác gửi sau lần xem cuối; tin bị xóa tự mất khỏi số đếm.
   const chatUnread = messages.filter((m) => m.id > chatSeen.id && m.sender !== cfg.userName).length;
+  const groupConvs = useMemo(() => conversations.filter((c) => c.kind === "group"), [conversations]);
+  const directConvs = useMemo(() => conversations.filter((c) => c.kind === "direct"), [conversations]);
+  const activeConv = useMemo(() => conversations.find((c) => c.id === activeConvId) ?? null, [conversations, activeConvId]);
+  const totalChatUnread = chatUnread + conversations.reduce((sum, c) => sum + c.unread, 0);
 
   // Mất kết nối thì không cho sửa: dữ liệu chỉ có một bản ở trạm chủ, tránh lệch giữa các máy.
   const canEdit = () => {
@@ -437,6 +579,75 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setMessages((l) => l.filter((x) => x.id !== id).map((x) => (x.replyToId === id ? { ...x, replyToId: null, reply: null } : x)));
     }
   };
+  const createConversation = async (input: NewConversation): Promise<string | null> => {
+    if (!canEdit()) return "Đang mất kết nối trạm chủ";
+    try {
+      const conv = await api<ConversationInfo>(base, "/api/conversations", { method: "POST", body: input });
+      setConversations((list) => {
+        const prev = list.find((c) => c.id === conv.id);
+        const merged: Conversation = { ...conv, lastReadId: prev?.lastReadId ?? 0, unread: prev?.unread ?? 0 };
+        return sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+      });
+      setChatOpen(true);
+      setActiveConvId(conv.id);
+      setView("chat");
+      setNewConvOpen(false);
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const patchConversation = async (id: number, patch: ConversationPatch): Promise<string | null> => {
+    if (!canEdit()) return "Đang mất kết nối trạm chủ";
+    try {
+      const res = await api<ConversationInfo | { ok: true; removed: true }>(base, `/api/conversations/${id}`, { method: "PATCH", body: patch });
+      const leftSelf = !!patch.removeMembers?.includes(cfg.userName) || ("removed" in res && res.removed);
+      if (leftSelf) {
+        setConversations((list) => list.filter((c) => c.id !== id));
+        if (activeConvIdRef.current === id) { setActiveConvId(null); setConvMessages([]); }
+        flash("Đã rời nhóm", true);
+      } else if ("id" in res) {
+        setConversations((list) => {
+          const prev = list.find((c) => c.id === res.id);
+          const merged: Conversation = { ...res, lastReadId: prev?.lastReadId ?? 0, unread: prev?.unread ?? 0 };
+          return sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        });
+      }
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const loadOlderConvMessages = async () => {
+    if (activeConvId == null || !convMessages.length) return;
+    const cid = activeConvId;
+    try {
+      const older = await api<ConversationMessage[]>(base, `/api/conversations/${cid}/messages?before=${convMessages[0].id}&limit=${CHAT_PAGE}`);
+      if (activeConvIdRef.current !== cid) return;
+      setConvMessages((l) => [...older.filter((o) => !l.some((x) => x.id === o.id)), ...l]);
+      setConvMore(older.length === CHAT_PAGE);
+    } catch (e) { flash(`Không tải được tin cũ: ${(e as Error).message}`); }
+  };
+  const sendConvMessage = async (body: string, replyToId: number | null) => {
+    if (activeConvId == null) return false;
+    const cid = activeConvId;
+    const m = await call<ConversationMessage>(`/api/conversations/${cid}/messages`, "POST", { body, replyToId });
+    if (m) {
+      if (activeConvIdRef.current === cid) setConvMessages((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
+      setConversations((list) => sortConversations(list.map((c) => (
+        c.id === cid && m.id > (c.lastMessage?.id ?? 0)
+          ? { ...c, lastMessage: { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }, lastReadId: Math.max(c.lastReadId, m.id), unread: 0 }
+          : c
+      ))));
+    }
+    return !!m;
+  };
+  const deleteConvMessage = async (id: number) => {
+    if (await call(`/api/messages/${id}`, "DELETE")) {
+      setConvMessages((l) => l.filter((x) => x.id !== id).map((x) => (x.replyToId === id ? { ...x, replyToId: null, reply: null } : x)));
+      void loadConversations();
+    }
+  };
   const open = (target: string) => openExternal(target).catch((e) => flash(String(e)));
 
   const detailOf = (id: number | null) => {
@@ -464,9 +675,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     : link === "offline" ? (cfg.role === "host" ? "Server trạm chủ đang khởi động lại…" : `Mất kết nối trạm chủ ${cfg.hostAddress} – đang thử lại`)
     : null;
 
+  const titleTab = view === "chat" && activeConv
+    ? `Chat · ${convTitle(activeConv, cfg.userName)}`
+    : project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined;
+
   return (
     <div className="frame">
-      <TitleBar tab={project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined} icon={project ? VIEW_ICON[view] : undefined} />
+      <TitleBar tab={titleTab} icon={titleTab ? VIEW_ICON[view] : undefined} />
       {alert && <div className="alert">{alert}</div>}
       {!alert && versionGap && (
         <div className="alert warn">
@@ -512,17 +727,83 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                   </div>
                   {openMenu && (
                     <>
-                      {VIEWS.map((v) => (
-                        <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
-                          {VIEW_ICON[v]}
-                          <span>{VIEW_LABEL[v]}</span>
-                          {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
-                          {v === "chat" && chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
-                          {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
-                          {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
-                          {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
-                        </div>
-                      ))}
+                      {VIEWS.map((v) => {
+                        if (v !== "chat") {
+                          return (
+                            <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
+                              {VIEW_ICON[v]}
+                              <span>{VIEW_LABEL[v]}</span>
+                              {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                              {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
+                              {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
+                              {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={v}>
+                            <div className={`it sub click ${view === "chat" && !chatOpen ? "on" : ""}`} onClick={() => {
+                              if (view !== "chat") { setView("chat"); setChatOpen(true); }
+                              else setChatOpen((o) => !o);
+                            }}>
+                              <span className={`chev ${chatOpen ? "open" : ""}`} onClick={(e) => { e.stopPropagation(); setChatOpen((o) => !o); }}>
+                                <IconChevron size={11} />
+                              </span>
+                              {VIEW_ICON[v]}
+                              <span>{VIEW_LABEL[v]}</span>
+                              {!chatOpen && totalChatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{totalChatUnread}</span>}
+                            </div>
+                            {chatOpen && (
+                              <div className="chat-tree">
+                                <div className={`it sub2 click ${view === "chat" && activeConvId === null ? "on" : ""}`}
+                                  onClick={() => { setView("chat"); setActiveConvId(null); }}>
+                                  <span className="ell"><span className="chat-hash"># </span>Nhóm dự án {p.key}</span>
+                                  {chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
+                                </div>
+
+                                {groupConvs.length > 0 && (
+                                  <>
+                                    <div className="chat-subsec">NHÓM</div>
+                                    {groupConvs.map((c) => (
+                                      <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                                        onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                                        <IconUsers size={13} />
+                                        <span className="ell">{c.name}</span>
+                                        {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                                      </div>
+                                    ))}
+                                  </>
+                                )}
+
+                                {directConvs.length > 0 && (
+                                  <>
+                                    <div className="chat-subsec">CÁ NHÂN</div>
+                                    {directConvs.map((c) => {
+                                      const other = otherMember(c, cfg.userName);
+                                      const isOn = onlineUsers.has(other);
+                                      return (
+                                        <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                                          onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                                          <span className="chat-avwrap">
+                                            <span className="av xs" style={avatarStyle(other)}>{initials(other)}</span>
+                                            <i className={`chat-presence ${isOn ? "on" : ""}`} />
+                                          </span>
+                                          <span className="ell">{other}</span>
+                                          {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                                        </div>
+                                      );
+                                    })}
+                                  </>
+                                )}
+
+                                <button className="chat-newbtn" onClick={() => canEdit() && setNewConvOpen(true)}>
+                                  <IconPlus size={12} />Cuộc trò chuyện mới
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </>
                   )}
                 </div>
@@ -535,8 +816,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             <button className="link" onClick={onReset}>Đổi</button>
           </div>
         </aside>
-        <main className="main" key={`${active ?? ""}-${view}`}>
-          {project ? (
+        <main className="main" key={`${active ?? ""}-${view}-${view === "chat" ? (activeConvId ?? "proj") : ""}`}>
+          {view === "chat" && activeConv ? (
+            <ConversationView
+              conversation={activeConv}
+              messages={convMessages}
+              hasMore={convMore}
+              me={cfg.userName}
+              allMembers={members}
+              onlineUsers={onlineUsers}
+              onLoadMore={loadOlderConvMessages}
+              onSend={sendConvMessage}
+              onDelete={deleteConvMessage}
+              onPatch={(patch) => patchConversation(activeConv.id, patch)}
+              onRefreshMembers={loadMembers}
+            />
+          ) : project ? (
             view === "timeline" ? <TimelineView project={project} issues={visibleIssues} selected={selIssue} onSelect={setSelIssue}
                 onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} />
             : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={cfg.userName} issues={issues}
@@ -580,6 +875,16 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         <span>{online} máy đang mở</span>
       </div>
       {newProject && <NewProjectDialog taken={projects.map((p) => p.key)} onSubmit={createProject} onCancel={() => setNewProject(false)} />}
+      {newConvOpen && (
+        <NewConversationDialog
+          members={members}
+          onlineUsers={onlineUsers}
+          me={cfg.userName}
+          onRefreshMembers={loadMembers}
+          onSubmit={createConversation}
+          onCancel={() => setNewConvOpen(false)}
+        />
+      )}
       {searchOpen && (
         <CommandPalette
           projects={projects} activeKey={active} issues={issues} docs={docs} files={files} errors={errors} meetings={meetings}

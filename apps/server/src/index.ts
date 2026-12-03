@@ -7,8 +7,8 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_MAX_LEN, CHAT_PAGE, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
-  type NewChatMessage, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
+  CHAT_MAX_LEN, CHAT_PAGE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  type NewChatMessage, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
 } from "@app/shared";
 import { createIssue, createProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
@@ -20,6 +20,10 @@ import { addActivity, createError, getError, listActivity, listErrors, updateErr
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
 import { addMessage, deleteMessage, getMessage, listMessages } from "./chat.js";
+import {
+  addConversationMessage, addMembers, createGroup, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
+  listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, touchMember, unknownMembers,
+} from "./conversations.js";
 import { Google, GoogleError, googleDirFor } from "./google.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
@@ -48,8 +52,16 @@ await app.register(websocket);
 
 // ---- realtime ----
 const clients = new Set<WebSocket>();
+const clientUser = new Map<WebSocket, string>(); // máy nào đang đăng nhập tên gì (từ /ws?user=)
 const send = (ws: WebSocket, ev: ServerEvent) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(ev));
 const broadcast = (ev: ServerEvent) => clients.forEach((ws) => send(ws, ev));
+/** Chỉ gửi tới máy của những người trong danh sách (sự kiện trò chuyện riêng). */
+const sendTo = (names: Iterable<string>, ev: ServerEvent) => {
+  const want = new Set(names);
+  clientUser.forEach((u, ws) => { if (want.has(u)) send(ws, ev); });
+};
+const onlineUsers = () => new Set(clientUser.values());
+const presence = (): ServerEvent => ({ type: "presence", online: clients.size, users: [...onlineUsers()].sort() });
 
 // ---- sao lưu: lúc mở, định kỳ nếu có thay đổi, và lúc tắt ----
 const backup = new Backup(db, BACKUP_DIR, BACKUP_KEEP, (b) => broadcast({ type: "backup", backup: b }));
@@ -71,14 +83,29 @@ const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...
   broadcast({ type: "activity.added", activity });
 };
 
-app.get("/ws", { websocket: true }, (socket) => {
+const cleanName = (v: unknown) => {
+  try { return decodeURIComponent(String(v ?? "")).trim().slice(0, 60); } catch { return ""; }
+};
+app.get<{ Querystring: { user?: string } }>("/ws", { websocket: true }, (socket, req) => {
   clients.add(socket);
-  send(socket, { type: "hello", online: clients.size, backup: backup.info });
+  const user = cleanName(req.query.user);
+  if (user) clientUser.set(socket, user);
+  send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
-  broadcast({ type: "presence", online: clients.size });
+  broadcast(presence());
+  if (user) {
+    void touchMember(db, user).then(async (added) => {
+      if (!added) return;
+      changed();
+      const member = await getMember(db, user, onlineUsers());
+      if (member) broadcast({ type: "member.added", member });
+    }).catch(() => {});
+  }
   socket.on("close", () => {
     clients.delete(socket);
-    broadcast({ type: "presence", online: clients.size });
+    clientUser.delete(socket);
+    if (user) void touchMember(db, user).catch(() => {});
+    broadcast(presence());
   });
 });
 
@@ -455,12 +482,133 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
 
 app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) => {
   const m = await getMessage(db, Number(req.params.id));
-  if (!m) return reply.code(404).send({ error: "Không có tin nhắn này" });
+  if (!m) {
+    // tin trong cuộc trò chuyện nhóm/cá nhân
+    const c = await getConversationMessage(db, Number(req.params.id));
+    if (!c) return reply.code(404).send({ error: "Không có tin nhắn này" });
+    const me = actorOf(req);
+    if (c.sender !== me) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
+    const conv = await getConversation(db, c.conversationId);
+    await deleteMessage(db, c.id);
+    changed();
+    sendTo(conv?.members ?? [me], { type: "dm.deleted", id: c.id, conversationId: c.conversationId });
+    return { ok: true };
+  }
   if (m.sender !== actorOf(req)) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
   await deleteMessage(db, m.id);
   changed();
   broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
   return { ok: true };
+});
+
+// ---- trò chuyện kiểu Teams: nhóm, cá nhân ----
+// Chưa có đăng nhập: "mình" là tên gửi kèm request. Không ghi nhật ký hoạt động cho trò chuyện riêng.
+app.get("/api/members", async () => listMembers(db, onlineUsers()));
+
+app.get("/api/conversations", async (req) => listConversations(db, actorOf(req)));
+
+/** Đọc danh sách tên từ body: bỏ trống, bỏ trùng, cắt 60 ký tự. */
+const nameList = (v: unknown): string[] | null =>
+  Array.isArray(v) && v.every((x) => typeof x === "string") ? [...new Set(v.map((x) => x.trim().slice(0, 60)).filter(Boolean))] : null;
+const groupName = (v: unknown) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ") : "");
+
+app.post<{ Body: NewConversation }>("/api/conversations", async (req, reply) => {
+  const me = actorOf(req);
+  if (me === "Không rõ") return reply.code(400).send({ error: "Máy chưa đặt tên người dùng" });
+  const kind = req.body?.kind;
+  if (!CONVERSATION_KINDS.includes(kind)) return reply.code(400).send({ error: "Loại trò chuyện không hợp lệ" });
+  const list = nameList(req.body?.members);
+  if (!list) return reply.code(400).send({ error: "Danh sách thành viên không hợp lệ" });
+  const others = list.filter((n) => n !== me);
+  const unknown = await unknownMembers(db, others);
+  if (unknown.length) return reply.code(400).send({ error: `Không có thành viên: ${unknown.join(", ")}` });
+  if (kind === "direct") {
+    if (others.length !== 1) return reply.code(400).send({ error: "Chat cá nhân cần đúng 1 người khác" });
+    const { conversation, created } = await openDirect(db, me, others[0]);
+    if (created) { changed(); sendTo(conversation.members, { type: "conversation.upserted", conversation }); }
+    return reply.code(created ? 201 : 200).send(conversation);
+  }
+  const name = groupName(req.body?.name);
+  if (!name) return reply.code(400).send({ error: "Nhóm cần có tên" });
+  if (name.length > CONVERSATION_NAME_MAX) return reply.code(400).send({ error: `Tên nhóm quá ${CONVERSATION_NAME_MAX} ký tự` });
+  if (others.length < 2) return reply.code(400).send({ error: "Nhóm cần từ 2 người khác trở lên; 1 người thì dùng chat cá nhân" });
+  if (others.length + 1 > GROUP_MAX_MEMBERS) return reply.code(400).send({ error: `Nhóm tối đa ${GROUP_MAX_MEMBERS} người` });
+  const conversation = await createGroup(db, me, name, others);
+  changed();
+  sendTo(conversation.members, { type: "conversation.upserted", conversation });
+  return reply.code(201).send(conversation);
+});
+
+/** Lấy cuộc trò chuyện và kiểm mình có trong đó. */
+type Mine = { ok: true; conv: ConversationInfo } | { ok: false; code: number; error: string };
+const myConversation = async (req: FastifyRequest<{ Params: { id: string } }>): Promise<Mine> => {
+  const conv = await getConversation(db, Number(req.params.id));
+  if (!conv) return { ok: false, code: 404, error: "Không có cuộc trò chuyện này" };
+  if (!conv.members.includes(actorOf(req))) return { ok: false, code: 403, error: "Bạn không ở trong cuộc trò chuyện này" };
+  return { ok: true, conv };
+};
+
+app.patch<{ Params: { id: string }; Body: ConversationPatch }>("/api/conversations/:id", async (req, reply) => {
+  const r = await myConversation(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const before = r.conv;
+  if (before.kind !== "group") return reply.code(400).send({ error: "Chỉ đổi được nhóm, chat cá nhân giữ nguyên" });
+  const b = req.body ?? {};
+  const name = b.name === undefined ? null : groupName(b.name);
+  if (name !== null && (!name || name.length > CONVERSATION_NAME_MAX)) return reply.code(400).send({ error: `Tên nhóm 1–${CONVERSATION_NAME_MAX} ký tự` });
+  const add = b.addMembers === undefined ? [] : nameList(b.addMembers);
+  const remove = b.removeMembers === undefined ? [] : nameList(b.removeMembers);
+  if (!add || !remove) return reply.code(400).send({ error: "Danh sách thành viên không hợp lệ" });
+  const unknown = await unknownMembers(db, add);
+  if (unknown.length) return reply.code(400).send({ error: `Không có thành viên: ${unknown.join(", ")}` });
+  const adding = add.filter((n) => !before.members.includes(n));
+  const removing = remove.filter((n) => before.members.includes(n));
+  if (before.members.length + adding.length - removing.length > GROUP_MAX_MEMBERS) return reply.code(400).send({ error: `Nhóm tối đa ${GROUP_MAX_MEMBERS} người` });
+  if (name !== null) await renameGroup(db, before.id, name);
+  if (adding.length) await addMembers(db, before.id, adding);
+  if (removing.length) await removeMembers(db, before.id, removing);
+  changed();
+  if (removing.length) sendTo(removing, { type: "conversation.removed", id: before.id });
+  if (await dropIfEmpty(db, before.id)) return { ok: true, removed: true };
+  const conversation = (await getConversation(db, before.id))!;
+  sendTo(conversation.members, { type: "conversation.upserted", conversation });
+  return conversation;
+});
+
+app.get<{ Params: { id: string }; Querystring: { before?: string; limit?: string } }>("/api/conversations/:id/messages", async (req, reply) => {
+  const r = await myConversation(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const before = Number(req.query.before);
+  return listConversationMessages(db, r.conv.id, Number.isInteger(before) && before > 0 ? before : null, Number(req.query.limit ?? CHAT_PAGE) || CHAT_PAGE);
+});
+
+app.post<{ Params: { id: string }; Body: NewChatMessage }>("/api/conversations/:id/messages", async (req, reply) => {
+  const r = await myConversation(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
+  if (!body) return reply.code(400).send({ error: "Tin nhắn trống" });
+  if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Tin nhắn quá ${CHAT_MAX_LEN} ký tự` });
+  const replyToId = req.body?.replyToId == null ? null : Number(req.body.replyToId);
+  if (replyToId != null && (await getConversationMessage(db, replyToId))?.conversationId !== r.conv.id) {
+    return reply.code(400).send({ error: "Tin được trả lời không có hoặc đã bị xóa" });
+  }
+  const me = actorOf(req);
+  const message = await addConversationMessage(db, r.conv.id, me, body, replyToId);
+  await markRead(db, r.conv.id, me, message.id); // tin mình gửi coi như đã đọc
+  changed();
+  sendTo(r.conv.members, { type: "dm.added", message });
+  return reply.code(201).send(message);
+});
+
+app.post<{ Params: { id: string }; Body: { lastId?: number } }>("/api/conversations/:id/read", async (req, reply) => {
+  const r = await myConversation(req);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const lastId = Number(req.body?.lastId);
+  if (!Number.isInteger(lastId) || lastId < 0) return reply.code(400).send({ error: "lastId không hợp lệ" });
+  const me = actorOf(req);
+  const lastReadId = await markRead(db, r.conv.id, me, lastId);
+  sendTo([me], { type: "conversation.read", id: r.conv.id, lastReadId });
+  return { id: r.conv.id, lastReadId };
 });
 
 // ---- error log ----
