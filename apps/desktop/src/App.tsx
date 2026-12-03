@@ -3,19 +3,32 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type BackupInfo, type ChecklistItem, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
+  type Activity, type BackupInfo, type ChecklistItem, type Doc, type DocPatch, type FileInfo, type IssuePatch, type Meeting,
+  type MeetingPatch, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, openExternal, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import { STATUS_COLOR, avatarStyle, fmtDate, initials, lateDays } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
 import { ErrorLogView } from "./views/ErrorLogView";
 import { ActivityView } from "./views/ActivityView";
+import { TimelineView } from "./views/TimelineView";
+import { DocsView } from "./views/DocsView";
+import { FilesView } from "./views/FilesView";
+import { MeetingsView } from "./views/MeetingsView";
+import { NewProjectDialog } from "./views/NewProject";
 
-type View = "board" | "errors" | "activity";
-const VIEW_LABEL: Record<View, string> = { board: "Board", errors: "Error log", activity: "Nhật ký" };
+type View = "board" | "timeline" | "docs" | "files" | "meetings" | "errors" | "activity";
+const VIEWS: View[] = ["board", "timeline", "docs", "files", "meetings", "errors", "activity"];
+const VIEW_LABEL: Record<View, string> = {
+  board: "Board", timeline: "Timeline", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
+};
+
+/** Cập nhật danh sách theo id: có thì thay, chưa có thì thêm. */
+const upsert = <T extends { id: number }>(list: T[], x: T, front = false) =>
+  list.some((y) => y.id === x.id) ? list.map((y) => (y.id === x.id ? x : y)) : front ? [x, ...list] : [...list, x];
 
 export default function App() {
   const [cfg, setCfg] = useState<MachineConfig | null>(loadConfig);
@@ -104,23 +117,31 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [checklists, setChecklists] = useState<Record<number, ChecklistItem[]>>({});
   const [errors, setErrors] = useState<ErrorLog[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
+  const [docs, setDocs] = useState<Doc[]>([]);
+  const [files, setFiles] = useState<FileInfo[]>([]);
+  const [meetings, setMeetings] = useState<Meeting[]>([]);
+  const [filesDir, setFilesDir] = useState<string | null>(null);
+  const [newProject, setNewProject] = useState(false);
+  const [addSignal, setAddSignal] = useState(0);
   useEffect(() => setApiUser(cfg.userName), [cfg]);
   const project = projects.find((p) => p.key === active);
   // Sự kiện realtime chỉ nhận khi đúng dự án đang mở.
   const projectId = useRef<number | null>(null);
   projectId.current = project?.id ?? null;
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ m: string; ok: boolean } | null>(null);
   const [backup, setBackup] = useState<BackupInfo | null>(null);
   // Thành viên phải cùng phiên bản với trạm chủ, khác thì chỉ xem, không sửa.
   const [versionGap, setVersionGap] = useState<{ mine: string; host: string } | null>(null);
   useEffect(() => {
-    if (link !== "online" || cfg.role !== "member" || !inTauri) return;
+    if (link !== "online") return;
+    api<HealthInfo>(base, "/api/health").then((h) => setFilesDir(h.filesDir ?? null)).catch(() => {});
+    if (cfg.role !== "member" || !inTauri) return;
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
       .then(([mine, h]) => setVersionGap(h.version !== "dev" && h.version !== mine ? { mine, host: h.version } : null))
       .catch(() => {});
   }, [link, cfg, base]);
 
-  const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(null), 3000); };
+  const flash = (m: string, ok = false) => { setToast({ m, ok }); window.setTimeout(() => setToast(null), 3000); };
 
   // Trạm chủ: chạy server kèm app.
   useEffect(() => {
@@ -147,12 +168,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   }, [base]);
 
   const loadIssues = useCallback(async (key: string) => {
-    const [is, es, as] = await Promise.all([
+    const [is, es, as, ds, fs, ms] = await Promise.all([
       api<Issue[]>(base, `/api/projects/${key}/issues`),
       api<ErrorLog[]>(base, `/api/projects/${key}/errors`),
       api<Activity[]>(base, `/api/projects/${key}/activity?limit=300`),
+      api<Doc[]>(base, `/api/projects/${key}/docs`),
+      api<FileInfo[]>(base, `/api/projects/${key}/files`),
+      api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
-    setIssues(is); setErrors(es); setActivity(as);
+    setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -176,6 +200,14 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         return i < 0 ? [ev.error, ...list] : list.map((x) => (x.id === ev.error.id ? ev.error : x));
       });
     }
+    const mine = (pid: number) => pid === projectId.current;
+    if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
+    if (ev.type === "doc.upserted" && mine(ev.doc.projectId)) setDocs((l) => upsert(l, ev.doc));
+    if (ev.type === "doc.deleted" && mine(ev.projectId)) setDocs((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "file.added" && mine(ev.file.projectId)) setFiles((l) => upsert(l, ev.file, true));
+    if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "meeting.upserted" && mine(ev.meeting.projectId)) setMeetings((l) => upsert(l, ev.meeting).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
+    if (ev.type === "meeting.deleted" && mine(ev.projectId)) setMeetings((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "activity.added") {
       setActivity((list) => ev.activity.projectId !== projectId.current || list.some((a) => a.id === ev.activity.id)
         ? list : [ev.activity, ...list]);
@@ -252,6 +284,58 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   const openErrors = errors.filter((e) => e.status === "open").length;
 
+  /** Gọi API có kiểm tra kết nối; lỗi thì báo, trả null. */
+  const call = async <T,>(path: string, method: string, body?: unknown): Promise<T | null> => {
+    if (!canEdit()) return null;
+    try { return await api<T>(base, path, { method, body }); }
+    catch (e) { flash(`Không lưu được: ${(e as Error).message}`); return null; }
+  };
+  const patchIssue = async (id: number, p: IssuePatch) => {
+    const it = await call<Issue>(`/api/issues/${id}`, "PATCH", p);
+    if (it) setIssues((l) => upsert(l, it));
+  };
+  const createProject = async (p: NewProject) => {
+    const pr = await call<Project>("/api/projects", "POST", p);
+    if (!pr) return false;
+    setProjects((l) => upsert(l, pr)); setActive(pr.key); setView("board"); setSelIssue(null); setNewProject(false);
+    flash(`Đã tạo dự án ${pr.key}`, true);
+    return true;
+  };
+  const createDoc = async (title: string, body: string) => {
+    const d = active ? await call<Doc>(`/api/projects/${active}/docs`, "POST", { title, body }) : null;
+    if (d) setDocs((l) => upsert(l, d));
+    return d;
+  };
+  const patchDoc = async (id: number, p: DocPatch) => {
+    const d = await call<Doc>(`/api/docs/${id}`, "PATCH", p);
+    if (d) setDocs((l) => upsert(l, d));
+    return !!d;
+  };
+  const deleteDoc = async (id: number) => { if (await call(`/api/docs/${id}`, "DELETE")) setDocs((l) => l.filter((x) => x.id !== id)); };
+  const deleteFile = async (id: number) => { if (await call(`/api/files/${id}`, "DELETE")) setFiles((l) => l.filter((x) => x.id !== id)); };
+  const createMeeting = async (m: NewMeeting) => {
+    const r = active ? await call<Meeting>(`/api/projects/${active}/meetings`, "POST", m) : null;
+    if (r) setMeetings((l) => upsert(l, r).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
+    return r;
+  };
+  const patchMeeting = async (id: number, p: MeetingPatch) => {
+    const r = await call<Meeting>(`/api/meetings/${id}`, "PATCH", p);
+    if (r) setMeetings((l) => upsert(l, r));
+  };
+  const deleteMeeting = async (id: number) => { if (await call(`/api/meetings/${id}`, "DELETE")) setMeetings((l) => l.filter((x) => x.id !== id)); };
+  const open = (target: string) => openExternal(target).catch((e) => flash(String(e)));
+
+  const detailOf = (id: number | null) => {
+    const it = issues.find((i) => i.id === id);
+    return it ? <IssueDetail issue={it} items={checklists[it.id]} onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
+      onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck} /> : null;
+  };
+  const viewSwitch = (
+    <div className="seg">
+      {(["board", "timeline"] as const).map((v) => <div key={v} className={`click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>{VIEW_LABEL[v]}</div>)}
+    </div>
+  );
+
   const alert =
     hostErr ? `TRẠM CHỦ KHÔNG CHẠY ĐƯỢC – ${hostErr}`
     : link === "offline" ? (cfg.role === "host" ? "SERVER TRẠM CHỦ ĐANG KHỞI ĐỘNG LẠI…" : `MẤT KẾT NỐI TRẠM CHỦ ${cfg.hostAddress} – ĐANG THỬ LẠI`)
@@ -271,7 +355,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="search">Tìm task, tài liệu, tin nhắn, file…</div>
           <div className="it">Việc của tôi <span className="r">{issues.filter((i) => i.assignee === cfg.userName && i.status !== "done").length}</span></div>
           <div className="it off">Thông báo</div>
-          <div className="sec">DỰ ÁN</div>
+          <div className="sec row">DỰ ÁN<div className="grow" />
+            <button className="addp" onClick={() => canEdit() && setNewProject(true)} aria-label="Thêm dự án" title="Thêm dự án">+</button></div>
           {projects.map((p) => (
             <div key={p.id}>
               <div className={`it ${p.key === active ? "" : "click"}`} onClick={() => { setActive(p.key); setView("board"); setSelIssue(null); }}>
@@ -279,13 +364,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               </div>
               {p.key === active && (
                 <>
-                  {(["board", "errors", "activity"] as const).map((v) => (
+                  {VIEWS.map((v) => (
                     <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
                       {VIEW_LABEL[v]}
                       {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                      {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
+                      {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
+                      {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
                     </div>
                   ))}
-                  {["Timeline", "Tài liệu", "File Drive", "Lịch họp"].map((s) => <div key={s} className="it sub off">{s}</div>)}
                 </>
               )}
             </div>
@@ -298,16 +385,20 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         </aside>
         <main className="main">
           {project ? (
-            view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} onCreate={createError} onPatch={patchError} />
+            view === "timeline" ? <TimelineView project={project} issues={issues} selected={selIssue} onSelect={setSelIssue}
+                onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} />
+            : view === "docs" ? <DocsView project={project} docs={docs} me={cfg.userName} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} />
+            : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
+                canEdit={canEdit} onDelete={deleteFile} onFlash={flash}
+                onOpenFolder={() => filesDir && open(files.length ? `${filesDir}${filesDir.includes("\\") ? "\\" : "/"}${project.key}` : filesDir)} />
+            : view === "meetings" ? <MeetingsView project={project} meetings={meetings} me={cfg.userName} onCreate={createMeeting} onPatch={patchMeeting}
+                onDelete={deleteMeeting} onOpen={open} />
+            : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} onCreate={createError} onPatch={patchError} />
             : view === "activity" ? <ActivityView project={project} activity={activity} />
             : <Board project={project} issues={issues} onMove={move} onCreate={create} selected={selIssue} onSelect={setSelIssue}
-                detail={(() => {
-                  const it = issues.find((i) => i.id === selIssue);
-                  return it ? <IssueDetail issue={it} items={checklists[it.id]} onClose={() => setSelIssue(null)}
-                    onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck} /> : null;
-                })()} />
+                detail={detailOf(selIssue)} viewSwitch={viewSwitch} addSignal={addSignal} />
           ) : (
-            <div className="empty">{link === "online" ? "Chưa có dự án" : "Đang kết nối…"}</div>
+            <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => setNewProject(true)}>+ THÊM DỰ ÁN ĐẦU TIÊN</button> : "Đang kết nối…"}</div>
           )}
         </main>
       </div>
@@ -327,23 +418,26 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               : "Sao lưu: đang chạy"}
           </span>
         )}
-        <span><i className="dot" style={{ background: "var(--grey)" }} />Kho file Drive: chưa liên kết</span>
+        <span className="path" title={filesDir ?? ""}><i className="dot" style={{ background: filesDir ? (/drive/i.test(filesDir) ? "var(--good)" : "var(--warn)") : "var(--grey)" }} />
+          {filesDir ? `Kho file: ${/drive/i.test(filesDir) ? "Google Drive" : "máy trạm chủ"}` : "Kho file: chưa kết nối"}</span>
         <div className="grow" />
         <span>{online} máy đang mở</span>
       </div>
-      {toast && <div className="toast">{toast}</div>}
+      {newProject && <NewProjectDialog taken={projects.map((p) => p.key)} onSubmit={createProject} onCancel={() => setNewProject(false)} />}
+      {toast && <div className={`toast ${toast.ok ? "ok" : ""}`}>{toast.m}</div>}
     </div>
   );
 }
 
 // ================= board =================
 
-function Board({ project, issues, onMove, onCreate, selected, onSelect, detail }: {
+function Board({ project, issues, onMove, onCreate, selected, onSelect, detail, viewSwitch, addSignal }: {
   project: Project; issues: Issue[];
   onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void;
-  selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode;
+  selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; addSignal: number;
 }) {
   const [adding, setAdding] = useState(false);
+  useEffect(() => { if (addSignal) setAdding(true); }, [addSignal]);
   const [title, setTitle] = useState("");
   const [over, setOver] = useState<IssueStatus | null>(null);
   const done = issues.filter((i) => i.status === "done").length;
@@ -354,7 +448,7 @@ function Board({ project, issues, onMove, onCreate, selected, onSelect, detail }
       <div className="ph">
         <div><h2>Board</h2><div className="muted">{done}/{issues.length} việc đã xong</div></div>
         <div className="grow" />
-        <div className="seg"><div className="on">Board</div><div className="off">Danh sách</div><div className="off">Timeline</div><div className="off">Lịch</div></div>
+        {viewSwitch}
         <button className="btnp" onClick={() => setAdding(true)}>+ Tạo việc</button>
       </div>
       <div className="split">

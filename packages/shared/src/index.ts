@@ -26,6 +26,7 @@ export interface Issue {
   status: IssueStatus;
   assignee: string | null;
   tag: string | null;
+  startDate: string | null; // YYYY-MM-DD, ngày bắt đầu (Timeline)
   dueDate: string | null; // YYYY-MM-DD
   position: number;
   updatedAt: string;
@@ -38,10 +39,54 @@ export interface NewIssue {
   status?: IssueStatus;
   assignee?: string | null;
   tag?: string | null;
+  startDate?: string | null;
   dueDate?: string | null;
 }
 
-export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "dueDate" | "position">>;
+export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
+
+/** Mã dự án: 2–6 chữ in hoa hoặc số, bắt đầu bằng chữ. VD: DSP, CAM360 */
+export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,5}$/;
+export interface NewProject { key: string; name: string }
+
+// ---- Tài liệu dự án (kiểu Confluence, viết Markdown) ----
+export interface Doc {
+  id: number;
+  projectId: number;
+  title: string;
+  body: string; // Markdown
+  updatedBy: string;
+  updatedAt: string;
+  createdAt: string;
+}
+export type DocPatch = Partial<Pick<Doc, "title" | "body">>;
+
+// ---- File: lưu ở thư mục Google Drive của trạm chủ ----
+export interface FileInfo {
+  id: number;
+  projectId: number;
+  name: string;
+  size: number; // byte
+  uploadedBy: string;
+  createdAt: string;
+}
+export const FILE_NAME_HEADER = "x-file-name";
+export const MAX_FILE_MB = 500;
+
+// ---- Lịch họp ----
+export interface Meeting {
+  id: number;
+  projectId: number;
+  title: string;
+  startsAt: string; // ISO
+  minutes: number;
+  attendees: string; // tên, cách nhau dấu phẩy
+  meetUrl: string; // link Google Meet, có thể trống
+  notes: string; // biên bản
+  createdBy: string;
+}
+export type NewMeeting = Pick<Meeting, "title" | "startsAt" | "minutes"> & Partial<Pick<Meeting, "attendees" | "meetUrl" | "notes">>;
+export type MeetingPatch = Partial<NewMeeting>;
 
 // ---- Checklist: việc con trong một việc ----
 export interface ChecklistItem {
@@ -97,7 +142,9 @@ export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | 
 export type ActivityAction =
   | "issue.created" | "issue.moved" | "issue.updated"
   | "error.created" | "error.fixed" | "error.reopened" | "error.updated"
-  | "check.added" | "check.done" | "check.undone" | "check.removed";
+  | "check.added" | "check.done" | "check.undone" | "check.removed"
+  | "project.created" | "doc.created" | "doc.updated" | "doc.deleted"
+  | "file.uploaded" | "file.deleted" | "meeting.created" | "meeting.updated" | "meeting.deleted";
 
 export interface Activity {
   id: number;
@@ -127,6 +174,7 @@ export interface HealthInfo {
   db: "pglite" | "postgres";
   online: number;
   backup: BackupInfo;
+  filesDir: string; // thư mục chứa file dự án trên trạm chủ
 }
 
 /** Sự kiện server đẩy qua WebSocket. */
@@ -136,5 +184,12 @@ export type ServerEvent =
   | { type: "presence"; online: number }
   | { type: "issue.upserted"; issue: Issue }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
+  | { type: "project.created"; project: Project }
+  | { type: "doc.upserted"; doc: Doc }
+  | { type: "doc.deleted"; id: number; projectId: number }
+  | { type: "file.added"; file: FileInfo }
+  | { type: "file.deleted"; id: number; projectId: number }
+  | { type: "meeting.upserted"; meeting: Meeting }
+  | { type: "meeting.deleted"; id: number; projectId: number }
   | { type: "error.upserted"; error: ErrorLog }
   | { type: "activity.added"; activity: Activity };
