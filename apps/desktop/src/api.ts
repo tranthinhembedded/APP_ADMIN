@@ -81,6 +81,19 @@ export const listNotifications = (base: string, limit = NOTIFICATION_PAGE) =>
 export const readNotifications = (base: string, ids?: number[]) =>
   api<{ ids: number[]; unread: number }>(base, "/api/notifications/read", { method: "POST", body: ids ? { ids } : {} });
 
+/** Khởi động cùng hệ thống: đang bật chưa. Ngoài Tauri (trình duyệt) luôn false. */
+export async function getAutostart(): Promise<boolean> {
+  if (!inTauri) return false;
+  try { return await (await import("@tauri-apps/plugin-autostart")).isEnabled(); } catch { return false; }
+}
+/** Bật/tắt khởi động cùng hệ thống; trả về trạng thái sau khi đổi (lỗi thì ném ra để app báo). */
+export async function setAutostart(on: boolean): Promise<boolean> {
+  if (!inTauri) throw new Error("Chỉ dùng được trong app desktop");
+  const a = await import("@tauri-apps/plugin-autostart");
+  if (on) await a.enable(); else await a.disable();
+  return a.isEnabled();
+}
+
 /**
  * Hiện thông báo của hệ điều hành (Windows: góc dưới phải) khi app đang thu nhỏ hoặc không được chọn.
  * Chạy ngoài Tauri (trình duyệt) thì bỏ qua. Lần đầu hỏi quyền.
