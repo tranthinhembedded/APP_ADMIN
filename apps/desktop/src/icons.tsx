@@ -114,3 +114,36 @@ export const IconWinMax = (p: P) => (
 export const IconWinClose = (p: P) => (
   <Svg {...p} size={13}><path d="M6 6l12 12" /><path d="M18 6 6 18" /></Svg>
 );
+export const IconCode = (p: P) => (
+  <Svg {...p}><path d="m8 7-5 5 5 5" /><path d="m16 7 5 5-5 5" /><path d="m14 4-4 16" /></Svg>
+);
+export const IconGitBranch = (p: P) => (
+  <Svg {...p}><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M6 8.5v7" /><path d="M18 8.5c0 4-3 5.5-12 5.5" /></Svg>
+);
+export const IconGitCommit = (p: P) => (
+  <Svg {...p}><circle cx="12" cy="12" r="3.5" /><path d="M2 12h6.5" /><path d="M15.5 12H22" /></Svg>
+);
+export const IconTag = (p: P) => (
+  <Svg {...p}><path d="M12 2H4a2 2 0 0 0-2 2v8l9.5 9.5a2 2 0 0 0 2.8 0l7.2-7.2a2 2 0 0 0 0-2.8Z" /><circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconFolder = (p: P) => (
+  <Svg {...p}><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></Svg>
+);
+export const IconFolderOpen = (p: P) => (
+  <Svg {...p}><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2H3z" /><path d="M3 10h18l-1.5 8a2 2 0 0 1-2 1.6H6.5a2 2 0 0 1-2-1.6z" /></Svg>
+);
+export const IconFileText = (p: P) => (
+  <Svg {...p}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></Svg>
+);
+export const IconHistory = (p: P) => (
+  <Svg {...p}><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></Svg>
+);
+export const IconFilter = (p: P) => (
+  <Svg {...p}><path d="M3 5h18l-7 8v5l-4 2v-7z" /></Svg>
+);
+export const IconChevronUp = (p: P) => (
+  <Svg {...p}><path d="m6 15 6-6 6 6" /></Svg>
+);
+export const IconChevronDown = (p: P) => (
+  <Svg {...p}><path d="m6 9 6 6 6-6" /></Svg>
+);

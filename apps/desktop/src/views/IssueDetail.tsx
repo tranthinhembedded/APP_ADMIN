@@ -1,22 +1,37 @@
 import { useEffect, useState } from "react";
-import { ISSUE_STATUSES, STATUS_LABEL, type ChecklistItem, type Issue, type IssuePatch, type IssueStatus } from "@app/shared";
-import { IconCheck, IconClose } from "../icons";
-import { STATUS_COLOR, STATUS_PILL, fmtDateTime } from "../ui";
+import { ISSUE_STATUSES, STATUS_LABEL, type ChecklistItem, type Issue, type IssueCode, type IssuePatch, type IssueStatus } from "@app/shared";
+import { code } from "../api";
+import { IconCheck, IconClose, IconGitBranch, IconGitCommit } from "../icons";
+import { STATUS_COLOR, STATUS_PILL, fmtDateTime, fmtRelativeTime } from "../ui";
 
-/** Khung chi tiết việc bên phải board/timeline: đổi trạng thái 1 chạm, thông tin chính và checklist việc con. */
-export function IssueDetail({ issue, items, onClose, onPatch, onAdd, onToggle, onRename, onRemove }: {
+/** Khung chi tiết việc bên phải board/timeline: đổi trạng thái 1 chạm, thông tin chính, checklist và Mã nguồn liên quan. */
+export function IssueDetail({ issue, items, base, repoRev, onClose, onPatch, onAdd, onToggle, onRename, onRemove, onOpenCode }: {
   issue: Issue; items: ChecklistItem[] | undefined;
+  base?: string;
+  repoRev?: number;
   onClose: () => void;
   onPatch: (p: IssuePatch) => void;
   onAdd: (text: string) => void;
   onToggle: (it: ChecklistItem) => void;
   onRename: (it: ChecklistItem, text: string) => void;
   onRemove: (it: ChecklistItem) => void;
+  onOpenCode?: (repoId: number, commitSha?: string, ref?: string) => void;
 }) {
   const [text, setText] = useState("");
+  const [issueCode, setIssueCode] = useState<IssueCode | null | undefined>(undefined);
   const total = items?.length ?? issue.checkTotal;
   const done = items ? items.filter((i) => i.done).length : issue.checkDone;
   const pct = total ? Math.round((done / total) * 100) : 0;
+
+  useEffect(() => {
+    if (!base) { setIssueCode(null); return; }
+    let alive = true;
+    setIssueCode(undefined);
+    code.issueCode(base, issue.id)
+      .then((d) => { if (alive) setIssueCode(d); })
+      .catch(() => { if (alive) setIssueCode(null); });
+    return () => { alive = false; };
+  }, [base, issue.id, repoRev]);
 
   return (
     <aside className="detail idetail">
@@ -70,6 +85,59 @@ export function IssueDetail({ issue, items, onClose, onPatch, onAdd, onToggle, o
             if (e.key === "Enter" && text.trim()) { onAdd(text.trim()); setText(""); }
           }} />
       </div>
+
+      {base && (
+        <div className="dcard">
+          <div className="row">
+            <b>Mã nguồn</b>
+            <div className="grow" />
+            {issueCode && (
+              <span className="muted num sm">
+                {issueCode.commits.length} commit{issueCode.branches.length ? ` · ${issueCode.branches.length} nhánh` : ""}
+              </span>
+            )}
+          </div>
+          {issueCode === undefined ? (
+            <div className="muted sm">Đang tải…</div>
+          ) : !issueCode || (issueCode.commits.length === 0 && issueCode.branches.length === 0) ? (
+            <div className="muted sm">Chưa có commit hay nhánh nào nhắc tới {issue.key}</div>
+          ) : (
+            <div className="icode-list">
+              {issueCode.branches.map((b) => (
+                <button
+                  key={`br:${b.repoId}:${b.branch.name}`}
+                  className="icode-row"
+                  onClick={() => onOpenCode?.(b.repoId, b.branch.sha, b.branch.name)}
+                >
+                  <div className="icode-head">
+                    <IconGitBranch size={13} />
+                    <span className="ref-tag branch">{b.branch.name}</span>
+                    <span className="icode-repo ell">{b.repoName}</span>
+                  </div>
+                  <div className="icode-subj ell">{b.branch.subject}</div>
+                </button>
+              ))}
+              {issueCode.commits.map((c) => (
+                <button
+                  key={`cm:${c.repoId}:${c.commit.sha}`}
+                  className="icode-row"
+                  onClick={() => onOpenCode?.(c.repoId, c.commit.sha)}
+                >
+                  <div className="icode-head">
+                    <IconGitCommit size={13} />
+                    <span className="icode-sha">{c.commit.shortSha}</span>
+                    <span className="icode-repo ell">{c.repoName}</span>
+                    <span className="grow" />
+                    <span className="icode-meta num" title={fmtDateTime(c.commit.date)}>{fmtRelativeTime(c.commit.date)}</span>
+                  </div>
+                  <div className="icode-subj ell">{c.commit.subject}</div>
+                  <div className="icode-meta">{c.commit.author}</div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
 }
