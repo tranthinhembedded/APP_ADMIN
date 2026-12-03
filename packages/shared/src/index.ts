@@ -29,6 +29,8 @@ export interface Issue {
   dueDate: string | null; // YYYY-MM-DD
   position: number;
   updatedAt: string;
+  checkTotal: number; // số việc con
+  checkDone: number; // số việc con đã xong
 }
 
 export interface NewIssue {
@@ -40,6 +42,19 @@ export interface NewIssue {
 }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "dueDate" | "position">>;
+
+// ---- Checklist: việc con trong một việc ----
+export interface ChecklistItem {
+  id: number;
+  issueId: number;
+  text: string;
+  done: boolean;
+  position: number;
+  doneBy: string | null;
+  doneAt: string | null;
+}
+
+export type ChecklistPatch = Partial<Pick<ChecklistItem, "text" | "done" | "position">>;
 
 // ---- Error log: sổ ghi lỗi gặp trong dự án ----
 export const ERROR_SEVERITIES = ["critical", "high", "medium", "low"] as const;
@@ -81,7 +96,8 @@ export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | 
 // ---- Nhật ký hoạt động: server tự ghi, không sửa được ----
 export type ActivityAction =
   | "issue.created" | "issue.moved" | "issue.updated"
-  | "error.created" | "error.fixed" | "error.reopened" | "error.updated";
+  | "error.created" | "error.fixed" | "error.reopened" | "error.updated"
+  | "check.added" | "check.done" | "check.undone" | "check.removed";
 
 export interface Activity {
   id: number;
@@ -89,7 +105,7 @@ export interface Activity {
   actor: string;
   action: ActivityAction;
   targetKey: string | null; // DSP-14, DSP-E3
-  detail: { title?: string; from?: string; to?: string; fields?: string[] };
+  detail: { title?: string; from?: string; to?: string; fields?: string[]; item?: string };
   createdAt: string;
 }
 
@@ -119,5 +135,6 @@ export type ServerEvent =
   | { type: "backup"; backup: BackupInfo }
   | { type: "presence"; online: number }
   | { type: "issue.upserted"; issue: Issue }
+  | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
   | { type: "error.upserted"; error: ErrorLog }
   | { type: "activity.added"; activity: Activity };

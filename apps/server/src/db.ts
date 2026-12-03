@@ -59,6 +59,20 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX activity_project_time ON activity(project_id, created_at DESC);
   `,
+  // 3: checklist việc con
+  `
+  CREATE TABLE checklist_items (
+    id         SERIAL PRIMARY KEY,
+    issue_id   INT  NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    text       TEXT NOT NULL,
+    done       BOOLEAN NOT NULL DEFAULT false,
+    position   DOUBLE PRECISION NOT NULL DEFAULT 0,
+    done_by    TEXT,
+    done_at    TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX checklist_issue ON checklist_items(issue_id, position);
+  `,
 ];
 
 export type Db = PGlite;
@@ -78,18 +92,22 @@ export async function openDb(dataDir: string): Promise<Db> {
 
 const ISSUE_SELECT = `
   SELECT i.id, i.project_id, p.key || '-' || i.num AS key, i.title, i.status, i.assignee, i.tag,
-         to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.position, i.updated_at
+         to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.position, i.updated_at,
+         (SELECT count(*)::int FROM checklist_items c WHERE c.issue_id = i.id) AS check_total,
+         (SELECT count(*)::int FROM checklist_items c WHERE c.issue_id = i.id AND c.done) AS check_done
   FROM issues i JOIN projects p ON p.id = i.project_id`;
 
 interface IssueRow {
   id: number; project_id: number; key: string; title: string; status: IssueStatus;
   assignee: string | null; tag: string | null; due_date: string | null; position: number; updated_at: Date;
+  check_total: number; check_done: number;
 }
 
 const toIssue = (r: IssueRow): Issue => ({
   id: r.id, projectId: r.project_id, key: r.key, title: r.title, status: r.status,
   assignee: r.assignee, tag: r.tag, dueDate: r.due_date, position: r.position,
   updatedAt: new Date(r.updated_at).toISOString(),
+  checkTotal: r.check_total, checkDone: r.check_done,
 });
 
 export async function listProjects(db: Db): Promise<Project[]> {
@@ -155,5 +173,19 @@ export async function seedIfEmpty(db: Db): Promise<boolean> {
     { title: "Đặt mua camera Hikrobot dự phòng", status: "todo", assignee: "Bình", tag: "BOM", dueDate: "2026-12-05" },
   ];
   for (const s of sample) await createIssue(db, "DSP", s);
+  // Việc con mẫu cho DSP-4
+  const checks: [string, boolean][] = [
+    ["Chụp 2 000 ảnh mẫu ở tốc độ băng tải 1,2 m/s", true],
+    ["Thử ngưỡng 0,42 / 0,47 / 0,52", true],
+    ["Đếm đối chứng bằng tay 3 ca", false],
+    ["Chốt ngưỡng, ghi vào file cấu hình", false],
+  ];
+  for (const [i, [text, done]] of checks.entries()) {
+    await db.query(
+      `INSERT INTO checklist_items (issue_id, text, done, position, done_by, done_at)
+       SELECT i.id, $1, $2, $3, CASE WHEN $2 THEN 'Thịnh' END, CASE WHEN $2 THEN now() END
+       FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.key = 'DSP' AND i.num = 4`,
+      [text, done, i + 1]);
+  }
   return true;
 }

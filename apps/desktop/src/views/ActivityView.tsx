@@ -19,17 +19,21 @@ export function activityText(a: Activity): string {
     case "error.fixed": return `đánh dấu ${k} ĐÃ XỬ LÝ`;
     case "error.reopened": return `mở lại lỗi ${k}`;
     case "error.updated": return `cập nhật lỗi ${k} (${fields})`;
+    case "check.added": return `thêm việc con vào ${k}: ${a.detail.item ?? ""}`;
+    case "check.done": return `xong việc con của ${k}: ${a.detail.item ?? ""}`;
+    case "check.undone": return `bỏ đánh dấu việc con của ${k}: ${a.detail.item ?? ""}`;
+    case "check.removed": return `xóa việc con của ${k}: ${a.detail.item ?? ""}`;
   }
 }
 
 const KIND_COLOR = (a: Activity) =>
-  a.action === "error.fixed" ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
+  a.action === "error.fixed" || a.action === "check.done" ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
 
 type Kind = "all" | "issue" | "error";
 
 export function ActivityView({ project, activity }: { project: Project; activity: Activity[] }) {
   const [kind, setKind] = useState<Kind>("all");
-  const list = activity.filter((a) => kind === "all" || a.action.startsWith(kind));
+  const list = activity.filter((a) => kind === "all" || a.action.startsWith(kind) || (kind === "issue" && a.action.startsWith("check")));
   const groups: [string, Activity[]][] = [];
   for (const a of list) {
     const day = dayLabel(a.createdAt);
