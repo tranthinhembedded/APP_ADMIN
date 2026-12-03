@@ -1,12 +1,12 @@
-// Chat kênh chung của dự án (Phương án A — Obsidian Violet Neon).
+// Chat kênh chung của dự án — bố cục kiểu Zalo (người khác trái, mình phải) trong hệ màu Obsidian Violet Neon.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CHAT_MAX_LEN, STATUS_LABEL, type ChatMessage, type Issue, type Project } from "@app/shared";
 import { IconChat, IconClose, IconReply, IconSend, IconTrash } from "../icons";
 import { STATUS_PILL, avatarStyle, dayLabel, fmtTime, initials } from "../ui";
 
-/** Gom tin liên tiếp của cùng một người trong 5 phút để bớt lặp tên. */
-const sameGroup = (a: ChatMessage | undefined, b: ChatMessage) =>
-  !!a && a.sender === b.sender && dayLabel(a.createdAt) === dayLabel(b.createdAt)
+/** Gom tin liên tiếp của cùng một người trong 5 phút để bớt lặp tên và avatar. */
+const sameGroup = (a: ChatMessage | undefined, b: ChatMessage | undefined) =>
+  !!a && !!b && a.sender === b.sender && dayLabel(a.createdAt) === dayLabel(b.createdAt)
   && new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() < 5 * 60_000;
 
 /** Mã việc (VD: DSP-4) thành liên kết, @tên được tô nổi. */
@@ -76,7 +76,7 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
   };
   const tooLong = text.trim().length > CHAT_MAX_LEN;
 
-  // Thành viên đã nhắn trong kênh và các việc được nhắc gần đây (từ dữ liệu đang có).
+  // Thành viên trong kênh và các việc được nhắc gần đây (từ dữ liệu đang có).
   const members = useMemo(() => {
     const seen = new Set<string>([me]);
     for (let i = messages.length - 1; i >= 0; i--) seen.add(messages[i].sender);
@@ -102,7 +102,7 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
         <div className="chat">
           <div className="chat-top">
             <IconChat size={16} />
-            <b>Kênh chung · {project.key}</b>
+            <b>Nhóm · {project.key}</b>
             <div className="grow" />
             <span className="muted sm num">{members.length} thành viên</span>
           </div>
@@ -120,26 +120,23 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
             {!messages.length && <div className="empty-row">Chưa có tin nhắn</div>}
             {messages.map((m, i) => {
               const prev = messages[i - 1];
+              const next = messages[i + 1];
               const newDay = !prev || dayLabel(prev.createdAt) !== dayLabel(m.createdAt);
               const grouped = !newDay && sameGroup(prev, m);
+              const lastInGroup = !next || !sameGroup(m, next);
               const mine = m.sender === me;
               const confirming = confirmId === m.id;
               return (
                 <Fragment key={m.id}>
-                  {newDay && <div className="chat-day">{dayLabel(m.createdAt)}</div>}
-                  <div className={`chat-msg ${mine ? "mine" : ""} ${grouped ? "grouped" : ""} ${confirming ? "confirming" : ""}`}>
-                    <div className="chat-gutter">
-                      {grouped
-                        ? <span className="chat-gtime">{fmtTime(m.createdAt)}</span>
-                        : <span className="av chat-av" style={avatarStyle(m.sender)}>{initials(m.sender)}</span>}
-                    </div>
-                    <div className="chat-content">
-                      {!grouped && (
-                        <div className="chat-meta">
-                          <b>{m.sender}</b>
-                          <span className="num">{fmtTime(m.createdAt)}</span>
-                        </div>
-                      )}
+                  {newDay && <div className="chat-day"><span>{dayLabel(m.createdAt)}</span></div>}
+                  <div className={`chat-msg ${mine ? "mine" : "other"} ${grouped ? "grouped" : ""} ${lastInGroup ? "tail" : ""} ${confirming ? "confirming" : ""}`}>
+                    {!mine && (
+                      <div className="chat-gutter">
+                        {!grouped && <span className="av chat-av" style={avatarStyle(m.sender)}>{initials(m.sender)}</span>}
+                      </div>
+                    )}
+                    <div className="chat-bubble" title={fmtTime(m.createdAt)}>
+                      {!mine && !grouped && <div className="chat-sender">{m.sender}</div>}
                       {m.reply && (
                         <div className="chat-quote">
                           <IconReply size={12} />
@@ -147,9 +144,10 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
                           <span className="ell">{m.reply.body}</span>
                         </div>
                       )}
-                      <div className="chat-body" title={grouped ? fmtTime(m.createdAt) : undefined}>
+                      <div className="chat-body">
                         {renderBody(m.body, project.key, issues, me, onOpenIssue)}
                       </div>
+                      {lastInGroup && <div className="chat-time num">{fmtTime(m.createdAt)}</div>}
                     </div>
                     <div className="chat-act">
                       {confirming ? (
@@ -187,7 +185,7 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
             )}
             <div className={`chat-inputbox ${tooLong ? "err" : ""}`}>
               <textarea ref={input} rows={1} value={text}
-                placeholder={`Nhắn vào kênh ${project.key}…`}
+                placeholder={`Nhập tin nhắn tới nhóm ${project.key}…`}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
@@ -203,7 +201,7 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
 
         <aside className="chat-aside">
           <div className="dcard">
-            <h4>Thành viên</h4>
+            <h4>Thành viên nhóm</h4>
             <div className="chat-members">
               {members.map((name) => (
                 <div key={name} className="chat-mem">
