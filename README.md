@@ -45,7 +45,7 @@ git clone http://<IP-tram-chu>:47800/git/DSP/firmware.git
 ```
 
 - Push xong thì app hiện ngay: nhật ký "push N commit lên main", commit có `DSP-12` hoặc nhánh tên `…DSP-12…` tự hiện trong việc DSP-12.
-- Sao lưu: sau mỗi lần push, trạm chủ ghi lại `<thư mục sao lưu>epos\<DỰ ÁN>\<repo>.bundle`. Khôi phục: `git clone <file>.bundle <thư mục>`.
+- Sao lưu: sau mỗi lần push, trạm chủ ghi lại `<thư mục sao lưu>\repos\<DỰ ÁN>\<repo>.bundle`. Khôi phục: `git clone <file>.bundle <thư mục>`.
 - Chưa có đăng nhập: ai vào được mạng (Tailscale) đều push được. Muốn ghi tên người push thì clone bằng `http://<tên>@<IP>:47800/...` (không cần mật khẩu).
 
 ## Lệnh
