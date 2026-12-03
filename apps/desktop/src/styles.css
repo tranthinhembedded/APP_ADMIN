@@ -102,3 +102,49 @@ input { font: inherit; color: var(--ink); }
 .form input { background: var(--side); border: 1px solid var(--line); border-radius: 8px; padding: 11px 12px; font-size: 15px; outline: none; min-height: 44px; }
 .form input:focus { border-color: var(--acc); }
 .form input::placeholder { color: #5d5d72; }
+
+/* ---- error log ---- */
+.click { cursor: pointer; }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.av.sm { width: 20px; height: 20px; font-size: 10px; }
+.it .r.badge { background: var(--bad); color: #fff; font-weight: 700; border-radius: 9px; padding: 0 7px; min-width: 20px; text-align: center; }
+.split { flex: 1; display: flex; gap: 12px; min-height: 0; }
+.tbl { flex: 1; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tbody { flex: 1; overflow-y: auto; }
+.tr { display: grid; grid-template-columns: 66px 118px minmax(0, 1fr) 92px 28px 84px; gap: 10px; align-items: center; padding: 0 12px; min-height: 44px; border-bottom: 1px solid #2a2930; font-size: 13.5px; }
+.tr.th { min-height: 34px; font-size: 11.5px; font-weight: 700; color: var(--muted); letter-spacing: .04em; background: var(--side); }
+.tr.click:hover { background: #222229; }
+.tr.on { background: var(--sel); }
+.empty-row { padding: 28px; text-align: center; color: var(--muted); }
+.sev { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; }
+.pill { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; white-space: nowrap; }
+.detail { width: 360px; flex: none; background: var(--card2); border: 1px solid var(--line); border-radius: 8px; overflow-y: auto; display: flex; flex-direction: column; }
+.dform { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.dform h3 { font-size: 16px; line-height: 1.35; }
+.dform label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.inp { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); font: inherit; font-size: 14px; padding: 8px 10px; resize: vertical; }
+.inp:focus { outline: none; border-color: var(--acc); }
+.inp::placeholder { color: #5d5d72; }
+select.inp { min-height: 38px; }
+.sevpick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sevpick button { min-height: 38px; border: 1px solid var(--line); border-radius: 6px; font-size: 11.5px; font-weight: 700; color: var(--muted); background: var(--bg); }
+.sevpick button.on { background: var(--sel); border-width: 2px; }
+.btn2 { background: var(--sel); color: var(--ink); font-weight: 700; font-size: 14px; padding: 8px 16px; border-radius: 7px; border: 1px solid var(--line); }
+.btn2.big, .btng.big { font-size: 16px; min-height: 52px; }
+.btng { background: var(--good); color: #062012; font-weight: 800; border-radius: 7px; }
+.kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 10px; font-size: 13px; }
+.kv > div:nth-child(odd) { color: var(--muted); }
+.hist { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 12.5px; }
+.hrow { line-height: 1.4; }
+
+/* ---- nhật ký ---- */
+.feed { flex: 1; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 0 12px; }
+.fday { position: sticky; top: 0; background: var(--bg); padding: 10px 16px 6px; font-size: 12px; font-weight: 700; color: var(--lav); letter-spacing: .03em; }
+.frow { display: flex; align-items: center; gap: 10px; padding: 0 16px; min-height: 36px; font-size: 13.5px; }
+.frow:hover { background: #222229; }
+.ftime { width: 44px; flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.status .path { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wrap { min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+.tr:not(.th) { padding-top: 8px; padding-bottom: 8px; }
+.frow { padding-top: 6px; padding-bottom: 6px; }
+.dform > .big { position: sticky; bottom: 10px; z-index: 1; outline: 10px solid var(--card2); }

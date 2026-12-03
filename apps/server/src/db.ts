@@ -27,6 +27,38 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX issues_project_status ON issues(project_id, status, position);
   `,
+  // 2: error log + nhật ký hoạt động theo dự án
+  `
+  ALTER TABLE projects ADD COLUMN next_err INT NOT NULL DEFAULT 1;
+  CREATE TABLE error_logs (
+    id         SERIAL PRIMARY KEY,
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    num        INT  NOT NULL,
+    title      TEXT NOT NULL,
+    symptom    TEXT NOT NULL DEFAULT '',
+    cause      TEXT NOT NULL DEFAULT '',
+    fix        TEXT NOT NULL DEFAULT '',
+    severity   TEXT NOT NULL DEFAULT 'medium' CHECK (severity IN ('critical','high','medium','low')),
+    status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','fixed')),
+    issue_id   INT REFERENCES issues(id) ON DELETE SET NULL,
+    reporter   TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    fixed_at   TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, num)
+  );
+  CREATE INDEX error_logs_project ON error_logs(project_id, status, created_at DESC);
+  CREATE TABLE activity (
+    id         SERIAL PRIMARY KEY,
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    actor      TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    target_key TEXT,
+    detail     JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX activity_project_time ON activity(project_id, created_at DESC);
+  `,
 ];
 
 export type Db = PGlite;

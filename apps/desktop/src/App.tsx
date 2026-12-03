@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
-import { ISSUE_STATUSES, STATUS_LABEL, type BackupInfo, type HealthInfo, type Issue, type IssueStatus, type Project } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, tailscaleIp, loadConfig, saveConfig, startHostServer,
+  ISSUE_STATUSES, STATUS_LABEL,
+  type Activity, type BackupInfo, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
+} from "@app/shared";
+import {
+  DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
+import { avatarStyle, fmtDate, initials, lateDays } from "./ui";
+import { ErrorLogView } from "./views/ErrorLogView";
+import { ActivityView } from "./views/ActivityView";
+
+type View = "board" | "errors" | "activity";
+const VIEW_LABEL: Record<View, string> = { board: "Board", errors: "Error log", activity: "Nhật ký" };
 
 export default function App() {
   const [cfg, setCfg] = useState<MachineConfig | null>(loadConfig);
@@ -89,6 +98,14 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
+  const [view, setView] = useState<View>("board");
+  const [errors, setErrors] = useState<ErrorLog[]>([]);
+  const [activity, setActivity] = useState<Activity[]>([]);
+  useEffect(() => setApiUser(cfg.userName), [cfg]);
+  const project = projects.find((p) => p.key === active);
+  // Sự kiện realtime chỉ nhận khi đúng dự án đang mở.
+  const projectId = useRef<number | null>(null);
+  projectId.current = project?.id ?? null;
   const [toast, setToast] = useState<string | null>(null);
   const [backup, setBackup] = useState<BackupInfo | null>(null);
   // Thành viên phải cùng phiên bản với trạm chủ, khác thì chỉ xem, không sửa.
@@ -127,7 +144,12 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   }, [base]);
 
   const loadIssues = useCallback(async (key: string) => {
-    setIssues(await api<Issue[]>(base, `/api/projects/${key}/issues`));
+    const [is, es, as] = await Promise.all([
+      api<Issue[]>(base, `/api/projects/${key}/issues`),
+      api<ErrorLog[]>(base, `/api/projects/${key}/errors`),
+      api<Activity[]>(base, `/api/projects/${key}/activity?limit=300`),
+    ]);
+    setIssues(is); setErrors(es); setActivity(as);
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -136,10 +158,21 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (ev.type === "hello" || ev.type === "backup") setBackup(ev.backup);
     if (ev.type === "issue.upserted") {
       setIssues((list) => {
-        if (list.length && list[0].projectId !== ev.issue.projectId) return list;
+        if (ev.issue.projectId !== projectId.current) return list;
         const i = list.findIndex((x) => x.id === ev.issue.id);
         return i < 0 ? [...list, ev.issue] : list.map((x) => (x.id === ev.issue.id ? ev.issue : x));
       });
+    }
+    if (ev.type === "error.upserted") {
+      setErrors((list) => {
+        if (ev.error.projectId !== projectId.current) return list;
+        const i = list.findIndex((x) => x.id === ev.error.id);
+        return i < 0 ? [ev.error, ...list] : list.map((x) => (x.id === ev.error.id ? ev.error : x));
+      });
+    }
+    if (ev.type === "activity.added") {
+      setActivity((list) => ev.activity.projectId !== projectId.current || list.some((a) => a.id === ev.activity.id)
+        ? list : [ev.activity, ...list]);
     }
   }, (s) => {
     setLink(s);
@@ -148,7 +181,6 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
 
-  const project = projects.find((p) => p.key === active);
 
   // Mất kết nối thì không cho sửa: dữ liệu chỉ có một bản ở trạm chủ, tránh lệch giữa các máy.
   const canEdit = () => {
@@ -173,6 +205,25 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     catch (e) { flash(`Không tạo được: ${(e as Error).message}`); }
   };
 
+  const createError = async (input: NewErrorLog): Promise<ErrorLog | null> => {
+    if (!active || !canEdit()) return null;
+    try {
+      const e = await api<ErrorLog>(base, `/api/projects/${active}/errors`, { method: "POST", body: input });
+      setErrors((l) => (l.some((x) => x.id === e.id) ? l : [e, ...l]));
+      return e;
+    } catch (e) { flash(`Không ghi được lỗi: ${(e as Error).message}`); return null; }
+  };
+
+  const patchError = async (id: number, p: ErrorPatch) => {
+    if (!canEdit()) return;
+    try {
+      const e = await api<ErrorLog>(base, `/api/errors/${id}`, { method: "PATCH", body: p });
+      setErrors((l) => l.map((x) => (x.id === e.id ? e : x)));
+    } catch (e) { flash(`Không lưu được: ${(e as Error).message}`); }
+  };
+
+  const openErrors = errors.filter((e) => e.status === "open").length;
+
   const alert =
     hostErr ? `TRẠM CHỦ KHÔNG CHẠY ĐƯỢC – ${hostErr}`
     : link === "offline" ? (cfg.role === "host" ? "SERVER TRẠM CHỦ ĐANG KHỞI ĐỘNG LẠI…" : `MẤT KẾT NỐI TRẠM CHỦ ${cfg.hostAddress} – ĐANG THỬ LẠI`)
@@ -180,7 +231,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   return (
     <div className="frame">
-      <TitleBar tab={project ? `${project.name.split(" –")[0]} · Board` : undefined} />
+      <TitleBar tab={project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined} />
       {alert && <div className="alert">{alert}</div>}
       {!alert && versionGap && (
         <div className="alert warn">
@@ -195,12 +246,17 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="sec">DỰ ÁN</div>
           {projects.map((p) => (
             <div key={p.id}>
-              <div className={`it ${p.key === active ? "" : "click"}`} onClick={() => setActive(p.key)}>
+              <div className={`it ${p.key === active ? "" : "click"}`} onClick={() => { setActive(p.key); setView("board"); }}>
                 <span className="chev">{p.key === active ? "⌄" : "›"}</span>{p.name}
               </div>
               {p.key === active && (
                 <>
-                  <div className="it sub on">Board</div>
+                  {(["board", "errors", "activity"] as const).map((v) => (
+                    <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
+                      {VIEW_LABEL[v]}
+                      {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                    </div>
+                  ))}
                   {["Timeline", "Tài liệu", "File Drive", "Lịch họp"].map((s) => <div key={s} className="it sub off">{s}</div>)}
                 </>
               )}
@@ -214,7 +270,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         </aside>
         <main className="main">
           {project ? (
-            <Board project={project} issues={issues} onMove={move} onCreate={create} />
+            view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} onCreate={createError} onPatch={patchError} />
+            : view === "activity" ? <ActivityView project={project} activity={activity} />
+            : <Board project={project} issues={issues} onMove={move} onCreate={create} />
           ) : (
             <div className="empty">{link === "online" ? "Chưa có dự án" : "Đang kết nối…"}</div>
           )}
@@ -226,7 +284,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             ? `Trạm chủ: máy này${ip ? ` · LAN ${ip}` : ""}${tsIp ? ` · Tailscale ${tsIp}` : ""} · ${link === "online" ? "đang chạy" : "đang khởi động"}`
             : `Trạm chủ: ${cfg.hostAddress} · ${link === "online" ? "đã kết nối" : "mất kết nối"}`}
         </span>
-        {hostInfo && <span title={hostInfo.log_file}>Dữ liệu: {hostInfo.data_dir}</span>}
+        {hostInfo && <span className="path" title={hostInfo.data_dir}>Dữ liệu: {hostInfo.data_dir}</span>}
         {backup && (
           <span title={backup.error ?? backup.dir ?? ""}>
             <i className="dot" style={{ background: !backup.dir ? "var(--grey)" : backup.error ? "var(--bad)" : backup.lastAt ? "var(--good)" : "var(--warn)" }} />
@@ -311,20 +369,4 @@ function Card({ issue }: { issue: Issue }) {
       </div>
     </div>
   );
-}
-
-// ================= tiện ích =================
-function lateDays(i: Issue): number {
-  if (!i.dueDate || i.status === "done") return 0;
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const d = Math.round((today.getTime() - new Date(i.dueDate + "T00:00:00").getTime()) / 86_400_000);
-  return d > 0 ? d : 0;
-}
-const fmtDate = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
-const initials = (n: string) => n.trim().split(/\s+/).slice(-1)[0].slice(0, 2).toUpperCase();
-const AV = [["#4fc3dc", "#06222a"], ["#c4b5fd", "#1b1030"], ["#86efac", "#08210d"], ["#8b7cf6", "#15132a"], ["#fca5a5", "#2a0808"], ["#fcd34d", "#221a02"]];
-function avatarStyle(n: string) {
-  let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  const [bg, fg] = AV[h % AV.length];
-  return { background: bg, color: fg };
 }

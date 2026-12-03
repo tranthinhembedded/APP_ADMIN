@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, type ServerEvent } from "@app/shared";
+import { DEFAULT_PORT, USER_HEADER, type ServerEvent } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
@@ -33,10 +33,16 @@ export const lanIp = () => (inTauri ? invoke<string | null>("lan_ip") : Promise.
 export const tailscaleIp = () => (inTauri ? invoke<string | null>("tailscale_ip") : Promise.resolve(null));
 
 // ---- REST ----
+// Tên người dùng gửi kèm mọi request để server ghi nhật ký hoạt động.
+let apiUser = "";
+export const setApiUser = (name: string) => { apiUser = name; };
+
 export async function api<T>(base: string, path: string, init?: { method: string; body?: unknown }): Promise<T> {
+  const headers: Record<string, string> = { [USER_HEADER]: encodeURIComponent(apiUser) };
+  if (init?.body) headers["content-type"] = "application/json";
   const r = await fetch(base + path, {
     method: init?.method ?? "GET",
-    headers: init?.body ? { "content-type": "application/json" } : undefined,
+    headers,
     body: init?.body ? JSON.stringify(init.body) : undefined,
   });
   if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `HTTP ${r.status}`);
