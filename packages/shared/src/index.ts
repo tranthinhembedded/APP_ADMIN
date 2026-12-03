@@ -121,6 +121,47 @@ export interface ChatMessage {
 }
 export interface NewChatMessage { body: string; replyToId?: number | null }
 
+// ---- Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án ----
+// Chưa có đăng nhập: người dùng nhận biết qua tên gửi kèm (USER_HEADER), nên "riêng tư" chỉ ở mức app,
+// máy nào đặt trùng tên vẫn đọc được.
+export const CONVERSATION_KINDS = ["group", "direct"] as const;
+export type ConversationKind = (typeof CONVERSATION_KINDS)[number];
+export const CONVERSATION_KIND_LABEL: Record<ConversationKind, string> = { group: "Nhóm", direct: "Cá nhân" };
+export const CONVERSATION_NAME_MAX = 80;
+export const GROUP_MAX_MEMBERS = 50;
+
+/** Một người trong nhóm làm việc: tự ghi lại khi máy của họ kết nối hoặc gọi API. */
+export interface Member {
+  name: string;
+  online: boolean;
+  lastSeen: string; // ISO
+}
+
+/** Tin trong cuộc trò chuyện: giống ChatMessage nhưng gắn với cuộc trò chuyện thay vì dự án. */
+export interface ConversationMessage extends Omit<ChatMessage, "projectId"> {
+  conversationId: number;
+}
+
+/** Thông tin chung của cuộc trò chuyện, giống nhau với mọi thành viên. */
+export interface ConversationInfo {
+  id: number;
+  kind: ConversationKind;
+  name: string; // nhóm: tên đặt; cá nhân: "" (app hiện tên người kia)
+  members: string[]; // gồm cả mình, xếp theo tên
+  createdBy: string;
+  createdAt: string;
+  lastMessage: { id: number; sender: string; body: string; createdAt: string } | null; // body: 140 ký tự đầu
+}
+/** Cuộc trò chuyện nhìn từ phía mình (GET /api/conversations). */
+export interface Conversation extends ConversationInfo {
+  lastReadId: number; // id tin cuối mình đã đọc, 0 = chưa đọc tin nào
+  unread: number; // số tin của người khác mới hơn lastReadId
+}
+/** members: người được mời, không cần ghi mình. Cá nhân: đúng 1 người. Nhóm: từ 2 người, có tên. */
+export interface NewConversation { kind: ConversationKind; name?: string; members: string[] }
+/** Chỉ áp dụng cho nhóm. Bỏ mình khỏi removeMembers = rời nhóm. */
+export interface ConversationPatch { name?: string; addMembers?: string[]; removeMembers?: string[] }
+
 // ---- Checklist: việc con trong một việc ----
 export interface ChecklistItem {
   id: number;
@@ -212,9 +253,10 @@ export interface HealthInfo {
 
 /** Sự kiện server đẩy qua WebSocket. */
 export type ServerEvent =
-  | { type: "hello"; online: number; backup: BackupInfo }
+  | { type: "hello"; online: number; backup: BackupInfo; users?: string[] }
   | { type: "backup"; backup: BackupInfo }
-  | { type: "presence"; online: number }
+  | { type: "presence"; online: number; users?: string[] } // users: tên những người đang online
+  | { type: "member.added"; member: Member }
   | { type: "google"; google: GoogleStatus }
   | { type: "issue.upserted"; issue: Issue }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
@@ -227,5 +269,11 @@ export type ServerEvent =
   | { type: "meeting.deleted"; id: number; projectId: number }
   | { type: "chat.added"; message: ChatMessage }
   | { type: "chat.deleted"; id: number; projectId: number }
+  // Các sự kiện trò chuyện chỉ gửi tới máy của thành viên cuộc trò chuyện đó.
+  | { type: "conversation.upserted"; conversation: ConversationInfo }
+  | { type: "conversation.removed"; id: number } // mình bị bỏ khỏi nhóm hoặc đã rời nhóm
+  | { type: "conversation.read"; id: number; lastReadId: number } // mình đã đọc trên một máy khác
+  | { type: "dm.added"; message: ConversationMessage }
+  | { type: "dm.deleted"; id: number; conversationId: number }
   | { type: "error.upserted"; error: ErrorLog }
   | { type: "activity.added"; activity: Activity };

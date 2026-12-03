@@ -60,7 +60,8 @@ export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, o
   let stopped = false;
   const open = () => {
     onState("connecting");
-    ws = new WebSocket(base.replace(/^http/, "ws") + "/ws");
+    // Gửi kèm tên để server biết ai đang online và chỉ đẩy tin trò chuyện riêng tới đúng người.
+    ws = new WebSocket(base.replace(/^http/, "ws") + "/ws?user=" + encodeURIComponent(apiUser));
     ws.onopen = () => onState("online");
     ws.onmessage = (m) => onEvent(JSON.parse(m.data));
     ws.onclose = () => {

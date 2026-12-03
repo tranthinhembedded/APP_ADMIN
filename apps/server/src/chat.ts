@@ -23,8 +23,9 @@ export async function listMessages(db: Db, key: string, before: number | null, l
     [key, before, Math.min(Math.max(limit, 1), 200)])).rows;
   return rows.reverse().map(toMsg);
 }
+/** Chỉ tin của chat dự án; tin trong cuộc trò chuyện xem conversations.ts. */
 export async function getMessage(db: Db, id: number): Promise<ChatMessage | null> {
-  const r = (await db.query<Row>(`${SELECT} WHERE m.id = $1`, [id])).rows[0];
+  const r = (await db.query<Row>(`${SELECT} WHERE m.id = $1 AND m.project_id IS NOT NULL`, [id])).rows[0];
   return r ? toMsg(r) : null;
 }
 export async function addMessage(db: Db, pid: number, sender: string, body: string, replyToId: number | null): Promise<ChatMessage> {
