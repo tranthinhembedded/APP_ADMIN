@@ -105,9 +105,16 @@ export function NewConversationDialog({ members, onlineUsers, me, onRefreshMembe
             const picked = selected.includes(m.name);
             const isOn = onlineUsers.has(m.name) || m.online;
             return (
-              <button key={m.name} type="button" className={`mem-row ${picked ? "on" : ""}`} onClick={() => toggle(m.name)}>
-                <span className={`mem-chk ${picked ? "on" : ""}`}>{picked && <IconCheck size={12} />}</span>
-                <span className="chat-avwrap">
+              <button
+                key={m.name}
+                type="button"
+                className={`mem-row ${picked ? "on" : ""}`}
+                aria-label={`${m.name}, ${isOn ? "Online" : "Ngoại tuyến"}`}
+                aria-pressed={picked}
+                onClick={() => toggle(m.name)}
+              >
+                <span className={`mem-chk ${picked ? "on" : ""}`} aria-hidden="true">{picked && <IconCheck size={12} />}</span>
+                <span className="chat-avwrap" aria-hidden="true">
                   <span className="av sm" style={avatarStyle(m.name)}>{initials(m.name)}</span>
                   <i className={`chat-presence ${isOn ? "on" : ""}`} />
                 </span>
