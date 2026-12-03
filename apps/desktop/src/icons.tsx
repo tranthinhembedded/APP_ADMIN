@@ -66,6 +66,18 @@ export const IconExternal = (p: P) => (
 export const IconVideo = (p: P) => (
   <Svg {...p}><rect x="3" y="6" width="13" height="12" rx="2" /><path d="m16 10 5-3v10l-5-3z" /></Svg>
 );
+export const IconChat = (p: P) => (
+  <Svg {...p}><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></Svg>
+);
+export const IconSend = (p: P) => (
+  <Svg {...p}><path d="M22 2 11 13" /><path d="m22 2-7 20-4-9-9-4z" /></Svg>
+);
+export const IconReply = (p: P) => (
+  <Svg {...p}><path d="m9 14-5-5 5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v4.5" /></Svg>
+);
+export const IconMapPin = (p: P) => (
+  <Svg {...p}><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z" /><circle cx="12" cy="11" r="2.2" /></Svg>
+);
 export const IconTrash = (p: P) => (
   <Svg {...p}><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" /></Svg>
 );
