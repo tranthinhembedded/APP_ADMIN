@@ -116,7 +116,7 @@ export function TimelineView({ project, issues, selected, onSelect, onCreate, de
           </div>
           <div className="gbody">
             {dated.map((i) => row(i, true))}
-            {undated.length > 0 && <div className="ggrp">CHƯA CÓ NGÀY · BẤM VIỆC ĐỂ ĐẶT NGÀY BẮT ĐẦU VÀ HẠN</div>}
+            {undated.length > 0 && <div className="ggrp">CHƯA CÓ NGÀY</div>}
             {undated.map((i) => row(i, false))}
             {!issues.length && <div className="empty-row">Chưa có việc nào</div>}
           </div>

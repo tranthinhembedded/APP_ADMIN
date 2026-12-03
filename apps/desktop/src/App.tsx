@@ -83,7 +83,6 @@ function Setup({ onDone }: { onDone: (c: MachineConfig) => void }) {
       <TitleBar />
       <div className="setup">
         <h1>Thiết lập máy này</h1>
-        <div className="setup-sub">Chọn vai trò để kết nối và đồng bộ dữ liệu cùng nhóm</div>
         <div className="roles">
           <button className={`role ${role === "host" ? "on" : ""}`} onClick={() => setRole("host")}>
             <div className="role-ico"><IconServer size={18} /></div>

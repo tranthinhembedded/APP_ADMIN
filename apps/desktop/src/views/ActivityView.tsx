@@ -57,7 +57,7 @@ export function ActivityView({ project, activity }: { project: Project; activity
     <>
       <div className="crumb"><span>{project.name}</span><span>/</span><b>Nhật ký</b></div>
       <div className="ph">
-        <div><h2>Nhật ký hoạt động</h2><div className="muted num">{activity.length} thao tác gần nhất · server tự ghi, không sửa được</div></div>
+        <div><h2>Nhật ký hoạt động</h2><div className="muted num">{activity.length} hoạt động</div></div>
         <div className="grow" />
         <div className="seg">
           {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"], ["other", "Tài liệu, file, họp"]] as const).map(([k, l]) => (

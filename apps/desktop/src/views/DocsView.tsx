@@ -60,7 +60,7 @@ export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDele
                 <div className="muted sm num">{d.updatedBy} · {fmtDateTime(d.updatedAt)}</div>
               </div>
             ))}
-            {!docs.length && newTitle === null && <div className="empty-row">Chưa có tài liệu. Bấm + Mới để viết trang đầu tiên.</div>}
+            {!docs.length && newTitle === null && <div className="empty-row">Chưa có tài liệu</div>}
           </div>
         </aside>
         {sel ? <DocEditor key={sel.id} doc={sel} me={me} fresh={sel.id === createdId} onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }} onLink={onLink} />
@@ -122,7 +122,7 @@ function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink }: {
       ) : (
         <div className="mdview">
           {body.trim() ? <Markdown text={body} onLink={onLink} onToggle={(line) => { const v = toggleTaskLine(body, line); setBody(v); void save({ body: v }); }} />
-            : <div className="empty-row">Trang trống. Bấm Sửa để viết.</div>}
+            : <div className="empty-row">Trang trống</div>}
         </div>
       )}
     </div>

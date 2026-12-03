@@ -46,7 +46,7 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
     <>
       <div className="crumb"><span>{project.name}</span><span>/</span><b>File Drive</b></div>
       <div className="ph">
-        <div><h2>File Drive</h2><div className="muted num">{files.length} file · {fmtSize(total)}{filesDir ? ` · lưu tại trạm chủ: ${filesDir}\\${project.key}` : ""}</div></div>
+        <div><h2>File Drive</h2><div className="muted num">{files.length} file · {fmtSize(total)}</div></div>
         <div className="grow" />
         {isHost && <button className="btn2" onClick={onOpenFolder}><IconFiles size={15} />Mở thư mục</button>}
         <button className="btnp" onClick={() => input.current?.click()}><IconUpload size={15} />Tải file lên</button>
@@ -86,7 +86,7 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
               </div>
             </div>
           ))}
-          {!files.length && !ups.length && <div className="empty-row">Chưa có file. Kéo thả file vào khung này hoặc bấm Tải file lên.</div>}
+          {!files.length && !ups.length && <div className="empty-row">Chưa có file</div>}
         </div>
       </div>
     </>

@@ -22,7 +22,7 @@ export function NewProjectDialog({ taken, onSubmit, onCancel }: {
       <div className="mbox2" onKeyDown={(e) => { if (e.key === "Escape") onCancel(); if (e.key === "Enter") void submit(); }}>
         <h3>Thêm dự án mới</h3>
         <label>Tên dự án<input className="inp" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="VD: Kiểm vải tự động" /></label>
-        <label>Mã dự án (đứng đầu mã việc, VD: {k || "KVTD"}-1)
+        <label>Mã dự án
           <input className="inp" value={k} maxLength={6} onChange={(e) => { setKeyTouched(true); setKey(e.target.value.toUpperCase()); }} placeholder="VD: KVTD" />
         </label>
         {err && <div style={{ color: "var(--bad)", fontWeight: 700, fontSize: 13 }}>{err}</div>}

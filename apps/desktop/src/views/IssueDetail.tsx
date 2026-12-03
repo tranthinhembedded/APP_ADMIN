@@ -61,10 +61,9 @@ export function IssueDetail({ issue, items, onClose, onPatch, onAdd, onToggle, o
         <div className="pbar"><i style={{ width: `${pct}%`, background: done === total && total ? "var(--good)" : "var(--acc)" }} /></div>
         <div className="checks">
           {items === undefined && <div className="muted">Đang tải…</div>}
-          {items && !items.length && <div className="muted sm" style={{ padding: "4px 0" }}>Chưa có việc con. Gõ bên dưới rồi nhấn Enter.</div>}
           {items?.map((it) => <CheckRow key={it.id} it={it} onToggle={onToggle} onRename={onRename} onRemove={onRemove} />)}
         </div>
-        <input className="inp" value={text} placeholder="+ Thêm việc con, nhấn Enter…"
+        <input className="inp" value={text} placeholder="+ Thêm việc con"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") setText("");

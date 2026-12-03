@@ -112,7 +112,7 @@ function UpcomingList({ list, onPick }: { list: Meeting[]; onPick: (id: number) 
           </div>
         );
       })}
-      {!list.length && <div className="muted">Chưa có cuộc họp nào sắp tới. Bấm vào một ô giờ trên lịch để lên lịch.</div>}
+      {!list.length && <div className="muted">Chưa có cuộc họp sắp tới</div>}
     </div>
   );
 }
