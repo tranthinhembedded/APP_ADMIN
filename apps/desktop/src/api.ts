@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, USER_HEADER, type ServerEvent } from "@app/shared";
+import { DEFAULT_PORT, NOTIFICATION_PAGE, USER_HEADER, type NotificationList, type ServerEvent } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
@@ -72,4 +72,25 @@ export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, o
   };
   open();
   return () => { stopped = true; clearTimeout(timer); ws?.close(); };
+}
+
+// ---- thông báo ----
+export const listNotifications = (base: string, limit = NOTIFICATION_PAGE) =>
+  api<NotificationList>(base, `/api/notifications?limit=${limit}`);
+/** Đánh dấu đã đọc; bỏ ids = đọc hết. */
+export const readNotifications = (base: string, ids?: number[]) =>
+  api<{ ids: number[]; unread: number }>(base, "/api/notifications/read", { method: "POST", body: ids ? { ids } : {} });
+
+/**
+ * Hiện thông báo của hệ điều hành (Windows: góc dưới phải) khi app đang thu nhỏ hoặc không được chọn.
+ * Chạy ngoài Tauri (trình duyệt) thì bỏ qua. Lần đầu hỏi quyền.
+ */
+export async function osNotify(title: string, body: string): Promise<void> {
+  if (!inTauri) return;
+  try {
+    const n = await import("@tauri-apps/plugin-notification");
+    let granted = await n.isPermissionGranted();
+    if (!granted) granted = (await n.requestPermission()) === "granted";
+    if (granted) n.sendNotification({ title, body });
+  } catch { /* không có quyền hoặc hệ điều hành không hỗ trợ: bỏ qua */ }
 }

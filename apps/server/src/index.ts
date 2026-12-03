@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_MAX_LEN, CHAT_PAGE, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  CHAT_MAX_LEN, CHAT_PAGE, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
 } from "@app/shared";
@@ -26,6 +26,10 @@ import {
 } from "./conversations.js";
 import { Google, GoogleError, googleDirFor } from "./google.js";
 import { GitError, GitStore, cleanPath, gitVersion, httpBackend } from "./git.js";
+import {
+  findMentions, listNotifications, markGroupRead, markNotificationsRead, meetingPeople, takeDueMeetings, unreadCount,
+  upsertNotification, type NotifyInput,
+} from "./notifications.js";
 import { findRepoRow, getRepoRow, insertRepo, listRepoRows, setRepoDescription, toRepo, touchPushed, type RepoRow } from "./repos.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
@@ -94,6 +98,24 @@ const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...
   broadcast({ type: "activity.added", activity });
 };
 
+// ---- thông báo: lưu cho từng người rồi gửi tới đúng máy của người đó ----
+/** Báo cho danh sách người nhận (bỏ người gây ra và tên trống). Lỗi chỉ ghi log, không làm hỏng thao tác chính. */
+async function notify(recipients: Iterable<string>, n: NotifyInput) {
+  try {
+    const done = new Set<string>();
+    for (const raw of recipients) {
+      const to = raw.trim();
+      if (!to || to === n.actor || to === "Không rõ" || done.has(to)) continue;
+      done.add(to);
+      const notification = await upsertNotification(db, to, n);
+      sendTo([to], { type: "notification.upserted", notification, unread: await unreadCount(db, to) });
+    }
+    if (done.size) changed();
+  } catch (e) { app.log.error(`[notify] ${(e as Error).message}`); }
+}
+const memberNames = async () => (await listMembers(db, new Set())).map((m) => m.name);
+const projectKeyOf = (key: string) => key.replace(/-E?\d+$/, "");
+
 const cleanName = (v: unknown) => {
   try { return decodeURIComponent(String(v ?? "")).trim().slice(0, 60); } catch { return ""; }
 };
@@ -153,6 +175,12 @@ app.post<{ Params: { key: string }; Body: NewIssue }>("/api/projects/:key/issues
   changed();
   broadcast({ type: "issue.upserted", issue });
   await log(issue.projectId, actorOf(req), "issue.created", issue.key, { title: issue.title });
+  if (issue.assignee) {
+    await notify([issue.assignee], {
+      kind: "issue.assigned", title: actorOf(req), body: `giao cho bạn ${issue.key}: ${issue.title}`, actor: actorOf(req),
+      projectId: issue.projectId, link: { projectKey: projectKeyOf(issue.key), issueId: issue.id, issueKey: issue.key, view: "issue" },
+    });
+  }
   return reply.code(201).send(issue);
 });
 
@@ -169,6 +197,19 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
   }
   const fields = (["title", "assignee", "tag", "startDate", "dueDate"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
   if (fields.length) await log(issue.projectId, actorOf(req), "issue.updated", issue.key, { title: issue.title, fields });
+  const actor = actorOf(req);
+  const link = { projectKey: projectKeyOf(issue.key), issueId: issue.id, issueKey: issue.key, view: "issue" as const };
+  const reassigned = !!issue.assignee && issue.assignee !== before.assignee;
+  if (reassigned) {
+    await notify([issue.assignee!], {
+      kind: "issue.assigned", title: actor, body: `giao cho bạn ${issue.key}: ${issue.title}`, actor, projectId: issue.projectId, link,
+    });
+  } else if (issue.assignee && before.status !== issue.status) {
+    await notify([issue.assignee], {
+      kind: "issue.moved", title: actor, body: `chuyển ${issue.key} sang ${STATUS_LABEL[issue.status]}: ${issue.title}`, actor,
+      projectId: issue.projectId, link,
+    });
+  }
   return issue;
 });
 
@@ -488,6 +529,13 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
   const message = await addMessage(db, pid, actorOf(req), body, replyToId);
   changed();
   broadcast({ type: "chat.added", message });
+  const mentioned = findMentions(body, await memberNames());
+  if (mentioned.length) {
+    await notify(mentioned, {
+      kind: "mention", title: message.sender, body: `nhắc bạn trong chat ${req.params.key}: ${body}`, actor: message.sender, projectId: pid,
+      link: { projectKey: req.params.key, messageId: message.id, view: "chat" },
+    });
+  }
   return reply.code(201).send(message);
 });
 
@@ -608,6 +656,17 @@ app.post<{ Params: { id: string }; Body: NewChatMessage }>("/api/conversations/:
   await markRead(db, r.conv.id, me, message.id); // tin mình gửi coi như đã đọc
   changed();
   sendTo(r.conv.members, { type: "dm.added", message });
+  // Nhóm: người được @tên nhận "nhắc tên", người khác nhận "tin nhắn" (gộp theo cuộc trò chuyện).
+  const others = r.conv.members.filter((m) => m !== me);
+  const mentioned = r.conv.kind === "group" ? findMentions(body, others) : [];
+  const link = { conversationId: r.conv.id, messageId: message.id, view: "chat" as const };
+  if (mentioned.length) {
+    await notify(mentioned, { kind: "mention", title: me, body: `nhắc bạn trong ${r.conv.name}: ${body}`, actor: me, link });
+  }
+  await notify(others.filter((m) => !mentioned.includes(m)), {
+    kind: "chat", title: r.conv.kind === "group" ? r.conv.name : me, body: r.conv.kind === "group" ? `${me}: ${body}` : body,
+    actor: me, link, groupKey: `conv:${r.conv.id}`,
+  });
   return reply.code(201).send(message);
 });
 
@@ -619,6 +678,9 @@ app.post<{ Params: { id: string }; Body: { lastId?: number } }>("/api/conversati
   const me = actorOf(req);
   const lastReadId = await markRead(db, r.conv.id, me, lastId);
   sendTo([me], { type: "conversation.read", id: r.conv.id, lastReadId });
+  // Đã mở cuộc trò chuyện: thông báo tin nhắn của nó coi như đã đọc
+  const done = await markGroupRead(db, me, `conv:${r.conv.id}`);
+  if (done.length) sendTo([me], { type: "notification.read", ids: done, unread: await unreadCount(db, me) });
   return { id: r.conv.id, lastReadId };
 });
 
@@ -634,6 +696,7 @@ app.post<{ Params: { key: string }; Body: NewErrorLog }>("/api/projects/:key/err
   changed();
   broadcast({ type: "error.upserted", error });
   await log(error.projectId, actorOf(req), "error.created", error.key, { title: error.title, to: error.severity });
+  if (error.severity === "critical") await notifyCritical(error, actorOf(req));
   return reply.code(201).send(error);
 });
 
@@ -651,8 +714,17 @@ app.patch<{ Params: { id: string }; Body: ErrorPatch }>("/api/errors/:id", async
   if (before.status !== error.status) {
     await log(error.projectId, actorOf(req), error.status === "fixed" ? "error.fixed" : "error.reopened", error.key, { title: error.title });
   }
+  if (error.severity === "critical" && before.severity !== "critical" && error.status === "open") await notifyCritical(error, actorOf(req));
   return error;
 });
+
+/** Lỗi nghiêm trọng: báo cho mọi thành viên. */
+async function notifyCritical(error: { id: number; key: string; title: string; projectId: number }, actor: string) {
+  await notify(await memberNames(), {
+    kind: "error.critical", title: actor, body: `ghi lỗi nghiêm trọng ${error.key}: ${error.title}`, actor, projectId: error.projectId,
+    link: { projectKey: projectKeyOf(error.key), errorId: error.id, errorKey: error.key, view: "errors" },
+  });
+}
 
 // ---- mã nguồn ----
 const NO_GIT = { error: "Trạm chủ chưa cài Git: cài Git rồi mở lại app (hoặc đặt APP_GIT trỏ tới git)" };
@@ -892,6 +964,39 @@ async function afterPush(row: RepoRow, dir: string, before: Map<string, string>,
   backupRepo(row);
 }
 
+// ---- thông báo ----
+app.get<{ Querystring: { limit?: string } }>("/api/notifications", async (req) => {
+  const me = actorOf(req);
+  return { items: await listNotifications(db, me, Number(req.query.limit) || NOTIFICATION_PAGE), unread: await unreadCount(db, me) };
+});
+/** Đánh dấu đã đọc: { ids: [..] }, bỏ trống = đọc hết. */
+app.post<{ Body: { ids?: unknown } }>("/api/notifications/read", async (req, reply) => {
+  const me = actorOf(req);
+  const raw = req.body?.ids;
+  if (raw !== undefined && (!Array.isArray(raw) || !raw.every((x) => Number.isInteger(x)))) return reply.code(400).send({ error: "ids phải là mảng số" });
+  const ids = raw as number[] | undefined;
+  const done = await markNotificationsRead(db, me, ids ?? null);
+  const unread = await unreadCount(db, me);
+  if (done.length) { changed(); sendTo([me], { type: "notification.read", ids: ids ? done : "all", unread }); }
+  return { ids: done, unread };
+});
+
+/** Mỗi phút: nhắc những cuộc họp sắp bắt đầu. */
+const fmtTime = (d: Date) => d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false });
+async function remindMeetings() {
+  try {
+    for (const m of await takeDueMeetings(db)) {
+      const where = m.mode === "in_person" ? (m.location ? ` · ${m.location}` : "") : ` · ${MEETING_MODE_LABEL.meet}`;
+      await notify(meetingPeople(m), {
+        kind: "meeting.soon", title: m.title, body: `Bắt đầu lúc ${fmtTime(new Date(m.starts_at))}${where}`, actor: "",
+        projectId: m.project_id, link: { projectKey: m.project_key, meetingId: m.id, view: "meetings" }, groupKey: `meeting:${m.id}`,
+      });
+    }
+  } catch (e) { app.log.error(`[remind] ${(e as Error).message}`); }
+}
+const remindTimer = setInterval(() => void remindMeetings(), Number(process.env.APP_REMIND_EVERY_SEC ?? 60) * 1000);
+void remindMeetings();
+
 // ---- nhật ký hoạt động ----
 app.get<{ Params: { key: string }; Querystring: { limit?: string } }>("/api/projects/:key/activity",
   async (req) => listActivity(db, req.params.key, Number(req.query.limit ?? 200)));
@@ -903,6 +1008,7 @@ async function shutdown(sig: string) {
   closing = true;
   app.log.info(`Nhận ${sig}, đang tắt server`);
   clearInterval(backupTimer);
+  clearInterval(remindTimer);
   await app.close();
   if (backup.dirty) await backup.run("tắt app");
   await db.close();

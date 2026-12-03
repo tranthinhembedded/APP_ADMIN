@@ -168,6 +168,7 @@ fn stop_server(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(ServerProc(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external])
         .build(tauri::generate_context!())
