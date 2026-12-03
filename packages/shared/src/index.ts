@@ -93,6 +93,19 @@ export interface Meeting {
 }
 export type NewMeeting = Pick<Meeting, "title" | "startsAt" | "minutes"> & Partial<Pick<Meeting, "attendees" | "mode" | "meetUrl" | "location" | "notes">>;
 export type MeetingPatch = Partial<NewMeeting>;
+/** Kết quả tạo cuộc họp. googleError: tạo phòng Meet lỗi nhưng cuộc họp trong app vẫn lưu. */
+export type MeetingResult = Meeting & { googleError?: string };
+
+// ---- Google: kết nối 1 lần trên máy trạm chủ để tự tạo phòng Meet ----
+// Chỉ tạo phòng qua Google Meet API, không tạo hay đọc gì trên Google Calendar.
+export interface GoogleStatus {
+  configured: boolean; // đã có OAuth client (Client ID/secret) trên trạm chủ
+  connected: boolean; // đã đăng nhập Google, có token
+  email: string | null; // tài khoản đã kết nối
+  error: string | null; // lỗi gần nhất khi gọi Google, null = ổn
+}
+/** OAuth client loại Desktop app tạo trong Google Cloud Console. */
+export interface GoogleClientConfig { clientId: string; clientSecret: string }
 
 // ---- Chat: kênh chung của từng dự án ----
 export const CHAT_MAX_LEN = 4000; // ký tự mỗi tin
@@ -202,6 +215,7 @@ export type ServerEvent =
   | { type: "hello"; online: number; backup: BackupInfo }
   | { type: "backup"; backup: BackupInfo }
   | { type: "presence"; online: number }
+  | { type: "google"; google: GoogleStatus }
   | { type: "issue.upserted"; issue: Issue }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
   | { type: "project.created"; project: Project }

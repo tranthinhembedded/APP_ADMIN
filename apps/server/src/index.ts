@@ -8,18 +8,19 @@ import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
   CHAT_MAX_LEN, CHAT_PAGE, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
-  type NewChatMessage, type DocPatch, type MeetingPatch, type NewMeeting, type NewProject,
+  type NewChatMessage, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
 } from "@app/shared";
 import { createIssue, createProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
 import {
   addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
-  listMeetings, projectId, updateDoc, updateMeeting,
+  listMeetings, projectId, setMeetingUrl, updateDoc, updateMeeting,
 } from "./content.js";
 import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
 import { addMessage, deleteMessage, getMessage, listMessages } from "./chat.js";
+import { Google, GoogleError, googleDirFor } from "./google.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
 const VERSION = process.env.APP_VERSION ?? "dev";
@@ -56,6 +57,10 @@ void backup.run("khởi động");
 const backupTimer = setInterval(() => { if (backup.dirty) void backup.run("định kỳ"); }, BACKUP_EVERY_MIN * 60_000);
 const changed = () => { backup.dirty = true; };
 
+// ---- Google: token nằm cạnh thư mục DB trên trạm chủ, ngoài bản sao lưu ----
+const GOOGLE_DIR = resolve(process.env.APP_GOOGLE_DIR?.trim() || googleDirFor(DATA_DIR));
+const google = new Google(GOOGLE_DIR, (g) => broadcast({ type: "google", google: g }));
+
 // ---- ai thao tác: app gửi tên qua header; ghi nhật ký rồi đẩy realtime ----
 const actorOf = (req: FastifyRequest) => {
   const h = req.headers[USER_HEADER];
@@ -69,6 +74,7 @@ const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...
 app.get("/ws", { websocket: true }, (socket) => {
   clients.add(socket);
   send(socket, { type: "hello", online: clients.size, backup: backup.info });
+  send(socket, { type: "google", google: google.status });
   broadcast({ type: "presence", online: clients.size });
   socket.on("close", () => {
     clients.delete(socket);
@@ -295,13 +301,19 @@ app.post<{ Params: { key: string }; Body: NewMeeting }>("/api/projects/:key/meet
   const b = req.body ?? ({} as NewMeeting);
   const err = meetingError(b, false);
   if (err) return reply.code(400).send({ error: err });
-  const meeting = await createMeeting(db, req.params.key,
+  let meeting = await createMeeting(db, req.params.key,
     { ...b, title: b.title.trim(), minutes: Number(b.minutes), location: b.location?.trim() }, actorOf(req));
   if (!meeting) return reply.code(404).send({ error: "Không có dự án" });
+  // Họp Google Meet mà chưa có link: server tự tạo phòng. Google lỗi thì cuộc họp vẫn lưu, kèm báo lỗi.
+  let googleError: string | undefined;
+  if (meeting.mode === "meet" && !meeting.meetUrl) {
+    const r = await attachMeet(meeting);
+    meeting = r.meeting; googleError = r.googleError;
+  }
   changed();
   broadcast({ type: "meeting.upserted", meeting });
   await log(meeting.projectId, actorOf(req), "meeting.created", null, { title: meeting.title, to: meeting.startsAt });
-  return reply.code(201).send(meeting);
+  return reply.code(201).send({ ...meeting, googleError } satisfies MeetingResult);
 });
 
 app.patch<{ Params: { id: string }; Body: MeetingPatch }>("/api/meetings/:id", async (req, reply) => {
@@ -319,6 +331,20 @@ app.patch<{ Params: { id: string }; Body: MeetingPatch }>("/api/meetings/:id", a
   return meeting;
 });
 
+/** Tạo phòng Meet cho cuộc họp đã có (VD: lúc tạo chưa kết nối Google). */
+app.post<{ Params: { id: string } }>("/api/meetings/:id/meet", async (req, reply) => {
+  const m = await getMeeting(db, Number(req.params.id));
+  if (!m) return reply.code(404).send({ error: "Không có cuộc họp này" });
+  if (m.mode !== "meet") return reply.code(400).send({ error: "Cuộc họp trực tiếp không cần phòng Meet" });
+  if (m.meetUrl) return reply.code(409).send({ error: "Cuộc họp đã có link Meet" });
+  const r = await attachMeet(m);
+  if (r.googleError) return reply.code(502).send({ error: r.googleError });
+  changed();
+  broadcast({ type: "meeting.upserted", meeting: r.meeting });
+  await log(m.projectId, actorOf(req), "meeting.updated", null, { title: m.title, to: m.startsAt });
+  return r.meeting;
+});
+
 app.delete<{ Params: { id: string } }>("/api/meetings/:id", async (req, reply) => {
   const m = await deleteMeeting(db, Number(req.params.id));
   if (!m) return reply.code(404).send({ error: "Không có cuộc họp này" });
@@ -326,6 +352,82 @@ app.delete<{ Params: { id: string } }>("/api/meetings/:id", async (req, reply) =
   broadcast({ type: "meeting.deleted", id: m.id, projectId: m.projectId });
   await log(m.projectId, actorOf(req), "meeting.deleted", null, { title: m.title, to: m.startsAt });
   return m;
+});
+
+// ---- Google: kết nối 1 lần trên trạm chủ ----
+// Chỉ tạo phòng Meet và lưu link; không tạo sự kiện Google Calendar (lịch còn có việc ngoài công việc).
+async function attachMeet(m: Meeting): Promise<{ meeting: Meeting; googleError?: string }> {
+  try {
+    const r = await google.createSpace();
+    return { meeting: (await setMeetingUrl(db, m.id, r.meetUrl)) ?? m };
+  } catch (e) {
+    return { meeting: m, googleError: e instanceof GoogleError ? e.message : `Lỗi gọi Google: ${(e as Error).message}` };
+  }
+}
+
+// Chỉ app trên chính máy trạm chủ được nhập Client secret, kết nối, ngắt Google.
+// Chặn cả trang web lạ mở trên máy trạm chủ gọi vào (kiểm tra Origin).
+const APP_ORIGIN = /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost|http:\/\/localhost:1420)$/;
+const LOCAL_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const hostOnly = (req: FastifyRequest): string | null => {
+  if (!LOCAL_IPS.has(req.ip)) return "Chỉ làm được trên máy trạm chủ";
+  const o = req.headers.origin;
+  if (o && !APP_ORIGIN.test(o)) return "Nguồn gọi không hợp lệ";
+  return null;
+};
+const callbackUrl = () => `http://127.0.0.1:${PORT}/api/google/callback`;
+const page = (ok: boolean, msg: string) => `<!doctype html><html lang="vi"><meta charset="utf-8"><title>APP ADMIN – Google</title>
+<body style="font:16px system-ui;background:#0d1215;color:#e7eef2;display:grid;place-items:center;height:90vh">
+<div style="text-align:center"><h2 style="color:${ok ? "#3ec46d" : "#ef5350"}">${ok ? "ĐÃ KẾT NỐI GOOGLE" : "KẾT NỐI GOOGLE LỖI"}</h2>
+<p>${msg.replace(/[<>&]/g, "")}</p><p style="color:#8a99a3">Có thể đóng tab này và quay lại APP ADMIN.</p></div></body></html>`;
+
+app.get("/api/google/status", async () => google.current());
+
+app.put<{ Body: GoogleClientConfig }>("/api/google/config", async (req, reply) => {
+  const deny = hostOnly(req);
+  if (deny) return reply.code(403).send({ error: deny });
+  const clientId = String(req.body?.clientId ?? "").trim();
+  const clientSecret = String(req.body?.clientSecret ?? "").trim();
+  if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(clientId)) return reply.code(400).send({ error: "Client ID phải có dạng ….apps.googleusercontent.com" });
+  if (clientSecret.length < 8) return reply.code(400).send({ error: "Thiếu Client secret" });
+  google.saveClient({ clientId, clientSecret });
+  return google.status;
+});
+
+/** POST: trả link đăng nhập để app mở trình duyệt. GET: chuyển thẳng sang Google (mở bằng trình duyệt trên trạm chủ). */
+const connect = (req: FastifyRequest): { url?: string; error?: string; code: number } => {
+  const deny = hostOnly(req);
+  if (deny) return { error: deny, code: 403 };
+  try { return { url: google.authUrl(callbackUrl()), code: 200 }; } catch (e) { return { error: (e as Error).message, code: 400 }; }
+};
+app.post("/api/google/connect", async (req, reply) => {
+  const r = connect(req);
+  return r.url ? { url: r.url } : reply.code(r.code).send({ error: r.error });
+});
+app.get("/api/google/connect", async (req, reply) => {
+  const r = connect(req);
+  return r.url ? reply.redirect(r.url) : reply.code(r.code).type("text/html").send(page(false, r.error!));
+});
+
+app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/api/google/callback", async (req, reply) => {
+  reply.type("text/html");
+  if (!LOCAL_IPS.has(req.ip)) return reply.code(403).send(page(false, "Chỉ làm được trên máy trạm chủ"));
+  const { code, state, error } = req.query;
+  if (error) return page(false, error === "access_denied" ? "Anh/chị đã bấm Hủy trên trang Google" : `Google báo: ${error}`);
+  if (!code || !state) return reply.code(400).send(page(false, "Thiếu mã đăng nhập từ Google"));
+  try {
+    await google.finish(code, state);
+    return page(true, `Tài khoản ${google.status.email ?? ""}. Từ giờ tạo cuộc họp Google Meet sẽ tự có phòng. App không đụng tới Google Calendar.`);
+  } catch (e) {
+    return reply.code(400).send(page(false, (e as Error).message));
+  }
+});
+
+app.post("/api/google/disconnect", async (req, reply) => {
+  const deny = hostOnly(req);
+  if (deny) return reply.code(403).send({ error: deny });
+  await google.disconnect();
+  return google.status;
 });
 
 // ---- chat ----

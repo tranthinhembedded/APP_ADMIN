@@ -103,6 +103,11 @@ export async function updateMeeting(db: Db, id: number, p: MeetingPatch): Promis
   if (sets.length) { vals.push(id); await db.query(`UPDATE meetings SET ${sets.join(", ")} WHERE id = $${vals.length}`, vals); }
   return getMeeting(db, id);
 }
+/** Lưu link phòng Meet do server tạo. */
+export async function setMeetingUrl(db: Db, id: number, meetUrl: string): Promise<Meeting | null> {
+  await db.query(`UPDATE meetings SET meet_url = $2 WHERE id = $1`, [id, meetUrl]);
+  return getMeeting(db, id);
+}
 export async function deleteMeeting(db: Db, id: number): Promise<Meeting | null> {
   const r = (await db.query<MeetRow>(`DELETE FROM meetings WHERE id = $1 RETURNING *`, [id])).rows[0];
   return r ? toMeeting(r) : null;
