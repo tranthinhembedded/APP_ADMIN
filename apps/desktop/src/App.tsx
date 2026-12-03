@@ -11,7 +11,7 @@ import {
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import {
-  IconActivity, IconBoard, IconChevron, IconClose, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
   IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, fmtDate, initials, lateDays } from "./ui";
@@ -24,7 +24,7 @@ import { FilesView } from "./views/FilesView";
 import { MeetingsView } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
-import { ChatView, IconChat } from "./views/ChatView";
+import { ChatView } from "./views/ChatView";
 
 type View = "board" | "timeline" | "chat" | "docs" | "files" | "meetings" | "errors" | "activity";
 const VIEWS: View[] = ["board", "timeline", "chat", "docs", "files", "meetings", "errors", "activity"];
@@ -483,7 +483,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                           {VIEW_ICON[v]}
                           <span>{VIEW_LABEL[v]}</span>
                           {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
-                          {v === "chat" && chatUnread > 0 && <span className="r badge" title="Tin chưa đọc">{chatUnread}</span>}
+                          {v === "chat" && chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
                           {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
                           {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
                           {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
