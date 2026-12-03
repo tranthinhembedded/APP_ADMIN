@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_MAX_LEN, CHAT_PAGE, DEFAULT_PORT, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  CHAT_MAX_LEN, CHAT_PAGE, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
   type NewChatMessage, type DocPatch, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
 } from "@app/shared";
@@ -282,6 +282,10 @@ const meetingError = (m: Partial<NewMeeting>, partial: boolean): string | null =
   if ((!partial || m.startsAt !== undefined) && Number.isNaN(Date.parse(String(m.startsAt)))) return "Giờ họp không hợp lệ";
   if ((!partial || m.minutes !== undefined) && !(Number(m.minutes) >= 5 && Number(m.minutes) <= 600)) return "Thời lượng 5–600 phút";
   if (m.meetUrl && !/^https:\/\//.test(m.meetUrl)) return "Link họp phải bắt đầu bằng https://";
+  if (m.mode !== undefined && !MEETING_MODES.includes(m.mode)) return "Hình thức họp không hợp lệ";
+  if (m.location !== undefined && (typeof m.location !== "string" || m.location.length > MEETING_LOCATION_MAX)) {
+    return `Địa điểm tối đa ${MEETING_LOCATION_MAX} ký tự`;
+  }
   return null;
 };
 
@@ -291,7 +295,8 @@ app.post<{ Params: { key: string }; Body: NewMeeting }>("/api/projects/:key/meet
   const b = req.body ?? ({} as NewMeeting);
   const err = meetingError(b, false);
   if (err) return reply.code(400).send({ error: err });
-  const meeting = await createMeeting(db, req.params.key, { ...b, title: b.title.trim(), minutes: Number(b.minutes) }, actorOf(req));
+  const meeting = await createMeeting(db, req.params.key,
+    { ...b, title: b.title.trim(), minutes: Number(b.minutes), location: b.location?.trim() }, actorOf(req));
   if (!meeting) return reply.code(404).send({ error: "Không có dự án" });
   changed();
   broadcast({ type: "meeting.upserted", meeting });
@@ -303,11 +308,12 @@ app.patch<{ Params: { id: string }; Body: MeetingPatch }>("/api/meetings/:id", a
   const p = req.body ?? {};
   const err = meetingError(p, true);
   if (err) return reply.code(400).send({ error: err });
-  const meeting = await updateMeeting(db, Number(req.params.id), { ...p, title: p.title?.trim(), minutes: p.minutes === undefined ? undefined : Number(p.minutes) });
+  const meeting = await updateMeeting(db, Number(req.params.id),
+    { ...p, title: p.title?.trim(), minutes: p.minutes === undefined ? undefined : Number(p.minutes), location: p.location?.trim() });
   if (!meeting) return reply.code(404).send({ error: "Không có cuộc họp này" });
   changed();
   broadcast({ type: "meeting.upserted", meeting });
-  if (p.title !== undefined || p.startsAt !== undefined || p.minutes !== undefined) {
+  if (p.title !== undefined || p.startsAt !== undefined || p.minutes !== undefined || p.mode !== undefined || p.location !== undefined) {
     await log(meeting.projectId, actorOf(req), "meeting.updated", null, { title: meeting.title, to: meeting.startsAt });
   }
   return meeting;
