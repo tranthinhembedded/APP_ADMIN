@@ -88,6 +88,20 @@ export interface Meeting {
 export type NewMeeting = Pick<Meeting, "title" | "startsAt" | "minutes"> & Partial<Pick<Meeting, "attendees" | "meetUrl" | "notes">>;
 export type MeetingPatch = Partial<NewMeeting>;
 
+// ---- Chat: kênh chung của từng dự án ----
+export const CHAT_MAX_LEN = 4000; // ký tự mỗi tin
+export const CHAT_PAGE = 50; // số tin mỗi lần tải
+export interface ChatMessage {
+  id: number; // tăng dần theo thời gian gửi
+  projectId: number;
+  sender: string;
+  body: string;
+  replyToId: number | null; // trả lời tin nào
+  reply: { sender: string; body: string } | null; // trích tin được trả lời (140 ký tự đầu); null khi không trả lời hoặc tin gốc đã xóa
+  createdAt: string;
+}
+export interface NewChatMessage { body: string; replyToId?: number | null }
+
 // ---- Checklist: việc con trong một việc ----
 export interface ChecklistItem {
   id: number;
@@ -191,5 +205,7 @@ export type ServerEvent =
   | { type: "file.deleted"; id: number; projectId: number }
   | { type: "meeting.upserted"; meeting: Meeting }
   | { type: "meeting.deleted"; id: number; projectId: number }
+  | { type: "chat.added"; message: ChatMessage }
+  | { type: "chat.deleted"; id: number; projectId: number }
   | { type: "error.upserted"; error: ErrorLog }
   | { type: "activity.added"; activity: Activity };
