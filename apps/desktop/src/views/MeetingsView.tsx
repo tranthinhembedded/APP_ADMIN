@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   MEETING_LOCATION_MAX, MEETING_MODES, MEETING_MODE_LABEL,
   type GoogleClientConfig, type GoogleStatus, type Meeting, type MeetingMode, type MeetingPatch, type NewMeeting, type Project,
@@ -45,6 +45,36 @@ export function MeetingsView({
   const [selId, setSelId] = useState<number | null>(focusId ?? null);
   const [draft, setDraft] = useState<{ date: string; time: string } | null>(null);
   const [googleModal, setGoogleModal] = useState(false);
+  const panelRef = useRef<HTMLElement>(null);
+  const newBtnRef = useRef<HTMLButtonElement>(null);
+  const justClosed = useRef(false);
+
+  // Bấm ra ngoài khung Lên lịch họp hoặc nhấn Esc thì tự ẩn.
+  useEffect(() => {
+    if ((!draft && selId == null) || googleModal) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (panelRef.current?.contains(target) || newBtnRef.current?.contains(target)) return;
+      if (target.closest(".modal") || target.closest(".mblock")) return;
+      if (draft) {
+        justClosed.current = true;
+        setDraft(null);
+        window.setTimeout(() => { justClosed.current = false; }, 250);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (draft) setDraft(null);
+      else if (selId != null) setSelId(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [draft, selId, googleModal]);
 
   useEffect(() => {
     if (focusId == null) return;
@@ -102,7 +132,7 @@ export function MeetingsView({
           <div className={`click ${shift === 0 ? "on" : ""}`} onClick={() => setShift(0)}>Tuần này</div>
           <div className="click" onClick={() => setShift((x) => x + 1)} aria-label="Tuần sau"><IconArrowRight size={14} /></div>
         </div>
-        <button className="btnp" onClick={() => openNew()}><IconPlus size={15} />Lên lịch họp</button>
+        <button ref={newBtnRef} className="btnp" onClick={() => (draft ? setDraft(null) : openNew())}><IconPlus size={15} />Lên lịch họp</button>
       </div>
       <div className="split">
         <div className="cal">
@@ -116,7 +146,10 @@ export function MeetingsView({
             <div className="hours">{Array.from({ length: H1 - H0 }, (_, i) => <div key={i}>{z(H0 + i)}:00</div>)}</div>
             {days.map((d, di) => (
               <div key={di} className={`calday ${di >= 5 ? "we" : ""}`}>
-                {Array.from({ length: H1 - H0 }, (_, i) => <div key={i} className="slot click" onClick={() => openNew(d, H0 + i)} />)}
+                {Array.from({ length: H1 - H0 }, (_, i) => <div key={i} className="slot click" onClick={() => {
+                  if (justClosed.current) { justClosed.current = false; return; }
+                  if (!draft) openNew(d, H0 + i);
+                }} />)}
                 {inWeek.filter((m) => ymd(new Date(m.startsAt)) === ymd(d)).map((m) => {
                   const t = new Date(m.startsAt);
                   const top = ((t.getHours() + t.getMinutes() / 60 - H0) / (H1 - H0)) * 100;
@@ -142,14 +175,14 @@ export function MeetingsView({
             ))}
           </div>
         </div>
-        <aside className="detail idetail">
+        <aside ref={panelRef} className="detail idetail">
           {draft ? (
             <NewMeetingForm draft={draft} google={google} isHost={isHost} onOpen={onOpen}
               onOpenGoogle={() => setGoogleModal(true)} onCancel={() => setDraft(null)}
               onSubmit={async (m) => { const r = await onCreate(m); if (r) { setDraft(null); setSelId(r.id); } return !!r; }} />
           ) : sel ? (
             <MeetingDetail key={sel.id} m={sel} me={me} google={google} isHost={isHost}
-              onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }}
+              onClose={() => setSelId(null)} onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }}
               onCreateMeetRoom={() => onCreateMeetRoom(sel.id)} onOpenGoogle={() => setGoogleModal(true)} onOpen={onOpen} />
           ) : (
             <UpcomingList list={upcoming} onPick={(id) => { setSelId(id); const m = meetings.find((x) => x.id === id); if (m) setShift(Math.floor((monday(new Date(m.startsAt)).getTime() - monday(new Date()).getTime()) / (7 * 86_400_000))); }} />
@@ -276,7 +309,11 @@ function NewMeetingForm({ draft, google, isHost, onSubmit, onCancel, onOpen, onO
 
   return (
     <div className="dcard dform0">
-      <b>Lên lịch họp</b>
+      <div className="row">
+        <b>Lên lịch họp</b>
+        <div className="grow" />
+        <button className="xbtn" type="button" disabled={busy} onClick={onCancel} aria-label="Đóng lên lịch họp"><IconClose size={15} /></button>
+      </div>
       <label>Tên cuộc họp<input className="inp" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="VD: Họp tiến độ tuần 49" /></label>
       <div className="row" style={{ gap: 8 }}>
         <label className="grow">Ngày<input type="date" className="inp" value={date} onChange={(e) => setDate(e.target.value)} /></label>
@@ -312,9 +349,9 @@ function NewMeetingForm({ draft, google, isHost, onSubmit, onCancel, onOpen, onO
   );
 }
 
-function MeetingDetail({ m, me, google, isHost, onPatch, onDelete, onCreateMeetRoom, onOpenGoogle, onOpen }: {
+function MeetingDetail({ m, me, google, isHost, onClose, onPatch, onDelete, onCreateMeetRoom, onOpenGoogle, onOpen }: {
   m: Meeting; me: string; google: GoogleStatus | null; isHost: boolean;
-  onPatch: (p: MeetingPatch) => void; onDelete: () => void;
+  onClose: () => void; onPatch: (p: MeetingPatch) => void; onDelete: () => void;
   onCreateMeetRoom: () => Promise<Meeting | null>; onOpenGoogle: () => void; onOpen: (u: string) => void;
 }) {
   const [notes, setNotes] = useState(m.notes);
@@ -348,6 +385,7 @@ function MeetingDetail({ m, me, google, isHost, onPatch, onDelete, onCreateMeetR
         <ModePill mode={m.mode} />
         <div className="grow" />
         <span className="muted sm">{m.createdBy === me ? "Bạn" : m.createdBy} tạo</span>
+        <button className="xbtn" type="button" onClick={onClose} aria-label="Đóng chi tiết cuộc họp"><IconClose size={15} /></button>
       </div>
       <h3>{m.title}</h3>
       <div className="kv">
