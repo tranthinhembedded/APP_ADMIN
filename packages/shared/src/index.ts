@@ -41,6 +41,61 @@ export interface NewIssue {
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "dueDate" | "position">>;
 
+// ---- Error log: sổ ghi lỗi gặp trong dự án ----
+export const ERROR_SEVERITIES = ["critical", "high", "medium", "low"] as const;
+export type ErrorSeverity = (typeof ERROR_SEVERITIES)[number];
+export const SEVERITY_LABEL: Record<ErrorSeverity, string> = {
+  critical: "NGHIÊM TRỌNG",
+  high: "CAO",
+  medium: "TRUNG BÌNH",
+  low: "THẤP",
+};
+export type ErrorStatus = "open" | "fixed";
+
+export interface ErrorLog {
+  id: number;
+  projectId: number;
+  key: string; // VD: DSP-E3
+  title: string;
+  symptom: string; // hiện tượng
+  cause: string; // nguyên nhân
+  fix: string; // cách xử lý
+  severity: ErrorSeverity;
+  status: ErrorStatus;
+  issueKey: string | null; // việc liên quan, VD: DSP-14
+  reporter: string;
+  createdAt: string;
+  fixedAt: string | null;
+  updatedAt: string;
+}
+
+export interface NewErrorLog {
+  title: string;
+  symptom?: string;
+  severity?: ErrorSeverity;
+  issueKey?: string | null;
+}
+
+export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | "fix" | "severity" | "status" | "issueKey">>;
+
+// ---- Nhật ký hoạt động: server tự ghi, không sửa được ----
+export type ActivityAction =
+  | "issue.created" | "issue.moved" | "issue.updated"
+  | "error.created" | "error.fixed" | "error.reopened" | "error.updated";
+
+export interface Activity {
+  id: number;
+  projectId: number;
+  actor: string;
+  action: ActivityAction;
+  targetKey: string | null; // DSP-14, DSP-E3
+  detail: { title?: string; from?: string; to?: string; fields?: string[] };
+  createdAt: string;
+}
+
+/** Header app gửi kèm để server biết ai thao tác (tên đã encodeURIComponent). */
+export const USER_HEADER = "x-app-user";
+
 export interface BackupInfo {
   dir: string | null; // null = tắt sao lưu
   lastAt: string | null; // ISO, lần sao lưu thành công gần nhất
@@ -63,4 +118,6 @@ export type ServerEvent =
   | { type: "hello"; online: number; backup: BackupInfo }
   | { type: "backup"; backup: BackupInfo }
   | { type: "presence"; online: number }
-  | { type: "issue.upserted"; issue: Issue };
+  | { type: "issue.upserted"; issue: Issue }
+  | { type: "error.upserted"; error: ErrorLog }
+  | { type: "activity.added"; activity: Activity };

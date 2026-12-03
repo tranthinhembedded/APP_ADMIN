@@ -1,0 +1,69 @@
+import { useState } from "react";
+import { SEVERITY_LABEL, STATUS_LABEL, type Activity, type ErrorSeverity, type IssueStatus, type Project } from "@app/shared";
+import { avatarStyle, dayLabel, fmtTime, initials } from "../ui";
+
+const FIELD_LABEL: Record<string, string> = {
+  title: "tiêu đề", assignee: "người làm", tag: "nhãn", dueDate: "hạn",
+  symptom: "hiện tượng", cause: "nguyên nhân", fix: "cách xử lý", severity: "mức độ", issueKey: "việc liên quan",
+};
+
+/** Câu mô tả một dòng nhật ký, không gồm tên người làm. */
+export function activityText(a: Activity): string {
+  const k = a.targetKey ?? "";
+  const fields = (a.detail.fields ?? []).map((f) => FIELD_LABEL[f] ?? f).join(", ");
+  switch (a.action) {
+    case "issue.created": return `tạo việc ${k}`;
+    case "issue.moved": return `chuyển ${k} từ ${STATUS_LABEL[a.detail.from as IssueStatus] ?? a.detail.from} sang ${STATUS_LABEL[a.detail.to as IssueStatus] ?? a.detail.to}`;
+    case "issue.updated": return `sửa ${k} (${fields})`;
+    case "error.created": return `ghi lỗi ${k}, mức ${SEVERITY_LABEL[a.detail.to as ErrorSeverity] ?? ""}`;
+    case "error.fixed": return `đánh dấu ${k} ĐÃ XỬ LÝ`;
+    case "error.reopened": return `mở lại lỗi ${k}`;
+    case "error.updated": return `cập nhật lỗi ${k} (${fields})`;
+  }
+}
+
+const KIND_COLOR = (a: Activity) =>
+  a.action === "error.fixed" ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
+
+type Kind = "all" | "issue" | "error";
+
+export function ActivityView({ project, activity }: { project: Project; activity: Activity[] }) {
+  const [kind, setKind] = useState<Kind>("all");
+  const list = activity.filter((a) => kind === "all" || a.action.startsWith(kind));
+  const groups: [string, Activity[]][] = [];
+  for (const a of list) {
+    const day = dayLabel(a.createdAt);
+    const g = groups.at(-1);
+    if (g && g[0] === day) g[1].push(a); else groups.push([day, [a]]);
+  }
+  return (
+    <>
+      <div className="crumb"><span>{project.name}</span>/<b>Nhật ký</b></div>
+      <div className="ph">
+        <div><h2>Nhật ký hoạt động</h2><div className="muted">{activity.length} thao tác gần nhất · server tự ghi, không sửa được</div></div>
+        <div className="grow" />
+        <div className="seg">
+          {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"]] as const).map(([k, l]) => (
+            <div key={k} className={`click ${kind === k ? "on" : ""}`} onClick={() => setKind(k)}>{l}</div>
+          ))}
+        </div>
+      </div>
+      <div className="feed">
+        {groups.map(([day, items]) => (
+          <section key={day}>
+            <div className="fday">{day}</div>
+            {items.map((a) => (
+              <div key={a.id} className="frow">
+                <span className="ftime">{fmtTime(a.createdAt)}</span>
+                <i className="dot" style={{ background: KIND_COLOR(a) }} />
+                <span className="av sm" style={avatarStyle(a.actor)}>{initials(a.actor)}</span>
+                <span className="grow wrap"><b>{a.actor}</b> {activityText(a)}{a.detail.title && <span className="muted"> · {a.detail.title}</span>}</span>
+              </div>
+            ))}
+          </section>
+        ))}
+        {!list.length && <div className="empty">Chưa có hoạt động nào</div>}
+      </div>
+    </>
+  );
+}

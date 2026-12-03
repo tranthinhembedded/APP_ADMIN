@@ -1,11 +1,15 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { DEFAULT_PORT, ISSUE_STATUSES, type HealthInfo, type IssuePatch, type NewIssue, type ServerEvent } from "@app/shared";
-import { createIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
+import {
+  DEFAULT_PORT, ERROR_SEVERITIES, ISSUE_STATUSES, USER_HEADER,
+  type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
+} from "@app/shared";
+import { createIssue, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
+import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
@@ -38,6 +42,16 @@ void backup.run("khởi động");
 const backupTimer = setInterval(() => { if (backup.dirty) void backup.run("định kỳ"); }, BACKUP_EVERY_MIN * 60_000);
 const changed = () => { backup.dirty = true; };
 
+// ---- ai thao tác: app gửi tên qua header; ghi nhật ký rồi đẩy realtime ----
+const actorOf = (req: FastifyRequest) => {
+  const h = req.headers[USER_HEADER];
+  try { return decodeURIComponent(String(h ?? "")).trim().slice(0, 60) || "Không rõ"; } catch { return "Không rõ"; }
+};
+const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...infer R] ? R : never) => {
+  const activity = await addActivity(db, ...args);
+  broadcast({ type: "activity.added", activity });
+};
+
 app.get("/ws", { websocket: true }, (socket) => {
   clients.add(socket);
   send(socket, { type: "hello", online: clients.size, backup: backup.info });
@@ -65,18 +79,61 @@ app.post<{ Params: { key: string }; Body: NewIssue }>("/api/projects/:key/issues
   if (!issue) return reply.code(404).send({ error: "Không có dự án" });
   changed();
   broadcast({ type: "issue.upserted", issue });
+  await log(issue.projectId, actorOf(req), "issue.created", issue.key, { title: issue.title });
   return reply.code(201).send(issue);
 });
 
 app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async (req, reply) => {
   const p = req.body ?? {};
   if (p.status && !ISSUE_STATUSES.includes(p.status)) return reply.code(400).send({ error: "Trạng thái không hợp lệ" });
+  const before = await getIssue(db, Number(req.params.id));
   const issue = await updateIssue(db, Number(req.params.id), p);
-  if (!issue) return reply.code(404).send({ error: "Không có việc này" });
+  if (!before || !issue) return reply.code(404).send({ error: "Không có việc này" });
   changed();
   broadcast({ type: "issue.upserted", issue });
+  if (before.status !== issue.status) {
+    await log(issue.projectId, actorOf(req), "issue.moved", issue.key, { title: issue.title, from: before.status, to: issue.status });
+  }
+  const fields = (["title", "assignee", "tag", "dueDate"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
+  if (fields.length) await log(issue.projectId, actorOf(req), "issue.updated", issue.key, { title: issue.title, fields });
   return issue;
 });
+
+// ---- error log ----
+app.get<{ Params: { key: string } }>("/api/projects/:key/errors", async (req) => listErrors(db, req.params.key));
+
+app.post<{ Params: { key: string }; Body: NewErrorLog }>("/api/projects/:key/errors", async (req, reply) => {
+  const b = req.body ?? ({} as NewErrorLog);
+  if (typeof b.title !== "string" || !b.title.trim()) return reply.code(400).send({ error: "Thiếu tiêu đề lỗi" });
+  if (b.severity && !ERROR_SEVERITIES.includes(b.severity)) return reply.code(400).send({ error: "Mức độ không hợp lệ" });
+  const error = await createError(db, req.params.key, { ...b, title: b.title.trim() }, actorOf(req));
+  if (!error) return reply.code(404).send({ error: "Không có dự án" });
+  changed();
+  broadcast({ type: "error.upserted", error });
+  await log(error.projectId, actorOf(req), "error.created", error.key, { title: error.title, to: error.severity });
+  return reply.code(201).send(error);
+});
+
+app.patch<{ Params: { id: string }; Body: ErrorPatch }>("/api/errors/:id", async (req, reply) => {
+  const p = req.body ?? {};
+  if (p.severity && !ERROR_SEVERITIES.includes(p.severity)) return reply.code(400).send({ error: "Mức độ không hợp lệ" });
+  if (p.status && p.status !== "open" && p.status !== "fixed") return reply.code(400).send({ error: "Trạng thái không hợp lệ" });
+  const before = await getError(db, Number(req.params.id));
+  const error = await updateError(db, Number(req.params.id), p);
+  if (!before || !error) return reply.code(404).send({ error: "Không có lỗi này" });
+  changed();
+  broadcast({ type: "error.upserted", error });
+  const fields = (["title", "symptom", "cause", "fix", "severity", "issueKey"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
+  if (fields.length) await log(error.projectId, actorOf(req), "error.updated", error.key, { title: error.title, fields });
+  if (before.status !== error.status) {
+    await log(error.projectId, actorOf(req), error.status === "fixed" ? "error.fixed" : "error.reopened", error.key, { title: error.title });
+  }
+  return error;
+});
+
+// ---- nhật ký hoạt động ----
+app.get<{ Params: { key: string }; Querystring: { limit?: string } }>("/api/projects/:key/activity",
+  async (req) => listActivity(db, req.params.key, Number(req.query.limit ?? 200)));
 
 // ---- tắt gọn: đóng DB để không hỏng dữ liệu ----
 let closing = false;

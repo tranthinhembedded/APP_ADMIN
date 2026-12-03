@@ -11,6 +11,8 @@ Phần mềm quản lý dự án cho team (tiến độ, tài liệu, chat, Goog
 | `packages/shared` | Kiểu dữ liệu dùng chung giữa app và server |
 | `docs/ui-sketch` | Phác thảo giao diện đã duyệt |
 
+Chạy demo 2 người qua Tailscale: [docs/HUONG_DAN_DEMO.md](docs/HUONG_DAN_DEMO.md). Quy trình cùng sửa code: [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Mô hình chạy giai đoạn thử
 
 - Một máy làm **trạm chủ**: mở app thì server tự chạy (cổng 47800, nghe trên LAN), tắt app thì server tắt theo và đóng DB gọn.
