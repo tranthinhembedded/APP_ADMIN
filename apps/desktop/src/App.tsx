@@ -3,21 +3,21 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
+  type Activity, type AppNotification, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, openExternal, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import {
   IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
   IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
-import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, otherMember, sortConversations } from "./ui";
+import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
 import { ErrorLogView } from "./views/ErrorLogView";
 import { ActivityView } from "./views/ActivityView";
@@ -31,6 +31,8 @@ import { ChatView } from "./views/ChatView";
 import { CodeView, type CodeFocus } from "./views/CodeView";
 import { ConversationView } from "./views/ConversationView";
 import { NewConversationDialog } from "./views/NewConversation";
+import { NotificationBell } from "./views/NotificationBell";
+import { SettingsPanel } from "./views/SettingsPanel";
 
 type View = "board" | "timeline" | "chat" | "code" | "docs" | "files" | "meetings" | "errors" | "activity";
 const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "files", "meetings", "errors", "activity"];
@@ -60,7 +62,7 @@ export default function App() {
 }
 
 // ================= khung cửa sổ =================
-function TitleBar({ tab, icon }: { tab?: string; icon?: ReactNode }) {
+function TitleBar({ tab, icon, right }: { tab?: string; icon?: ReactNode; right?: ReactNode }) {
   const win = inTauri ? getCurrentWindow() : null;
   return (
     <div className="title" data-tauri-drag-region>
@@ -69,6 +71,7 @@ function TitleBar({ tab, icon }: { tab?: string; icon?: ReactNode }) {
         {tab && <div className="tabx on">{icon}{tab}</div>}
       </div>
       <div className="grow" data-tauri-drag-region />
+      {right}
       <div className="win">
         <button onClick={() => win?.minimize()} aria-label="Thu nhỏ"><IconWinMin /></button>
         <button onClick={() => win?.toggleMaximize()} aria-label="Phóng to"><IconWinMax /></button>
@@ -136,11 +139,26 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [tsIp, setTsIp] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [active, setActive] = useState<string | null>(null);
+  const activeRef = useRef<string | null>(active);
+  activeRef.current = active;
   const [issues, setIssues] = useState<Issue[]>([]);
   const [view, setView] = useState<View>("board");
   const viewRef = useRef<View>(view);
   viewRef.current = view;
   const [selIssue, setSelIssue] = useState<number | null>(null);
+  const selIssueRef = useRef<number | null>(selIssue);
+  selIssueRef.current = selIssue;
+  // Thông báo cá nhân + tắt tiếng (lưu localStorage)
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [ringSeq, setRingSeq] = useState(0);
+  const [notifyMuted, setNotifyMuted] = useState<boolean>(loadNotifyMuted);
+  const notifyMutedRef = useRef(notifyMuted);
+  notifyMutedRef.current = notifyMuted;
+  const toggleNotifyMuted = useCallback((muted: boolean) => {
+    setNotifyMuted(muted);
+    saveNotifyMuted(muted);
+  }, []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [myOnly, setMyOnly] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -252,6 +270,14 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const loadMembers = useCallback(async () => {
     const list = await api<Member[]>(base, "/api/members").catch(() => null);
     if (list) setMembers(list);
+  }, [base]);
+
+  const loadNotifications = useCallback(async () => {
+    const res = await listNotifications(base).catch(() => null);
+    if (res) {
+      setNotifications(sortNotifications(res.items));
+      setUnreadNotifs(res.unread);
+    }
   }, [base]);
 
   const markConvRead = useCallback((id: number, lastId: number) => {
@@ -405,14 +431,54 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       }
       setRepoRev((r) => ({ repoId: ev.repo.id, seq: r.seq + 1 }));
     }
+    if (ev.type === "notification.upserted") {
+      const n = ev.notification;
+      const l = n.link;
+      const isBg = document.hidden || !document.hasFocus();
+      const viewing = !isBg && !!l && (
+        (l.view === "chat" && (
+          l.conversationId != null
+            ? (viewRef.current === "chat" && activeConvIdRef.current === l.conversationId)
+            : (!!l.projectKey && viewRef.current === "chat" && activeConvIdRef.current === null && activeRef.current === l.projectKey)
+        ))
+        || (l.view === "issue" && (viewRef.current === "board" || viewRef.current === "timeline")
+          && selIssueRef.current != null && selIssueRef.current === l.issueId
+          && (!l.projectKey || activeRef.current === l.projectKey))
+        || (l.view === "meetings" && viewRef.current === "meetings" && (!l.projectKey || activeRef.current === l.projectKey))
+        || (l.view === "errors" && viewRef.current === "errors" && (!l.projectKey || activeRef.current === l.projectKey))
+      );
+      if (viewing && !n.read) {
+        const readItem: AppNotification = { ...n, read: true };
+        setNotifications((list) => sortNotifications(upsert(list, readItem, true)));
+        setUnreadNotifs(Math.max(0, ev.unread - 1));
+        readNotifications(base, [n.id]).then((r) => setUnreadNotifs(r.unread)).catch(() => {});
+      } else {
+        setNotifications((list) => sortNotifications(upsert(list, n, true)));
+        setUnreadNotifs(ev.unread);
+        if (!n.read) {
+          setRingSeq((s) => s + 1);
+          if (!notifyMutedRef.current) playNotifySound();
+          if (isBg) void osNotify(n.title, n.body);
+        }
+      }
+    }
+    if (ev.type === "notification.read") {
+      setUnreadNotifs(ev.unread);
+      setNotifications((list) => {
+        if (ev.ids === "all") return list.map((x) => (x.read ? x : { ...x, read: true }));
+        const idSet = new Set(ev.ids);
+        return list.map((x) => (idSet.has(x.id) ? { ...x, read: true } : x));
+      });
+    }
   }, (s) => {
     setLink(s);
     if (s === "online") {
       loadProjects().catch(() => {});
       void loadConversations();
       void loadMembers();
+      void loadNotifications();
     }
-  }), [base, loadProjects, loadConversations, loadMembers, markConvRead]);
+  }), [base, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
   useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
@@ -669,6 +735,53 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   };
   const open = (target: string) => openExternal(target).catch((e) => flash(String(e)));
 
+  const openNotification = useCallback((n: AppNotification) => {
+    if (!n.read) {
+      setNotifications((list) => list.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+      setUnreadNotifs((c) => Math.max(0, c - 1));
+    }
+    readNotifications(base, [n.id]).then((r) => setUnreadNotifs(r.unread)).catch(() => {});
+
+    const l = n.link;
+    if (!l) return;
+    if (l.view === "chat") {
+      if (l.conversationId != null) {
+        if (!conversationsRef.current.some((c) => c.id === l.conversationId)) void loadConversations();
+        setChatOpen(true);
+        setActiveConvId(l.conversationId);
+        setView("chat");
+      } else if (l.projectKey) {
+        setActive(l.projectKey);
+        setCollapsed((c) => ({ ...c, [l.projectKey!]: false }));
+        setChatOpen(true);
+        setActiveConvId(null);
+        setView("chat");
+      }
+      return;
+    }
+    if (l.projectKey) {
+      setActive(l.projectKey);
+      setCollapsed((c) => ({ ...c, [l.projectKey!]: false }));
+    }
+    if (l.view === "issue") {
+      setMyOnly(false);
+      setView("board");
+      if (l.issueId != null) setSelIssue(l.issueId);
+    } else if (l.view === "meetings") {
+      if (l.meetingId != null) setFocusMeeting(l.meetingId);
+      setView("meetings");
+    } else if (l.view === "errors") {
+      if (l.errorId != null) setFocusError(l.errorId);
+      setView("errors");
+    }
+  }, [base, loadConversations]);
+
+  const readAllNotifications = useCallback(() => {
+    setNotifications((list) => list.map((x) => (x.read ? x : { ...x, read: true })));
+    setUnreadNotifs(0);
+    readNotifications(base).then((r) => setUnreadNotifs(r.unread)).catch(() => {});
+  }, [base]);
+
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
     return it ? <IssueDetail issue={it} items={checklists[it.id]} base={base} repoRev={repoRev.seq}
@@ -705,7 +818,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   return (
     <div className="frame">
-      <TitleBar tab={titleTab} icon={titleTab ? VIEW_ICON[view] : undefined} />
+      <TitleBar
+        tab={titleTab}
+        icon={titleTab ? VIEW_ICON[view] : undefined}
+        right={
+          <NotificationBell
+            items={notifications}
+            unread={unreadNotifs}
+            ringSeq={ringSeq}
+            muted={notifyMuted}
+            onToggleMuted={toggleNotifyMuted}
+            onSelect={openNotification}
+            onReadAll={readAllNotifications}
+            onOpen={() => { if (link === "online") void loadNotifications(); }}
+          />
+        }
+      />
       {alert && <div className="alert">{alert}</div>}
       {!alert && versionGap && (
         <div className="alert warn">
@@ -838,6 +966,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
             <div className="grow ell">{cfg.userName} <span className="lv">· {cfg.role === "host" ? "Trạm chủ" : "Thành viên"}</span></div>
+            <SettingsPanel muted={notifyMuted} onToggleMuted={toggleNotifyMuted} onError={(m) => flash(m)} />
             <button className="link" onClick={onReset}>Đổi</button>
           </div>
         </aside>

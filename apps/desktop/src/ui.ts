@@ -1,6 +1,6 @@
 // Hàm tiện ích hiển thị dùng chung cho các màn.
 import type { CSSProperties } from "react";
-import type { ConversationInfo, ErrorSeverity, Issue, IssueStatus } from "@app/shared";
+import type { AppNotification, ConversationInfo, ErrorSeverity, Issue, IssueStatus } from "@app/shared";
 
 export function lateDays(i: Issue): number {
   if (!i.dueDate || i.status === "done") return 0;
@@ -106,3 +106,57 @@ export const sortConversations = <T extends ConversationInfo>(list: T[]): T[] =>
     const tb = b.lastMessage?.createdAt ?? b.createdAt;
     return tb.localeCompare(ta) || b.id - a.id;
   });
+
+/** Xếp thông báo mới nhất lên đầu theo updatedAt (lần gộp gần nhất). */
+export const sortNotifications = (list: AppNotification[]): AppNotification[] =>
+  [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id - a.id);
+
+// ---- âm thanh thông báo (Web Audio, 2 nốt ngắn đi lên) ----
+export const NOTIFY_MUTED_KEY = "app-admin.notify-muted";
+
+export function loadNotifyMuted(): boolean {
+  try {
+    const v = localStorage.getItem(NOTIFY_MUTED_KEY);
+    return v === "1" || v === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveNotifyMuted(muted: boolean): void {
+  try {
+    localStorage.setItem(NOTIFY_MUTED_KEY, muted ? "1" : "0");
+  } catch { /* bỏ qua khi trình duyệt chặn storage */ }
+}
+
+let notifyAudioCtx: AudioContext | null = null;
+
+/** Phát 2 nốt ngắn đi lên (880 Hz -> 1320 Hz, mỗi nốt ~90 ms, có fade vào/ra, âm lượng ~0.15). */
+export function playNotifySound(): void {
+  try {
+    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    if (!notifyAudioCtx || notifyAudioCtx.state === "closed") notifyAudioCtx = new Ctor();
+    const ctx = notifyAudioCtx;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+
+    const now = ctx.currentTime + 0.01;
+    const notes: Array<{ freq: number; start: number; dur: number }> = [
+      { freq: 880, start: now, dur: 0.09 },
+      { freq: 1320, start: now + 0.095, dur: 0.095 },
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(n.freq, n.start);
+      gain.gain.setValueAtTime(0.0001, n.start);
+      gain.gain.linearRampToValueAtTime(0.15, n.start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(n.start);
+      osc.stop(n.start + n.dur + 0.015);
+    }
+  } catch { /* môi trường không hỗ trợ Web Audio */ }
+}
