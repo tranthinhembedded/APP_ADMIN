@@ -4,6 +4,11 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag cần phát hành, VD: v0.1.0"
+        required: true
 
 permissions:
   contents: write
@@ -19,6 +24,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -47,8 +54,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "APP ADMIN ${{ github.ref_name }}"
+          tagName: ${{ inputs.tag || github.ref_name }}
+          releaseName: "APP ADMIN ${{ inputs.tag || github.ref_name }}"
           releaseBody: "Cài bản này cho cả trạm chủ và thành viên. Hai máy phải cùng phiên bản mới sửa được dữ liệu."
           releaseDraft: false
           prerelease: false
