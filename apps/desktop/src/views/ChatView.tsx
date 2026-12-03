@@ -4,10 +4,28 @@ import { CHAT_MAX_LEN, STATUS_LABEL, type ChatMessage, type Issue, type Project 
 import { IconChat, IconClose, IconReply, IconSend, IconTrash } from "../icons";
 import { STATUS_PILL, avatarStyle, dayLabel, fmtTime, initials } from "../ui";
 
+/** Kiểu tin tối thiểu dùng chung giữa chat dự án và trò chuyện nhóm/cá nhân. */
+export type ThreadMessage = Omit<ChatMessage, "projectId">;
+
 /** Gom tin liên tiếp của cùng một người trong 5 phút để bớt lặp tên và avatar. */
-const sameGroup = (a: ChatMessage | undefined, b: ChatMessage | undefined) =>
+const sameGroup = (a: ThreadMessage | undefined, b: ThreadMessage | undefined) =>
   !!a && !!b && a.sender === b.sender && dayLabel(a.createdAt) === dayLabel(b.createdAt)
   && new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() < 5 * 60_000;
+
+/** Tô nổi @tên trong tin nhắn (dùng cho trò chuyện nhóm/cá nhân). */
+export function renderMentions(body: string, me: string): ReactNode[] {
+  const re = /@([\p{L}\d_]+)/gu;
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of body.matchAll(re)) {
+    if (m.index > last) out.push(body.slice(last, m.index));
+    const isMe = me.toLowerCase().split(/\s+/).includes(m[1].toLowerCase());
+    out.push(<span key={m.index} className={`chat-mention ${isMe ? "chat-mention-me" : ""}`}>{m[0]}</span>);
+    last = m.index + m[0].length;
+  }
+  if (last < body.length) out.push(body.slice(last));
+  return out;
+}
 
 /** Mã việc (VD: DSP-4) thành liên kết, @tên được tô nổi. */
 function renderBody(body: string, projectKey: string, issues: Issue[], me: string, onOpenIssue: (id: number) => void): ReactNode[] {
@@ -29,13 +47,15 @@ function renderBody(body: string, projectKey: string, issues: Issue[], me: strin
   return out;
 }
 
-export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, onSend, onDelete, onOpenIssue }: {
-  project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; issues: Issue[];
+/** Khung luồng tin nhắn + ô soạn tin dùng lại cho cả kênh dự án và trò chuyện nhóm/cá nhân. */
+export function ChatThread({ messages, hasMore, me, placeholder, showSender = true, renderText, onLoadMore, onSend, onDelete }: {
+  messages: ThreadMessage[]; hasMore: boolean; me: string; placeholder: string; showSender?: boolean;
+  renderText: (body: string) => ReactNode[];
   onLoadMore: () => Promise<void>; onSend: (body: string, replyToId: number | null) => Promise<boolean>;
-  onDelete: (id: number) => void; onOpenIssue: (id: number) => void;
+  onDelete: (id: number) => void;
 }) {
   const [text, setText] = useState("");
-  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [replyTo, setReplyTo] = useState<ThreadMessage | null>(null);
   const [sending, setSending] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [loadingOld, setLoadingOld] = useState(false);
@@ -76,6 +96,108 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
   };
   const tooLong = text.trim().length > CHAT_MAX_LEN;
 
+  return (
+    <>
+      <div ref={box} className="chat-list"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+          if (el.scrollTop < 40 && hasMore) void loadOld();
+        }}>
+        {hasMore && (
+          <div className="chat-more">
+            <button className="btn2" disabled={loadingOld} onClick={() => void loadOld()}>{loadingOld ? "Đang tải…" : "Tải tin cũ hơn"}</button>
+          </div>
+        )}
+        {!messages.length && <div className="empty-row">Chưa có tin nhắn</div>}
+        {messages.map((m, i) => {
+          const prev = messages[i - 1];
+          const next = messages[i + 1];
+          const newDay = !prev || dayLabel(prev.createdAt) !== dayLabel(m.createdAt);
+          const grouped = !newDay && sameGroup(prev, m);
+          const lastInGroup = !next || !sameGroup(m, next);
+          const mine = m.sender === me;
+          const confirming = confirmId === m.id;
+          return (
+            <Fragment key={m.id}>
+              {newDay && <div className="chat-day"><span>{dayLabel(m.createdAt)}</span></div>}
+              <div className={`chat-msg ${mine ? "mine" : "other"} ${grouped ? "grouped" : ""} ${lastInGroup ? "tail" : ""} ${confirming ? "confirming" : ""}`}>
+                {!mine && (
+                  <div className="chat-gutter">
+                    {!grouped && <span className="av chat-av" style={avatarStyle(m.sender)}>{initials(m.sender)}</span>}
+                  </div>
+                )}
+                <div className="chat-bubble" title={fmtTime(m.createdAt)}>
+                  {!mine && showSender && !grouped && <div className="chat-sender">{m.sender}</div>}
+                  {m.reply && (
+                    <div className="chat-quote">
+                      <IconReply size={12} />
+                      <b>{m.reply.sender}</b>
+                      <span className="ell">{m.reply.body}</span>
+                    </div>
+                  )}
+                  <div className="chat-body">
+                    {renderText(m.body)}
+                  </div>
+                  {lastInGroup && <div className="chat-time num">{fmtTime(m.createdAt)}</div>}
+                </div>
+                <div className="chat-act">
+                  {confirming ? (
+                    <>
+                      <button className="btnbad chat-smbtn" onClick={() => { onDelete(m.id); setConfirmId(null); }}>Xóa</button>
+                      <button className="btn2 chat-smbtn" onClick={() => setConfirmId(null)}>Hủy</button>
+                    </>
+                  ) : (
+                    <>
+                      <button className="xbtn" title="Trả lời" aria-label="Trả lời" onClick={() => { setReplyTo(m); input.current?.focus(); }}>
+                        <IconReply size={14} />
+                      </button>
+                      {mine && (
+                        <button className="xbtn" title="Xóa tin" aria-label="Xóa tin" onClick={() => setConfirmId(m.id)}>
+                          <IconTrash size={14} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            </Fragment>
+          );
+        })}
+      </div>
+      <div className="chat-compose">
+        {replyTo && (
+          <div className="chat-replybar">
+            <IconReply size={13} />
+            <span className="grow ell">Đang trả lời <b>{replyTo.sender}</b>: {replyTo.body}</span>
+            <button className="xbtn" style={{ width: 24, height: 24 }} aria-label="Bỏ trả lời" onClick={() => setReplyTo(null)}>
+              <IconClose size={13} />
+            </button>
+          </div>
+        )}
+        <div className={`chat-inputbox ${tooLong ? "err" : ""}`}>
+          <textarea ref={input} rows={1} value={text}
+            placeholder={placeholder}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
+              if (e.key === "Escape") setReplyTo(null);
+            }} />
+          <button className="btnp chat-send" disabled={!text.trim() || sending || tooLong} onClick={() => void send()}>
+            <IconSend size={14} />Gửi
+          </button>
+        </div>
+        {tooLong && <div className="chat-err num">Quá {CHAT_MAX_LEN} ký tự ({text.trim().length})</div>}
+      </div>
+    </>
+  );
+}
+
+export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, onSend, onDelete, onOpenIssue }: {
+  project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; issues: Issue[];
+  onLoadMore: () => Promise<void>; onSend: (body: string, replyToId: number | null) => Promise<boolean>;
+  onDelete: (id: number) => void; onOpenIssue: (id: number) => void;
+}) {
   // Thành viên trong kênh và các việc được nhắc gần đây (từ dữ liệu đang có).
   const members = useMemo(() => {
     const seen = new Set<string>([me]);
@@ -102,101 +224,16 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
         <div className="chat">
           <div className="chat-top">
             <IconChat size={16} />
-            <b>Nhóm · {project.key}</b>
+            <b># Nhóm dự án {project.key}</b>
             <div className="grow" />
             <span className="muted sm num">{members.length} thành viên</span>
           </div>
-          <div ref={box} className="chat-list"
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-              if (el.scrollTop < 40 && hasMore) void loadOld();
-            }}>
-            {hasMore && (
-              <div className="chat-more">
-                <button className="btn2" disabled={loadingOld} onClick={() => void loadOld()}>{loadingOld ? "Đang tải…" : "Tải tin cũ hơn"}</button>
-              </div>
-            )}
-            {!messages.length && <div className="empty-row">Chưa có tin nhắn</div>}
-            {messages.map((m, i) => {
-              const prev = messages[i - 1];
-              const next = messages[i + 1];
-              const newDay = !prev || dayLabel(prev.createdAt) !== dayLabel(m.createdAt);
-              const grouped = !newDay && sameGroup(prev, m);
-              const lastInGroup = !next || !sameGroup(m, next);
-              const mine = m.sender === me;
-              const confirming = confirmId === m.id;
-              return (
-                <Fragment key={m.id}>
-                  {newDay && <div className="chat-day"><span>{dayLabel(m.createdAt)}</span></div>}
-                  <div className={`chat-msg ${mine ? "mine" : "other"} ${grouped ? "grouped" : ""} ${lastInGroup ? "tail" : ""} ${confirming ? "confirming" : ""}`}>
-                    {!mine && (
-                      <div className="chat-gutter">
-                        {!grouped && <span className="av chat-av" style={avatarStyle(m.sender)}>{initials(m.sender)}</span>}
-                      </div>
-                    )}
-                    <div className="chat-bubble" title={fmtTime(m.createdAt)}>
-                      {!mine && !grouped && <div className="chat-sender">{m.sender}</div>}
-                      {m.reply && (
-                        <div className="chat-quote">
-                          <IconReply size={12} />
-                          <b>{m.reply.sender}</b>
-                          <span className="ell">{m.reply.body}</span>
-                        </div>
-                      )}
-                      <div className="chat-body">
-                        {renderBody(m.body, project.key, issues, me, onOpenIssue)}
-                      </div>
-                      {lastInGroup && <div className="chat-time num">{fmtTime(m.createdAt)}</div>}
-                    </div>
-                    <div className="chat-act">
-                      {confirming ? (
-                        <>
-                          <button className="btnbad chat-smbtn" onClick={() => { onDelete(m.id); setConfirmId(null); }}>Xóa</button>
-                          <button className="btn2 chat-smbtn" onClick={() => setConfirmId(null)}>Hủy</button>
-                        </>
-                      ) : (
-                        <>
-                          <button className="xbtn" title="Trả lời" aria-label="Trả lời" onClick={() => { setReplyTo(m); input.current?.focus(); }}>
-                            <IconReply size={14} />
-                          </button>
-                          {mine && (
-                            <button className="xbtn" title="Xóa tin" aria-label="Xóa tin" onClick={() => setConfirmId(m.id)}>
-                              <IconTrash size={14} />
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </Fragment>
-              );
-            })}
-          </div>
-          <div className="chat-compose">
-            {replyTo && (
-              <div className="chat-replybar">
-                <IconReply size={13} />
-                <span className="grow ell">Đang trả lời <b>{replyTo.sender}</b>: {replyTo.body}</span>
-                <button className="xbtn" style={{ width: 24, height: 24 }} aria-label="Bỏ trả lời" onClick={() => setReplyTo(null)}>
-                  <IconClose size={13} />
-                </button>
-              </div>
-            )}
-            <div className={`chat-inputbox ${tooLong ? "err" : ""}`}>
-              <textarea ref={input} rows={1} value={text}
-                placeholder={`Nhập tin nhắn tới nhóm ${project.key}…`}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
-                  if (e.key === "Escape") setReplyTo(null);
-                }} />
-              <button className="btnp chat-send" disabled={!text.trim() || sending || tooLong} onClick={() => void send()}>
-                <IconSend size={14} />Gửi
-              </button>
-            </div>
-            {tooLong && <div className="chat-err num">Quá {CHAT_MAX_LEN} ký tự ({text.trim().length})</div>}
-          </div>
+          <ChatThread
+            messages={messages} hasMore={hasMore} me={me}
+            placeholder={`Nhập tin nhắn tới nhóm ${project.key}…`}
+            renderText={(body) => renderBody(body, project.key, issues, me, onOpenIssue)}
+            onLoadMore={onLoadMore} onSend={onSend} onDelete={onDelete}
+          />
         </div>
 
         <aside className="chat-aside">

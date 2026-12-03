@@ -84,6 +84,21 @@ export const IconCopy = (p: P) => (
 export const IconTrash = (p: P) => (
   <Svg {...p}><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" /></Svg>
 );
+export const IconHash = (p: P) => (
+  <Svg {...p}><path d="M5 9h14" /><path d="M5 15h14" /><path d="M10 4 8 20" /><path d="M16 4l-2 16" /></Svg>
+);
+export const IconUsers = (p: P) => (
+  <Svg {...p}><circle cx="9" cy="8" r="3.2" /><path d="M3 19a6 6 0 0 1 12 0" /><circle cx="17" cy="9" r="2.4" /><path d="M16.5 14a4.5 4.5 0 0 1 4.5 4.5" /></Svg>
+);
+export const IconUserPlus = (p: P) => (
+  <Svg {...p}><circle cx="9" cy="8" r="3.2" /><path d="M3 19a6 6 0 0 1 12 0" /><path d="M19 8v6" /><path d="M16 11h6" /></Svg>
+);
+export const IconEdit = (p: P) => (
+  <Svg {...p}><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></Svg>
+);
+export const IconLogout = (p: P) => (
+  <Svg {...p}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /></Svg>
+);
 export const IconServer = (p: P) => (
   <Svg {...p}><rect x="3" y="4" width="18" height="6" rx="2" /><rect x="3" y="14" width="18" height="6" rx="2" /><circle cx="7" cy="7" r="0.8" fill="currentColor" stroke="none" /><circle cx="7" cy="17" r="0.8" fill="currentColor" stroke="none" /></Svg>
 );
