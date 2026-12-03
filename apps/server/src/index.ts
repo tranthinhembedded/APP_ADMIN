@@ -2,13 +2,20 @@ import Fastify, { type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
-import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { createReadStream, createWriteStream, mkdirSync, renameSync, statSync, unlinkSync, existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { Transform, type Readable } from "node:stream";
 import {
-  DEFAULT_PORT, ERROR_SEVERITIES, ISSUE_STATUSES, USER_HEADER,
+  DEFAULT_PORT, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  type DocPatch, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
 } from "@app/shared";
-import { createIssue, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
+import { createIssue, createProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
+import {
+  addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
+  listMeetings, projectId, updateDoc, updateMeeting,
+} from "./content.js";
 import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
@@ -21,6 +28,9 @@ const DATA_DIR = resolve(process.env.APP_DATA_DIR ?? "data");
 const BACKUP_DIR = process.env.APP_BACKUP_DIR?.trim() || null; // trống = tắt sao lưu
 const BACKUP_EVERY_MIN = Number(process.env.APP_BACKUP_EVERY_MIN ?? 30);
 const BACKUP_KEEP = Number(process.env.APP_BACKUP_KEEP ?? 30);
+// File dự án: mặc định nằm cạnh thư mục sao lưu (cùng Google Drive), không có thì trong thư mục dữ liệu.
+const FILES_DIR = resolve(process.env.APP_FILES_DIR?.trim()
+  || (BACKUP_DIR ? join(dirname(resolve(BACKUP_DIR)), "APP_ADMIN_FILES") : join(DATA_DIR, "files")));
 
 const t0 = performance.now();
 mkdirSync(DATA_DIR, { recursive: true });
@@ -29,7 +39,9 @@ const seeded = await seedIfEmpty(db);
 const tDb = performance.now();
 
 const app = Fastify({ logger: { level: process.env.APP_LOG ?? "info" } });
-await app.register(cors, { origin: true, methods: ["GET", "POST", "PATCH", "DELETE"] });
+await app.register(cors, { origin: true, methods: ["GET", "POST", "PATCH", "DELETE"], exposedHeaders: ["content-disposition"] });
+// Tải file lên: nhận luồng thô, ghi thẳng xuống đĩa, không giữ cả file trong RAM.
+app.addContentTypeParser("application/octet-stream", (_req, payload, done) => done(null, payload));
 await app.register(websocket);
 
 // ---- realtime ----
@@ -65,10 +77,25 @@ app.get("/ws", { websocket: true }, (socket) => {
 
 // ---- API ----
 const startedAt = new Date().toISOString();
-app.get("/api/health", async (): Promise<HealthInfo> => ({ ok: true, version: VERSION, startedAt, db: "pglite", online: clients.size, backup: backup.info }));
+app.get("/api/health", async (): Promise<HealthInfo> => ({
+  ok: true, version: VERSION, startedAt, db: "pglite", online: clients.size, backup: backup.info, filesDir: FILES_DIR,
+}));
 app.post("/api/backup", async () => { await backup.run("thủ công"); return backup.info; });
 
 app.get("/api/projects", async () => listProjects(db));
+
+app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
+  const key = String(req.body?.key ?? "").trim().toUpperCase();
+  const name = String(req.body?.name ?? "").trim();
+  if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án 2–6 ký tự, chữ in hoa hoặc số, bắt đầu bằng chữ" });
+  if (!name) return reply.code(400).send({ error: "Thiếu tên dự án" });
+  const project = await createProject(db, key, name.slice(0, 120));
+  if (!project) return reply.code(409).send({ error: `Mã ${key} đã có` });
+  changed();
+  broadcast({ type: "project.created", project });
+  await log(project.id, actorOf(req), "project.created", project.key, { title: project.name });
+  return reply.code(201).send(project);
+});
 
 app.get<{ Params: { key: string } }>("/api/projects/:key/issues", async (req) => listIssues(db, req.params.key));
 
@@ -95,7 +122,7 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
   if (before.status !== issue.status) {
     await log(issue.projectId, actorOf(req), "issue.moved", issue.key, { title: issue.title, from: before.status, to: issue.status });
   }
-  const fields = (["title", "assignee", "tag", "dueDate"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
+  const fields = (["title", "assignee", "tag", "startDate", "dueDate"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
   if (fields.length) await log(issue.projectId, actorOf(req), "issue.updated", issue.key, { title: issue.title, fields });
   return issue;
 });
@@ -143,6 +170,155 @@ app.delete<{ Params: { id: string } }>("/api/checklist/:id", async (req, reply) 
   if (!item) return reply.code(404).send({ error: "Không có việc con này" });
   await checklistChanged(req, item.issueId, "check.removed", item.text);
   return item;
+});
+
+// ---- tài liệu ----
+app.get<{ Params: { key: string } }>("/api/projects/:key/docs", async (req) => listDocs(db, req.params.key));
+
+app.post<{ Params: { key: string }; Body: { title?: string; body?: string } }>("/api/projects/:key/docs", async (req, reply) => {
+  const title = String(req.body?.title ?? "").trim();
+  if (!title) return reply.code(400).send({ error: "Thiếu tiêu đề tài liệu" });
+  const doc = await createDoc(db, req.params.key, title, String(req.body?.body ?? ""), actorOf(req));
+  if (!doc) return reply.code(404).send({ error: "Không có dự án" });
+  changed();
+  broadcast({ type: "doc.upserted", doc });
+  await log(doc.projectId, actorOf(req), "doc.created", null, { title: doc.title });
+  return reply.code(201).send(doc);
+});
+
+app.patch<{ Params: { id: string }; Body: DocPatch }>("/api/docs/:id", async (req, reply) => {
+  const p = req.body ?? {};
+  if (p.title !== undefined && !String(p.title).trim()) return reply.code(400).send({ error: "Tiêu đề trống" });
+  const before = await getDoc(db, Number(req.params.id));
+  if (!before) return reply.code(404).send({ error: "Không có tài liệu này" });
+  const doc = await updateDoc(db, before.id, { title: p.title?.trim(), body: p.body }, actorOf(req));
+  if (!doc) return reply.code(404).send({ error: "Không có tài liệu này" });
+  changed();
+  broadcast({ type: "doc.upserted", doc });
+  // Gõ liên tục sẽ lưu nhiều lần: cùng người sửa trong 10 phút chỉ ghi nhật ký một lần.
+  const quiet = before.updatedBy === doc.updatedBy && Date.now() - new Date(before.updatedAt).getTime() < 10 * 60_000;
+  if (!quiet || p.title !== undefined) await log(doc.projectId, actorOf(req), "doc.updated", null, { title: doc.title });
+  return doc;
+});
+
+app.delete<{ Params: { id: string } }>("/api/docs/:id", async (req, reply) => {
+  const doc = await deleteDoc(db, Number(req.params.id));
+  if (!doc) return reply.code(404).send({ error: "Không có tài liệu này" });
+  changed();
+  broadcast({ type: "doc.deleted", id: doc.id, projectId: doc.projectId });
+  await log(doc.projectId, actorOf(req), "doc.deleted", null, { title: doc.title });
+  return doc;
+});
+
+// ---- file: lưu trong thư mục Google Drive của trạm chủ ----
+const safeName = (n: string) => n.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^\.+/, "_").slice(0, 180) || "file";
+const stamp = () => { // giờ máy trạm chủ, VD 20261203-185527
+  const d = new Date(), z = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+};
+
+app.get<{ Params: { key: string } }>("/api/projects/:key/files", async (req) => listFiles(db, req.params.key));
+
+app.post<{ Params: { key: string } }>("/api/projects/:key/files", async (req, reply) => {
+  let name = "";
+  try { name = decodeURIComponent(String(req.headers[FILE_NAME_HEADER] ?? "")).trim(); } catch { /* tên hỏng */ }
+  if (!name) return reply.code(400).send({ error: "Thiếu tên file" });
+  const pid = await projectId(db, req.params.key);
+  if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
+  const rel = join(req.params.key, `${stamp()}_${safeName(name)}`);
+  const full = join(FILES_DIR, rel);
+  mkdirSync(dirname(full), { recursive: true });
+  const max = MAX_FILE_MB * 1024 * 1024;
+  let size = 0;
+  const counter = new Transform({
+    transform(chunk: Buffer, _e, cb) { size += chunk.length; cb(size > max ? new Error(`File quá ${MAX_FILE_MB} MB`) : null, chunk); },
+  });
+  try {
+    await pipeline(req.body as Readable, counter, createWriteStream(full + ".tmp"));
+    renameSync(full + ".tmp", full);
+  } catch (e) {
+    try { unlinkSync(full + ".tmp"); } catch { /* đã xóa */ }
+    const code = (e as NodeJS.ErrnoException).code;
+    return reply.code(code ? 500 : 413).send({ error: code ? `Không ghi được vào ${FILES_DIR} (${code})` : (e as Error).message });
+  }
+  const file = await addFile(db, pid, name, rel, size, actorOf(req));
+  changed();
+  broadcast({ type: "file.added", file });
+  await log(pid, actorOf(req), "file.uploaded", null, { title: name });
+  return reply.code(201).send(file);
+});
+
+app.get<{ Params: { id: string } }>("/api/files/:id/download", async (req, reply) => {
+  const f = await getFile(db, Number(req.params.id));
+  const full = f && join(FILES_DIR, f.stored);
+  if (!f || !full || !existsSync(full)) return reply.code(404).send({ error: "Không thấy file trên trạm chủ" });
+  reply.header("content-type", "application/octet-stream");
+  reply.header("content-length", statSync(full).size);
+  reply.header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`);
+  return reply.send(createReadStream(full));
+});
+
+// Xóa: chuyển file vào thư mục _DA_XOA (Google Drive vẫn giữ), không xóa hẳn.
+app.delete<{ Params: { id: string } }>("/api/files/:id", async (req, reply) => {
+  const f = await getFile(db, Number(req.params.id));
+  if (!f) return reply.code(404).send({ error: "Không có file này" });
+  const full = join(FILES_DIR, f.stored);
+  if (existsSync(full)) {
+    const to = join(FILES_DIR, "_DA_XOA", f.stored);
+    mkdirSync(dirname(to), { recursive: true });
+    renameSync(full, to);
+  }
+  await deleteFileRow(db, f.id);
+  changed();
+  broadcast({ type: "file.deleted", id: f.id, projectId: f.projectId });
+  await log(f.projectId, actorOf(req), "file.deleted", null, { title: f.name });
+  return { ok: true };
+});
+
+// ---- lịch họp ----
+const meetingError = (m: Partial<NewMeeting>, partial: boolean): string | null => {
+  if ((!partial || m.title !== undefined) && !String(m.title ?? "").trim()) return "Thiếu tên cuộc họp";
+  if ((!partial || m.startsAt !== undefined) && Number.isNaN(Date.parse(String(m.startsAt)))) return "Giờ họp không hợp lệ";
+  if ((!partial || m.minutes !== undefined) && !(Number(m.minutes) >= 5 && Number(m.minutes) <= 600)) return "Thời lượng 5–600 phút";
+  if (m.meetUrl && !/^https:\/\//.test(m.meetUrl)) return "Link họp phải bắt đầu bằng https://";
+  return null;
+};
+
+app.get<{ Params: { key: string } }>("/api/projects/:key/meetings", async (req) => listMeetings(db, req.params.key));
+
+app.post<{ Params: { key: string }; Body: NewMeeting }>("/api/projects/:key/meetings", async (req, reply) => {
+  const b = req.body ?? ({} as NewMeeting);
+  const err = meetingError(b, false);
+  if (err) return reply.code(400).send({ error: err });
+  const meeting = await createMeeting(db, req.params.key, { ...b, title: b.title.trim(), minutes: Number(b.minutes) }, actorOf(req));
+  if (!meeting) return reply.code(404).send({ error: "Không có dự án" });
+  changed();
+  broadcast({ type: "meeting.upserted", meeting });
+  await log(meeting.projectId, actorOf(req), "meeting.created", null, { title: meeting.title, to: meeting.startsAt });
+  return reply.code(201).send(meeting);
+});
+
+app.patch<{ Params: { id: string }; Body: MeetingPatch }>("/api/meetings/:id", async (req, reply) => {
+  const p = req.body ?? {};
+  const err = meetingError(p, true);
+  if (err) return reply.code(400).send({ error: err });
+  const meeting = await updateMeeting(db, Number(req.params.id), { ...p, title: p.title?.trim(), minutes: p.minutes === undefined ? undefined : Number(p.minutes) });
+  if (!meeting) return reply.code(404).send({ error: "Không có cuộc họp này" });
+  changed();
+  broadcast({ type: "meeting.upserted", meeting });
+  if (p.title !== undefined || p.startsAt !== undefined || p.minutes !== undefined) {
+    await log(meeting.projectId, actorOf(req), "meeting.updated", null, { title: meeting.title, to: meeting.startsAt });
+  }
+  return meeting;
+});
+
+app.delete<{ Params: { id: string } }>("/api/meetings/:id", async (req, reply) => {
+  const m = await deleteMeeting(db, Number(req.params.id));
+  if (!m) return reply.code(404).send({ error: "Không có cuộc họp này" });
+  changed();
+  broadcast({ type: "meeting.deleted", id: m.id, projectId: m.projectId });
+  await log(m.projectId, actorOf(req), "meeting.deleted", null, { title: m.title, to: m.startsAt });
+  return m;
 });
 
 // ---- error log ----

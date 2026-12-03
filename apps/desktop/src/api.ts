@@ -30,6 +30,8 @@ export const startHostServer = (dataDir: string, backupDir: string) =>
   invoke<HostInfo>("start_host_server", { dataDir: dataDir || null, backupDir: backupDir || null });
 export const hostServerExitCode = () => invoke<number | null>("host_server_exit_code");
 export const lanIp = () => (inTauri ? invoke<string | null>("lan_ip") : Promise.resolve(null));
+export const openExternal = (target: string) =>
+  inTauri ? invoke<void>("open_external", { target }) : Promise.resolve(void window.open(target, "_blank"));
 export const tailscaleIp = () => (inTauri ? invoke<string | null>("tailscale_ip") : Promise.resolve(null));
 
 // ---- REST ----

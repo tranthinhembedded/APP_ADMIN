@@ -73,6 +73,42 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX checklist_issue ON checklist_items(issue_id, position);
   `,
+  // 4: ngày bắt đầu (Timeline), tài liệu, file, lịch họp
+  `
+  ALTER TABLE issues ADD COLUMN start_date DATE;
+  CREATE TABLE docs (
+    id         SERIAL PRIMARY KEY,
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL,
+    body       TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX docs_project ON docs(project_id, title);
+  CREATE TABLE files (
+    id          SERIAL PRIMARY KEY,
+    project_id  INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    stored      TEXT NOT NULL,
+    size        BIGINT NOT NULL,
+    uploaded_by TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX files_project ON files(project_id, created_at DESC);
+  CREATE TABLE meetings (
+    id         SERIAL PRIMARY KEY,
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL,
+    starts_at  TIMESTAMPTZ NOT NULL,
+    minutes    INT  NOT NULL DEFAULT 30,
+    attendees  TEXT NOT NULL DEFAULT '',
+    meet_url   TEXT NOT NULL DEFAULT '',
+    notes      TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX meetings_project_time ON meetings(project_id, starts_at);
+  `,
 ];
 
 export type Db = PGlite;
@@ -92,26 +128,33 @@ export async function openDb(dataDir: string): Promise<Db> {
 
 const ISSUE_SELECT = `
   SELECT i.id, i.project_id, p.key || '-' || i.num AS key, i.title, i.status, i.assignee, i.tag,
-         to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.position, i.updated_at,
+         to_char(i.start_date, 'YYYY-MM-DD') AS start_date, to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.position, i.updated_at,
          (SELECT count(*)::int FROM checklist_items c WHERE c.issue_id = i.id) AS check_total,
          (SELECT count(*)::int FROM checklist_items c WHERE c.issue_id = i.id AND c.done) AS check_done
   FROM issues i JOIN projects p ON p.id = i.project_id`;
 
 interface IssueRow {
   id: number; project_id: number; key: string; title: string; status: IssueStatus;
-  assignee: string | null; tag: string | null; due_date: string | null; position: number; updated_at: Date;
+  assignee: string | null; tag: string | null; start_date: string | null; due_date: string | null; position: number; updated_at: Date;
   check_total: number; check_done: number;
 }
 
 const toIssue = (r: IssueRow): Issue => ({
   id: r.id, projectId: r.project_id, key: r.key, title: r.title, status: r.status,
-  assignee: r.assignee, tag: r.tag, dueDate: r.due_date, position: r.position,
+  assignee: r.assignee, tag: r.tag, startDate: r.start_date, dueDate: r.due_date, position: r.position,
   updatedAt: new Date(r.updated_at).toISOString(),
   checkTotal: r.check_total, checkDone: r.check_done,
 });
 
 export async function listProjects(db: Db): Promise<Project[]> {
   return (await db.query<Project>(`SELECT id, key, name FROM projects ORDER BY id`)).rows;
+}
+
+/** null = mã đã có. */
+export async function createProject(db: Db, key: string, name: string): Promise<Project | null> {
+  const r = await db.query<Project>(
+    `INSERT INTO projects (key, name) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING id, key, name`, [key, name]);
+  return r.rows[0] ?? null;
 }
 
 export async function getIssue(db: Db, id: number): Promise<Issue | null> {
@@ -133,16 +176,16 @@ export async function createIssue(db: Db, projectKey: string, input: NewIssue): 
     const pos = (await tx.query<{ m: number | null }>(
       `SELECT max(position) AS m FROM issues WHERE project_id = $1 AND status = $2`, [p.id, status])).rows[0].m ?? 0;
     const r = await tx.query<{ id: number }>(
-      `INSERT INTO issues (project_id, num, title, status, assignee, tag, due_date, position)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [p.id, p.num, input.title, status, input.assignee ?? null, input.tag ?? null, input.dueDate ?? null, pos + 1]);
+      `INSERT INTO issues (project_id, num, title, status, assignee, tag, start_date, due_date, position)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [p.id, p.num, input.title, status, input.assignee ?? null, input.tag ?? null, input.startDate ?? null, input.dueDate ?? null, pos + 1]);
     return r.rows[0].id;
   });
   return id == null ? null : getIssue(db, id);
 }
 
 const PATCH_COLUMNS: Record<keyof IssuePatch, string> = {
-  title: "title", status: "status", assignee: "assignee", tag: "tag", dueDate: "due_date", position: "position",
+  title: "title", status: "status", assignee: "assignee", tag: "tag", startDate: "start_date", dueDate: "due_date", position: "position",
 };
 
 export async function updateIssue(db: Db, id: number, patch: IssuePatch): Promise<Issue | null> {
@@ -166,11 +209,11 @@ export async function seedIfEmpty(db: Db): Promise<boolean> {
   const sample: NewIssue[] = [
     { title: "Gắn đèn chiếu sáng vòng", status: "done", assignee: "Bình", tag: "Cơ khí" },
     { title: "Test chạy liên tục 8 giờ", status: "done", assignee: "An", tag: "Test" },
-    { title: "Vẽ PCB nguồn 24 V rev B", status: "review", assignee: "Châu", tag: "PCB", dueDate: "2026-12-02" },
-    { title: "Hiệu chỉnh ngưỡng đếm camera 2", status: "doing", assignee: "Thịnh", tag: "Vision", dueDate: "2026-12-04" },
-    { title: "Driver CAN cho board STM32 băng tải", status: "doing", assignee: "Châu", tag: "Firmware", dueDate: "2026-12-02" },
-    { title: "Viết tài liệu lắp đặt cho khách", status: "todo", assignee: "An", tag: "Tài liệu", dueDate: "2026-12-07" },
-    { title: "Đặt mua camera Hikrobot dự phòng", status: "todo", assignee: "Bình", tag: "BOM", dueDate: "2026-12-05" },
+    { title: "Vẽ PCB nguồn 24 V rev B", status: "review", assignee: "Châu", tag: "PCB", startDate: "2026-11-24", dueDate: "2026-12-02" },
+    { title: "Hiệu chỉnh ngưỡng đếm camera 2", status: "doing", assignee: "Thịnh", tag: "Vision", startDate: "2026-11-30", dueDate: "2026-12-04" },
+    { title: "Driver CAN cho board STM32 băng tải", status: "doing", assignee: "Châu", tag: "Firmware", startDate: "2026-11-26", dueDate: "2026-12-02" },
+    { title: "Viết tài liệu lắp đặt cho khách", status: "todo", assignee: "An", tag: "Tài liệu", startDate: "2026-12-03", dueDate: "2026-12-07" },
+    { title: "Đặt mua camera Hikrobot dự phòng", status: "todo", assignee: "Bình", tag: "BOM", startDate: "2026-12-04", dueDate: "2026-12-05" },
   ];
   for (const s of sample) await createIssue(db, "DSP", s);
   // Việc con mẫu cho DSP-4

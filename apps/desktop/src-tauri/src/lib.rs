@@ -102,6 +102,18 @@ fn host_server_exit_code(state: tauri::State<ServerProc>) -> Result<Option<i32>,
     }
 }
 
+/// Mở link họp (https) bằng trình duyệt mặc định, hoặc mở một thư mục có thật bằng trình quản lý file.
+/// Chỉ nhận hai loại này để trang web không thể chạy lệnh tùy ý.
+#[tauri::command]
+fn open_external(target: String) -> Result<(), String> {
+    let is_url = target.starts_with("https://") || target.starts_with("http://");
+    if !is_url && !PathBuf::from(&target).is_dir() {
+        return Err(format!("Không mở được: {target}"));
+    }
+    let opener = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+    Command::new(opener).arg(&target).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// IP LAN của máy này, để báo cho máy thành viên. Không gửi gói tin nào ra ngoài.
 #[tauri::command]
 fn lan_ip() -> Option<String> {
@@ -157,7 +169,7 @@ fn stop_server(app: &tauri::AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .manage(ServerProc(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip])
+        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external])
         .build(tauri::generate_context!())
         .expect("lỗi khởi động app")
         .run(|app, event| {

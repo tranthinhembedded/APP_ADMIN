@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { STATUS_LABEL, type ChecklistItem, type Issue } from "@app/shared";
+import { useEffect, useState } from "react";
+import { STATUS_LABEL, type ChecklistItem, type Issue, type IssuePatch } from "@app/shared";
 import { STATUS_COLOR, STATUS_INK, fmtDateTime } from "../ui";
 
 /** Khung chi tiết việc bên phải board: thông tin chính + checklist việc con. */
-export function IssueDetail({ issue, items, onClose, onAdd, onToggle, onRename, onRemove }: {
+export function IssueDetail({ issue, items, onClose, onPatch, onAdd, onToggle, onRename, onRemove }: {
   issue: Issue; items: ChecklistItem[] | undefined;
   onClose: () => void;
+  onPatch: (p: IssuePatch) => void;
   onAdd: (text: string) => void;
   onToggle: (it: ChecklistItem) => void;
   onRename: (it: ChecklistItem, text: string) => void;
@@ -15,7 +16,6 @@ export function IssueDetail({ issue, items, onClose, onAdd, onToggle, onRename, 
   const total = items?.length ?? issue.checkTotal;
   const done = items ? items.filter((i) => i.done).length : issue.checkDone;
   const pct = total ? Math.round((done / total) * 100) : 0;
-  const due = issue.dueDate ? `${issue.dueDate.slice(8, 10)}/${issue.dueDate.slice(5, 7)}/${issue.dueDate.slice(0, 4)}` : "—";
 
   return (
     <aside className="detail idetail">
@@ -24,10 +24,13 @@ export function IssueDetail({ issue, items, onClose, onAdd, onToggle, onRename, 
           <button className="xbtn" onClick={onClose} aria-label="Đóng chi tiết">✕</button></div>
         <h3>{issue.title}</h3>
         <div><span className="pill" style={{ background: STATUS_COLOR[issue.status], color: STATUS_INK[issue.status] }}>{STATUS_LABEL[issue.status]}</span></div>
-        <div className="kv">
-          <div>Người làm</div><div>{issue.assignee ?? "—"}</div>
-          <div>Hạn</div><div>{due}</div>
-          <div>Nhãn</div><div>{issue.tag ?? "—"}</div>
+        <div className="kv kvin">
+          <div>Người làm</div><TextField value={issue.assignee} placeholder="VD: An" onSave={(v) => onPatch({ assignee: v })} />
+          <div>Bắt đầu</div><input type="date" className="inp" value={issue.startDate ?? ""} max={issue.dueDate ?? undefined}
+            onChange={(e) => onPatch({ startDate: e.target.value || null })} />
+          <div>Hạn</div><input type="date" className="inp" value={issue.dueDate ?? ""} min={issue.startDate ?? undefined}
+            onChange={(e) => onPatch({ dueDate: e.target.value || null })} />
+          <div>Nhãn</div><TextField value={issue.tag} placeholder="VD: Firmware" onSave={(v) => onPatch({ tag: v })} />
         </div>
       </div>
 
@@ -70,4 +73,13 @@ function CheckRow({ it, onToggle, onRename, onRemove }: {
       <button className="xbtn del" onClick={() => onRemove(it)} aria-label="Xóa việc con">✕</button>
     </div>
   );
+}
+
+/** Ô chữ lưu khi rời ô hoặc Enter; trống = bỏ giá trị. */
+function TextField({ value, placeholder, onSave }: { value: string | null; placeholder: string; onSave: (v: string | null) => void }) {
+  const [v, setV] = useState(value ?? "");
+  useEffect(() => setV(value ?? ""), [value]);
+  const save = () => { const t = v.trim() || null; if (t !== value) onSave(t); };
+  return <input className="inp" value={v} placeholder={placeholder} onChange={(e) => setV(e.target.value)} onBlur={save}
+    onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />;
 }

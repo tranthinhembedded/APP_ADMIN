@@ -7,6 +7,8 @@ const FIELD_LABEL: Record<string, string> = {
   symptom: "hiện tượng", cause: "nguyên nhân", fix: "cách xử lý", severity: "mức độ", issueKey: "việc liên quan",
 };
 
+const when = (iso?: string) => (iso ? `lúc ${fmtTime(iso)} ${dayLabel(iso).toLowerCase()}` : "");
+
 /** Câu mô tả một dòng nhật ký, không gồm tên người làm. */
 export function activityText(a: Activity): string {
   const k = a.targetKey ?? "";
@@ -23,17 +25,28 @@ export function activityText(a: Activity): string {
     case "check.done": return `xong việc con của ${k}: ${a.detail.item ?? ""}`;
     case "check.undone": return `bỏ đánh dấu việc con của ${k}: ${a.detail.item ?? ""}`;
     case "check.removed": return `xóa việc con của ${k}: ${a.detail.item ?? ""}`;
+    case "project.created": return `tạo dự án ${k}`;
+    case "doc.created": return "tạo tài liệu";
+    case "doc.updated": return "sửa tài liệu";
+    case "doc.deleted": return "xóa tài liệu";
+    case "file.uploaded": return "tải file lên";
+    case "file.deleted": return "xóa file";
+    case "meeting.created": return `lên lịch họp ${when(a.detail.to)}`;
+    case "meeting.updated": return `đổi lịch họp ${when(a.detail.to)}`;
+    case "meeting.deleted": return "hủy cuộc họp";
   }
 }
 
 const KIND_COLOR = (a: Activity) =>
-  a.action === "error.fixed" || a.action === "check.done" ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
+  a.action === "error.fixed" || a.action === "check.done" ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)"
+  : /^(doc|file|meeting|project)/.test(a.action) ? "var(--lav)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
 
-type Kind = "all" | "issue" | "error";
+type Kind = "all" | "issue" | "error" | "other";
 
 export function ActivityView({ project, activity }: { project: Project; activity: Activity[] }) {
   const [kind, setKind] = useState<Kind>("all");
-  const list = activity.filter((a) => kind === "all" || a.action.startsWith(kind) || (kind === "issue" && a.action.startsWith("check")));
+  const group = (a: Activity): Kind => a.action.startsWith("issue") || a.action.startsWith("check") ? "issue" : a.action.startsWith("error") ? "error" : "other";
+  const list = activity.filter((a) => kind === "all" || group(a) === kind);
   const groups: [string, Activity[]][] = [];
   for (const a of list) {
     const day = dayLabel(a.createdAt);
@@ -47,7 +60,7 @@ export function ActivityView({ project, activity }: { project: Project; activity
         <div><h2>Nhật ký hoạt động</h2><div className="muted">{activity.length} thao tác gần nhất · server tự ghi, không sửa được</div></div>
         <div className="grow" />
         <div className="seg">
-          {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"]] as const).map(([k, l]) => (
+          {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"], ["other", "Tài liệu, file, họp"]] as const).map(([k, l]) => (
             <div key={k} className={`click ${kind === k ? "on" : ""}`} onClick={() => setKind(k)}>{l}</div>
           ))}
         </div>
