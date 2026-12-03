@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
-  ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type BackupInfo, type ChecklistItem, type Doc, type DocPatch, type FileInfo, type IssuePatch, type Meeting,
+  CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
+  type Activity, type ChatMessage, type BackupInfo, type ChecklistItem, type Doc, type DocPatch, type FileInfo, type IssuePatch, type Meeting,
   type MeetingPatch, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo, type Issue, type IssueStatus, type NewErrorLog, type Project,
 } from "@app/shared";
 import {
@@ -24,15 +24,17 @@ import { FilesView } from "./views/FilesView";
 import { MeetingsView } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
+import { ChatView, IconChat } from "./views/ChatView";
 
-type View = "board" | "timeline" | "docs" | "files" | "meetings" | "errors" | "activity";
-const VIEWS: View[] = ["board", "timeline", "docs", "files", "meetings", "errors", "activity"];
+type View = "board" | "timeline" | "chat" | "docs" | "files" | "meetings" | "errors" | "activity";
+const VIEWS: View[] = ["board", "timeline", "chat", "docs", "files", "meetings", "errors", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  board: "Board", timeline: "Timeline", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
+  board: "Board", timeline: "Timeline", chat: "Chat", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   board: <IconBoard size={15} />,
   timeline: <IconTimeline size={15} />,
+  chat: <IconChat size={15} />,
   docs: <IconDocs size={15} />,
   files: <IconFiles size={15} />,
   meetings: <IconMeetings size={15} />,
@@ -129,6 +131,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [active, setActive] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [view, setView] = useState<View>("board");
+  const viewRef = useRef<View>(view);
+  viewRef.current = view;
   const [selIssue, setSelIssue] = useState<number | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [myOnly, setMyOnly] = useState(false);
@@ -142,6 +146,12 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatMore, setChatMore] = useState(false); // còn tin cũ hơn chưa tải
+  // Tin cuối đã xem của dự án đang mở, lưu trên máy để tắt app mở lại vẫn biết tin nào chưa đọc.
+  const [chatSeen, setChatSeen] = useState({ key: "", id: 0 });
+  const seenUpTo = (id: number) => setChatSeen((s) => (id > s.id ? { ...s, id } : s));
+  useEffect(() => { if (chatSeen.key) localStorage.setItem(`app-admin.chatSeen.${chatSeen.key}`, String(chatSeen.id)); }, [chatSeen]);
   const [filesDir, setFilesDir] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
   const [addSignal, setAddSignal] = useState(0);
@@ -212,6 +222,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
+    // Trạm chủ bản cũ chưa có chat: bỏ qua, các màn khác vẫn chạy.
+    const cm = await api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []);
+    setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -243,6 +256,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "meeting.upserted" && mine(ev.meeting.projectId)) setMeetings((l) => upsert(l, ev.meeting).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
     if (ev.type === "meeting.deleted" && mine(ev.projectId)) setMeetings((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "chat.added" && mine(ev.message.projectId)) {
+      setMessages((l) => (l.some((x) => x.id === ev.message.id) ? l : [...l, ev.message]));
+      if (viewRef.current === "chat") seenUpTo(ev.message.id);
+    }
+    if (ev.type === "chat.deleted" && mine(ev.projectId)) {
+      setMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
+    }
     if (ev.type === "activity.added") {
       setActivity((list) => ev.activity.projectId !== projectId.current || list.some((a) => a.id === ev.activity.id)
         ? list : [ev.activity, ...list]);
@@ -253,6 +273,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   }), [base, loadProjects]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
+  useEffect(() => { if (view === "chat") seenUpTo(messages.at(-1)?.id ?? 0); }, [view, messages]);
+  // Tin chưa đọc: tin người khác gửi sau lần xem cuối; tin bị xóa tự mất khỏi số đếm.
+  const chatUnread = messages.filter((m) => m.id > chatSeen.id && m.sender !== cfg.userName).length;
 
   // Mất kết nối thì không cho sửa: dữ liệu chỉ có một bản ở trạm chủ, tránh lệch giữa các máy.
   const canEdit = () => {
@@ -362,6 +385,24 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (r) setMeetings((l) => upsert(l, r));
   };
   const deleteMeeting = async (id: number) => { if (await call(`/api/meetings/${id}`, "DELETE")) setMeetings((l) => l.filter((x) => x.id !== id)); };
+  const loadOlderMessages = async () => {
+    if (!active || !messages.length) return;
+    try {
+      const older = await api<ChatMessage[]>(base, `/api/projects/${active}/messages?before=${messages[0].id}`);
+      setMessages((l) => [...older.filter((o) => !l.some((x) => x.id === o.id)), ...l]);
+      setChatMore(older.length === CHAT_PAGE);
+    } catch (e) { flash(`Không tải được tin cũ: ${(e as Error).message}`); }
+  };
+  const sendMessage = async (body: string, replyToId: number | null) => {
+    const m = active ? await call<ChatMessage>(`/api/projects/${active}/messages`, "POST", { body, replyToId }) : null;
+    if (m) setMessages((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
+    return !!m;
+  };
+  const deleteMessage = async (id: number) => {
+    if (await call(`/api/messages/${id}`, "DELETE")) {
+      setMessages((l) => l.filter((x) => x.id !== id).map((x) => (x.replyToId === id ? { ...x, replyToId: null, reply: null } : x)));
+    }
+  };
   const open = (target: string) => openExternal(target).catch((e) => flash(String(e)));
 
   const detailOf = (id: number | null) => {
@@ -442,6 +483,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                           {VIEW_ICON[v]}
                           <span>{VIEW_LABEL[v]}</span>
                           {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                          {v === "chat" && chatUnread > 0 && <span className="r badge" title="Tin chưa đọc">{chatUnread}</span>}
                           {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
                           {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
                           {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
@@ -463,6 +505,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           {project ? (
             view === "timeline" ? <TimelineView project={project} issues={visibleIssues} selected={selIssue} onSelect={setSelIssue}
                 onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} />
+            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={cfg.userName} issues={issues}
+                onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
+                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }} />
             : view === "docs" ? <DocsView project={project} docs={docs} me={cfg.userName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} />
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
                 canEdit={canEdit} onDelete={deleteFile} onFlash={flash}
