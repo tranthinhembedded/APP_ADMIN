@@ -8,19 +8,34 @@ import { connectGmail, loadGmail, sendWithGmail } from "../gmail";
 import {
   IconBold, IconCheck, IconChevronDown, IconChevronUp, IconClose, IconItalic, IconList, IconMail, IconPlus, IconSend, IconTable, IconTrash,
 } from "../icons";
-import { REPORT_SECTIONS, periodOf, reportHtml, vnDate, type ReportSection } from "../report-html";
+import { REPORT_SECTIONS, monthRange, periodOf, reportHtml, reportSectionsFor, vnDate, type ReportKind, type ReportSection } from "../report-html";
 import { fmtDateTime } from "../ui";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const ALL_SECTIONS: ReportSection[] = REPORT_SECTIONS.map((s) => s.key);
 
-type PeriodPreset = "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "custom";
-const PRESETS: { key: Exclude<PeriodPreset, "custom">; label: string }[] = [
-  { key: "thisWeek", label: "Tuần này" },
-  { key: "lastWeek", label: "Tuần trước" },
-  { key: "thisMonth", label: "Tháng này" },
-  { key: "lastMonth", label: "Tháng trước" },
+type PeriodPreset = "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "custom";
+
+const REPORT_KINDS: { key: ReportKind; label: string }[] = [
+  { key: "day", label: "Báo cáo ngày" },
+  { key: "week", label: "Báo cáo tuần" },
+  { key: "month", label: "Báo cáo tháng" },
 ];
+
+const KIND_PRESETS: Record<ReportKind, { key: Exclude<PeriodPreset, "custom">; label: string }[]> = {
+  day: [
+    { key: "today", label: "Hôm nay" },
+    { key: "yesterday", label: "Hôm qua" },
+  ],
+  week: [
+    { key: "thisWeek", label: "Tuần này" },
+    { key: "lastWeek", label: "Tuần trước" },
+  ],
+  month: [
+    { key: "thisMonth", label: "Tháng này" },
+    { key: "lastMonth", label: "Tháng trước" },
+  ],
+};
 
 function isoWeek(d = new Date()): number {
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
@@ -30,16 +45,21 @@ function isoWeek(d = new Date()): number {
   return Math.ceil((((t.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
 }
 
-function detectPreset(from: string | null, to: string | null): { preset: PeriodPreset; from: string; to: string } {
+function detectPeriod(from: string | null, to: string | null): { kind: ReportKind; preset: PeriodPreset; from: string; to: string } {
   if (!from || !to) {
     const def = periodOf("thisWeek");
-    return { preset: "thisWeek", from: def.from, to: def.to };
+    return { kind: "week", preset: "thisWeek", from: def.from, to: def.to };
   }
-  for (const p of PRESETS) {
-    const r = periodOf(p.key);
-    if (r.from === from && r.to === to) return { preset: p.key, from, to };
+  for (const kind of ["day", "week", "month"] as const) {
+    for (const p of KIND_PRESETS[kind]) {
+      const r = periodOf(p.key);
+      if (r.from === from && r.to === to) return { kind, preset: p.key, from, to };
+    }
   }
-  return { preset: "custom", from, to };
+  if (from === to) return { kind: "day", preset: "custom", from, to };
+  const mr = monthRange(from.slice(0, 7));
+  if (mr && mr.from === from && mr.to === to) return { kind: "month", preset: "custom", from, to };
+  return { kind: "week", preset: "custom", from, to };
 }
 
 function toSummary(m: Mail): MailSummary {
@@ -271,6 +291,7 @@ export function ReportView({
 
   // Period state
   const initPeriod = useMemo(() => periodOf("thisWeek"), []);
+  const [reportKind, setReportKind] = useState<ReportKind>("week");
   const [preset, setPreset] = useState<PeriodPreset>("thisWeek");
   const [periodFrom, setPeriodFrom] = useState(initPeriod.from);
   const [periodTo, setPeriodTo] = useState(initPeriod.to);
@@ -299,7 +320,13 @@ export function ReportView({
   const isSent = loadedMail?.status === "sent";
   const drafts = useMemo(() => mails.filter((m) => m.status === "draft"), [mails]);
   const sentList = useMemo(() => mails.filter((m) => m.status === "sent"), [mails]);
-  const subjectPlaceholder = useMemo(() => `VD: Báo cáo tuần ${isoWeek()} – ${project.name}`, [project.name]);
+  const sectionDefs = useMemo(() => reportSectionsFor(reportKind), [reportKind]);
+  const subjectPlaceholder = useMemo(() => {
+    if (reportKind === "day") return `VD: Báo cáo ngày ${vnDate(periodFrom)} – ${project.name}`;
+    if (reportKind === "month") return `VD: Báo cáo tháng ${periodFrom.slice(5, 7)}/${periodFrom.slice(0, 4)} – ${project.name}`;
+    const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(periodFrom) ? new Date(`${periodFrom}T00:00:00`) : new Date();
+    return `VD: Báo cáo tuần ${isoWeek(baseDate)} – ${project.name}`;
+  }, [reportKind, periodFrom, project.name]);
 
   const showError = useCallback((msg: string, reconnect = false) => {
     window.clearTimeout(noticeTimerRef.current);
@@ -359,6 +386,7 @@ export function ReportView({
     setSubject("");
     setBodyHtml("");
     setDirty(false);
+    setReportKind("week");
     setPreset("thisWeek");
     setPeriodFrom(def.from);
     setPeriodTo(def.to);
@@ -390,7 +418,8 @@ export function ReportView({
       setSubject(m.subject);
       setBodyHtml(m.bodyHtml);
       setDirty(false);
-      const det = detectPreset(m.periodFrom, m.periodTo);
+      const det = detectPeriod(m.periodFrom, m.periodTo);
+      setReportKind(det.kind);
       setPreset(det.preset);
       setPeriodFrom(det.from);
       setPeriodTo(det.to);
@@ -416,6 +445,17 @@ export function ReportView({
     }
   }, [isSent, loadedMail?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const handleSelectKind = (kind: ReportKind) => {
+    setReportKind(kind);
+    const defKey = kind === "day" ? "today" : kind === "month" ? "thisMonth" : "thisWeek";
+    const r = periodOf(defKey);
+    setPreset(defKey);
+    setPeriodFrom(r.from);
+    setPeriodTo(r.to);
+    setReport(null);
+    setPickerOpen(false);
+  };
+
   const handleSelectPreset = (p: PeriodPreset) => {
     setPreset(p);
     if (p !== "custom") {
@@ -425,11 +465,11 @@ export function ReportView({
     }
   };
 
-  const syncTableIntoEditor = useCallback((r: ProjectReport, nextSections: Set<ReportSection>, nextSkip: Set<string>) => {
+  const syncTableIntoEditor = useCallback((r: ProjectReport, nextSections: Set<ReportSection>, nextSkip: Set<string>, kind: ReportKind) => {
     const ed = editorRef.current;
     if (!ed) return;
     const enabled = ALL_SECTIONS.filter((k) => nextSections.has(k));
-    const html = reportHtml(r, enabled, nextSkip);
+    const html = reportHtml(r, enabled, nextSkip, kind);
     applyReportBlock(ed, html);
     setBodyHtml(serializeEditorBody(ed));
     setDirty(true);
@@ -450,7 +490,7 @@ export function ReportView({
       setSections(nextSections);
       setSkipKeys(nextSkip);
       setPickerOpen(true);
-      syncTableIntoEditor(r, nextSections, nextSkip);
+      syncTableIntoEditor(r, nextSections, nextSkip, reportKind);
     } catch (e) {
       showError(`Không tổng hợp được: ${(e as Error).message}`);
     } finally {
@@ -463,7 +503,7 @@ export function ReportView({
     const next = new Set(sections);
     if (next.has(key)) next.delete(key); else next.add(key);
     setSections(next);
-    syncTableIntoEditor(report, next, skipKeys);
+    syncTableIntoEditor(report, next, skipKeys, reportKind);
   };
 
   const toggleItem = (itemKey: string) => {
@@ -471,12 +511,12 @@ export function ReportView({
     const next = new Set(skipKeys);
     if (next.has(itemKey)) next.delete(itemKey); else next.add(itemKey);
     setSkipKeys(next);
-    syncTableIntoEditor(report, sections, next);
+    syncTableIntoEditor(report, sections, next, reportKind);
   };
 
   const handleInsertAgain = () => {
     if (!report || isSent) return;
-    syncTableIntoEditor(report, sections, skipKeys);
+    syncTableIntoEditor(report, sections, skipKeys, reportKind);
     onFlash("Đã cập nhật bảng báo cáo trong thư", true);
   };
 
@@ -891,12 +931,25 @@ export function ReportView({
               </div>
             </div>
 
-            {/* Thanh chọn kỳ báo cáo + nút TỔNG HỢP */}
+            {/* Thanh chọn loại báo cáo (ngày / tuần / tháng) + kỳ + nút TỔNG HỢP */}
             {!isSent ? (
               <div className="rpt-period">
-                <span className="rpt-period-lbl">Kỳ báo cáo</span>
+                <div className="seg rpt-seg" role="tablist" aria-label="Loại báo cáo">
+                  {REPORT_KINDS.map((k) => (
+                    <div
+                      key={k.key}
+                      role="tab"
+                      aria-selected={reportKind === k.key}
+                      className={`click ${reportKind === k.key ? "on" : ""}`}
+                      onClick={() => handleSelectKind(k.key)}
+                    >
+                      {k.label}
+                    </div>
+                  ))}
+                </div>
+
                 <div className="seg rpt-seg">
-                  {PRESETS.map((p) => (
+                  {KIND_PRESETS[reportKind].map((p) => (
                     <div
                       key={p.key}
                       className={`click ${preset === p.key ? "on" : ""}`}
@@ -905,15 +958,53 @@ export function ReportView({
                       {p.label}
                     </div>
                   ))}
-                  <div
-                    className={`click ${preset === "custom" ? "on" : ""}`}
-                    onClick={() => handleSelectPreset("custom")}
-                  >
-                    Tự chọn
-                  </div>
+                  {reportKind === "week" && (
+                    <div
+                      className={`click ${preset === "custom" ? "on" : ""}`}
+                      onClick={() => handleSelectPreset("custom")}
+                    >
+                      Tự chọn
+                    </div>
+                  )}
                 </div>
 
-                {preset === "custom" ? (
+                {reportKind === "day" ? (
+                  <input
+                    type="date"
+                    className="inp rpt-date"
+                    aria-label="Chọn ngày báo cáo"
+                    value={periodFrom}
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      const v = e.target.value;
+                      setPeriodFrom(v);
+                      setPeriodTo(v);
+                      const t = periodOf("today").from;
+                      const y = periodOf("yesterday").from;
+                      setPreset(v === t ? "today" : v === y ? "yesterday" : "custom");
+                    }}
+                  />
+                ) : reportKind === "month" ? (
+                  <input
+                    type="month"
+                    className="inp rpt-date"
+                    aria-label="Chọn tháng báo cáo"
+                    value={periodFrom.slice(0, 7)}
+                    onChange={(e) => {
+                      const mr = monthRange(e.target.value);
+                      if (!mr) return;
+                      setPeriodFrom(mr.from);
+                      setPeriodTo(mr.to);
+                      const tm = periodOf("thisMonth");
+                      const lm = periodOf("lastMonth");
+                      setPreset(
+                        mr.from === tm.from && mr.to === tm.to ? "thisMonth"
+                        : mr.from === lm.from && mr.to === lm.to ? "lastMonth"
+                        : "custom",
+                      );
+                    }}
+                  />
+                ) : preset === "custom" ? (
                   <div className="rpt-dates">
                     <input
                       type="date"
@@ -951,8 +1042,14 @@ export function ReportView({
             ) : (
               loadedMail.periodFrom && loadedMail.periodTo && (
                 <div className="rpt-period ro">
-                  <span className="rpt-period-lbl">Kỳ báo cáo</span>
-                  <span className="rpt-range num">{vnDate(loadedMail.periodFrom)} – {vnDate(loadedMail.periodTo)}</span>
+                  <span className="rpt-period-lbl">
+                    {loadedMail.periodFrom === loadedMail.periodTo ? "Báo cáo ngày" : "Kỳ báo cáo"}
+                  </span>
+                  <span className="rpt-range num">
+                    {loadedMail.periodFrom === loadedMail.periodTo
+                      ? vnDate(loadedMail.periodFrom)
+                      : `${vnDate(loadedMail.periodFrom)} – ${vnDate(loadedMail.periodTo)}`}
+                  </span>
                 </div>
               )
             )}
@@ -968,7 +1065,9 @@ export function ReportView({
                   >
                     {pickerOpen ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
                     <b>Bảng phân loại</b>
-                    <span className="rpt-range num">{vnDate(report.from)} – {vnDate(report.to)}</span>
+                    <span className="rpt-range num">
+                      {report.from === report.to ? vnDate(report.from) : `${vnDate(report.from)} – ${vnDate(report.to)}`}
+                    </span>
                     <span className="rpt-cnt num">{reportSummaryCount.selected}/{reportSummaryCount.total} mục</span>
                   </button>
                   <div className="row" style={{ gap: 6 }}>
@@ -987,7 +1086,7 @@ export function ReportView({
 
                 {pickerOpen && (
                   <div className="rpt-picker-body">
-                    {REPORT_SECTIONS.map((sec) => {
+                    {sectionDefs.map((sec) => {
                       const items = report[sec.key] as (ReportIssue | ReportError)[];
                       const secOn = sections.has(sec.key);
                       const checkedCount = secOn ? items.filter((x) => !skipKeys.has(x.key)).length : 0;
