@@ -4,19 +4,19 @@ import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
   type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
-  type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
+  type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, daily, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import { accountRows, attention, checkAccounts } from "./accounts";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMail, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMail, IconMeetings,
   IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUpload, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -37,16 +37,18 @@ import { NotificationBell } from "./views/NotificationBell";
 import { ReportView, sortMails } from "./views/ReportView";
 import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
 import { ImportKanbanModal } from "./views/ImportKanbanModal";
+import { DailyTasksView, localTodayYmd } from "./views/DailyTasksView";
 import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
-type View = "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
-const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
+type View = "today" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
+const VIEWS: Exclude<View, "today">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
+  today: "Việc hôm nay", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
+  today: <IconCheck size={15} />,
   board: <IconBoard size={15} />,
   timeline: <IconTimeline size={15} />,
   chat: <IconChat size={15} />,
@@ -283,6 +285,61 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [updateDismissedVer, setUpdateDismissedVer] = useState<string | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
 
+  // Việc hôm nay (Task list today – cá nhân theo từng ngày, tự reset khi qua 00:00)
+  const [todayYmd, setTodayYmd] = useState<string>(localTodayYmd);
+  const todayYmdRef = useRef(todayYmd);
+  todayYmdRef.current = todayYmd;
+  const [dailyDate, setDailyDate] = useState<string>(localTodayYmd);
+  const dailyDateRef = useRef(dailyDate);
+  dailyDateRef.current = dailyDate;
+  const [dailyItems, setDailyItems] = useState<DailyTask[]>([]);
+  const [dailyDates, setDailyDates] = useState<DailyDateSummary[]>([]);
+  const [dailyLoading, setDailyLoading] = useState(false);
+
+  const loadDaily = useCallback(async (dateStr: string) => {
+    setDailyLoading(true);
+    try {
+      const res = await daily.list(base, dateStr);
+      if (dateStr === dailyDateRef.current) setDailyItems(res.items);
+      setDailyDates(res.dates);
+    } catch {
+      /* giữ dữ liệu cũ nếu mất mạng tạm */
+    } finally {
+      setDailyLoading(false);
+    }
+  }, [base]);
+
+  useEffect(() => {
+    if (link !== "online") return;
+    void loadDaily(dailyDate);
+  }, [link, dailyDate, meName, loadDaily]);
+
+  // Tự động kiểm tra qua ngày mới (mỗi 30 s + khi quay lại cửa sổ app): tự chuyển về ngày mới nếu đang ở Hôm nay.
+  useEffect(() => {
+    const checkDayRollover = () => {
+      const now = localTodayYmd();
+      if (now === todayYmdRef.current) return;
+      const prevToday = todayYmdRef.current;
+      todayYmdRef.current = now;
+      setTodayYmd(now);
+      if (dailyDateRef.current === prevToday) {
+        dailyDateRef.current = now;
+        setDailyDate(now);
+      }
+    };
+    const timer = window.setInterval(checkDayRollover, 30_000);
+    const onVis = () => { if (!document.hidden) checkDayRollover(); };
+    window.addEventListener("focus", checkDayRollover);
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("app-admin:check-day", checkDayRollover);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", checkDayRollover);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("app-admin:check-day", checkDayRollover);
+    };
+  }, []);
+
   useEffect(() => {
     if (!inTauri) return;
     let cancelled = false;
@@ -517,6 +574,18 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setMails((l) => sortMails(upsert(l, ev.mail, true)));
     }
     if (ev.type === "mail.deleted" && mine(ev.projectId)) setMails((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "daily.upserted") {
+      if (ev.task.taskDate === dailyDateRef.current) {
+        setDailyItems((l) => upsert(l, ev.task).sort((a, b) => a.position - b.position || a.id - b.id));
+      }
+      void loadDaily(dailyDateRef.current);
+    }
+    if (ev.type === "daily.deleted") {
+      if (ev.taskDate === dailyDateRef.current) {
+        setDailyItems((l) => l.filter((x) => x.id !== ev.id));
+      }
+      void loadDaily(dailyDateRef.current);
+    }
     if (ev.type === "file.added" && mine(ev.file.projectId)) setFiles((l) => upsert(l, ev.file, true));
     if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "meeting.upserted" && mine(ev.meeting.projectId)) setMeetings((l) => upsert(l, ev.meeting).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
@@ -1098,9 +1167,58 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     : link === "offline" ? (cfg.role === "host" ? "Server trạm chủ đang khởi động lại…" : `Mất kết nối trạm chủ ${cfg.hostAddress} – đang thử lại`)
     : null;
 
-  const titleTab = view === "chat" && activeConv
-    ? `Chat · ${convTitle(activeConv, cfg.userName)}`
-    : project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined;
+  const titleTab = view === "today"
+    ? `Việc hôm nay · ${cfg.userName}`
+    : view === "chat" && activeConv
+      ? `Chat · ${convTitle(activeConv, cfg.userName)}`
+      : project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined;
+
+  const todayBadge = useMemo(() => {
+    if (dailyDate === todayYmd) return { done: dailyItems.filter((i) => i.done).length, total: dailyItems.length };
+    const found = dailyDates.find((d) => d.date === todayYmd);
+    return found ? { done: found.done, total: found.total } : { done: 0, total: 0 };
+  }, [dailyDate, todayYmd, dailyItems, dailyDates]);
+
+  const myAssignedIssues = useMemo(
+    () => issues.filter((i) => i.assignee?.toLowerCase() === meName.toLowerCase()),
+    [issues, meName],
+  );
+
+  const addDailyTask = async (title: string, note: string, done: boolean) => {
+    if (!canEdit()) return;
+    try {
+      const created = await daily.create(base, { taskDate: dailyDate, title, note, done });
+      setDailyItems((l) => upsert(l, created).sort((a, b) => a.position - b.position || a.id - b.id));
+      void loadDaily(dailyDate);
+    } catch (e) { flash((e as Error).message); }
+  };
+
+  const patchDailyTask = async (id: number, patch: DailyTaskPatch) => {
+    if (!canEdit()) return;
+    try {
+      const updated = await daily.patch(base, id, patch);
+      setDailyItems((l) => upsert(l, updated).sort((a, b) => a.position - b.position || a.id - b.id));
+      void loadDaily(dailyDate);
+    } catch (e) { flash((e as Error).message); }
+  };
+
+  const deleteDailyTask = async (id: number) => {
+    if (!canEdit()) return;
+    try {
+      await daily.remove(base, id);
+      setDailyItems((l) => l.filter((x) => x.id !== id));
+      void loadDaily(dailyDate);
+    } catch (e) { flash((e as Error).message); }
+  };
+
+  const carryOverDaily = async (fromDate: string) => {
+    if (!canEdit()) return;
+    try {
+      const { added } = await daily.carryOver(base, fromDate, todayYmd);
+      await loadDaily(todayYmd);
+      flash(added.length ? `Đã chuyển ${added.length} việc chưa xong sang hôm nay` : "Các việc đó đã có trong danh sách hôm nay", true);
+    } catch (e) { flash((e as Error).message); }
+  };
 
   const updateAvailable = Boolean(
     remoteUpdate && myVersion && (myVersion === "dev" ? cfg.role === "member" : isNewerVersion(remoteUpdate.version, myVersion)),
@@ -1209,7 +1327,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             <span className="ell grow">Tìm nhanh…</span>
             <span className="kbd">Ctrl K</span>
           </button>
-          <div className={`it click ${myOnly ? "on" : ""}`}
+          <div className={`it click ${view === "today" ? "on" : ""}`}
+            onClick={() => { setMyOnly(false); setView("today"); setSelIssue(null); }}>
+            <IconCheck size={15} />
+            <span>Việc hôm nay</span>
+            <span className="r num">{todayBadge.total > 0 ? `${todayBadge.done}/${todayBadge.total}` : "0"}</span>
+          </div>
+          <div className={`it click ${myOnly && view !== "today" ? "on" : ""}`}
             onClick={() => { setMyOnly((v) => !v); if (view !== "board" && view !== "timeline") setView("board"); }}>
             <IconUserCheck size={15} />
             <span>Việc của tôi</span>
@@ -1334,7 +1458,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           </div>
         </aside>
         <main className={`main ${view === "whiteboard" || view === "report" ? "main-wb" : ""}`} key={`${active ?? ""}-${view}-${view === "chat" ? (activeConvId ?? "proj") : ""}`}>
-          {view === "chat" && activeConv ? (
+          {view === "today" ? (
+            <DailyTasksView
+              owner={meName || cfg.userName}
+              today={todayYmd}
+              selectedDate={dailyDate}
+              items={dailyItems}
+              dates={dailyDates}
+              loading={dailyLoading}
+              myIssues={myAssignedIssues}
+              onSelectDate={(d) => setDailyDate(d)}
+              onAdd={addDailyTask}
+              onPatch={patchDailyTask}
+              onDelete={deleteDailyTask}
+              onCarryOver={carryOverDaily}
+            />
+          ) : view === "chat" && activeConv ? (
             <ConversationView
               conversation={activeConv}
               messages={convMessages}

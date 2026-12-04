@@ -578,4 +578,46 @@ export type ServerEvent =
   | { type: "board.rejected"; boardId: number; reason: string } // VD quá số hình: máy gửi tải lại trang
   // Thư báo cáo: chỉ gửi tới máy của người soạn.
   | { type: "mail.upserted"; mail: MailSummary }
-  | { type: "mail.deleted"; id: number; projectId: number };
+  | { type: "mail.deleted"; id: number; projectId: number }
+  // Việc hôm nay (Task list today): chỉ gửi tới máy của đúng tài khoản sở hữu.
+  | { type: "daily.upserted"; task: DailyTask }
+  | { type: "daily.deleted"; id: number; taskDate: string };
+
+/** Một đầu việc trong danh sách Việc hôm nay (lưu riêng theo từng tài khoản và từng ngày). */
+export interface DailyTask {
+  id: number;
+  owner: string;
+  taskDate: string; // YYYY-MM-DD theo giờ máy người dùng
+  title: string;
+  note: string;
+  done: boolean;
+  doneAt: string | null;
+  position: number;
+  createdAt: string;
+}
+
+export interface NewDailyTask {
+  taskDate: string;
+  title: string;
+  note?: string;
+  done?: boolean;
+}
+
+export interface DailyTaskPatch {
+  title?: string;
+  note?: string;
+  done?: boolean;
+  position?: number;
+}
+
+export interface DailyDateSummary {
+  date: string; // YYYY-MM-DD
+  total: number;
+  done: number;
+}
+
+export interface DailyTaskList {
+  date: string;
+  items: DailyTask[];
+  dates: DailyDateSummary[];
+}

@@ -1,6 +1,6 @@
 import {
   DEFAULT_PORT, FILE_NAME_HEADER, NOTIFICATION_PAGE, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER, USER_HEADER,
-  type AppUpdateInfo, type NotificationList, type ServerEvent, type UpdateStatus,
+  type AppUpdateInfo, type DailyTask, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type NotificationList, type ServerEvent, type UpdateStatus,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
@@ -261,3 +261,13 @@ export async function installRemoteUpdate(base: string, update: AppUpdateInfo): 
     expectedSha256: update.sha256,
   });
 }
+
+// ---- Việc hôm nay (Task list today – cá nhân theo từng ngày) ----
+export const daily = {
+  list: (base: string, date: string) => api<DailyTaskList>(base, `/api/daily-tasks?date=${encodeURIComponent(date)}`),
+  create: (base: string, body: NewDailyTask) => api<DailyTask>(base, "/api/daily-tasks", { method: "POST", body }),
+  patch: (base: string, id: number, body: DailyTaskPatch) => api<DailyTask>(base, `/api/daily-tasks/${id}`, { method: "PATCH", body }),
+  remove: (base: string, id: number) => api<{ ok: true; id: number }>(base, `/api/daily-tasks/${id}`, { method: "DELETE" }),
+  carryOver: (base: string, fromDate: string, toDate: string) =>
+    api<{ added: DailyTask[] }>(base, "/api/daily-tasks/carry-over", { method: "POST", body: { fromDate, toDate } }),
+};

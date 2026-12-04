@@ -239,6 +239,21 @@ const MIGRATIONS: string[] = [
   ALTER TABLE docs ADD COLUMN parent_id INT REFERENCES docs(id) ON DELETE CASCADE;
   CREATE INDEX docs_parent ON docs(project_id, parent_id);
   `,
+  // 13: danh sách Việc hôm nay (Task list today) lưu riêng theo từng tài khoản và từng ngày
+  `
+  CREATE TABLE daily_tasks (
+    id         SERIAL PRIMARY KEY,
+    owner      TEXT NOT NULL,
+    task_date  TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    done       BOOLEAN NOT NULL DEFAULT FALSE,
+    done_at    TIMESTAMPTZ,
+    position   INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX daily_tasks_owner_date ON daily_tasks(lower(owner), task_date, position, id);
+  `,
 ];
 
 export type Db = PGlite;
