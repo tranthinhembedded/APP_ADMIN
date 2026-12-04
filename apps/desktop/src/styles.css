@@ -948,9 +948,6 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .wb-vav:first-child { margin-left: 0; }
 .wb-vmore { margin-left: 4px; font-size: 11px; font-weight: 700; color: var(--muted); background: rgba(255, 255, 255, 0.08); padding: 2px 6px; border-radius: var(--r-pill); }
 
-.wb-offline { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: rgba(240, 178, 50, 0.16); border-bottom: 1px solid rgba(240, 178, 50, 0.36); color: #FDE6A8; font-size: 12px; font-weight: 600; }
-.wb-offline-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none; }
-
 .wb-canvas { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .wb-notice { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 25; padding: 7px 14px; border-radius: var(--r-pill); background: rgba(242, 63, 67, 0.92); color: #ffffff; font-size: 12.5px; font-weight: 600; box-shadow: var(--shadow-float); animation: toastIn var(--t-fast) var(--ease); pointer-events: none; }
 
