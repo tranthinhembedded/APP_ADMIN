@@ -1,8 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import type { Doc, DocPatch, Project } from "@app/shared";
-import { IconPlus, IconTrash } from "../icons";
+import { IconDownload, IconPlus, IconTrash } from "../icons";
 import { Markdown, toggleTaskLine } from "../markdown";
 import { fmtDateTime } from "../ui";
+
+function safeFileName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, " ")
+    .slice(0, 80) || "tai-lieu";
+}
+
+function downloadMarkdown(title: string, body: string): string {
+  const cleanTitle = title.trim();
+  const content = cleanTitle && !body.trimStart().startsWith(`# ${cleanTitle}`)
+    ? `# ${cleanTitle}\n\n${body}`
+    : body;
+  const filename = `${safeFileName(cleanTitle)}.md`;
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return filename;
+}
 
 const TEMPLATE = `# Mục đích
 
@@ -16,12 +42,13 @@ const TEMPLATE = `# Mục đích
 - [ ] Bước 2
 `;
 
-export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDelete, onLink }: {
+export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDelete, onLink, onFlash }: {
   project: Project; docs: Doc[]; me: string; focusId?: number | null;
   onCreate: (title: string, body: string) => Promise<Doc | null>;
   onPatch: (id: number, p: DocPatch) => Promise<boolean>;
   onDelete: (id: number) => void;
   onLink: (url: string) => void;
+  onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [selId, setSelId] = useState<number | null>(focusId ?? docs[0]?.id ?? null);
   const [newTitle, setNewTitle] = useState<string | null>(null);
@@ -63,15 +90,16 @@ export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDele
             {!docs.length && newTitle === null && <div className="empty-row">Chưa có tài liệu</div>}
           </div>
         </aside>
-        {sel ? <DocEditor key={sel.id} doc={sel} me={me} fresh={sel.id === createdId} onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }} onLink={onLink} />
+        {sel ? <DocEditor key={sel.id} doc={sel} me={me} fresh={sel.id === createdId} onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }} onLink={onLink} onFlash={onFlash} />
           : <div className="docpane"><div className="empty">Chọn hoặc tạo một tài liệu</div></div>}
       </div>
     </>
   );
 }
 
-function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink }: {
+function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink, onFlash }: {
   doc: Doc; me: string; fresh: boolean; onPatch: (p: DocPatch) => Promise<boolean>; onDelete: () => void; onLink: (url: string) => void;
+  onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [mode, setMode] = useState<"view" | "edit">(fresh || !doc.body.trim() ? "edit" : "view");
   const [title, setTitle] = useState(doc.title);
@@ -108,6 +136,16 @@ function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink }: {
           <div className={`click ${mode === "view" ? "on" : ""}`} onClick={() => { if (state === "dirty") void save({ body }); setMode("view"); }}>Xem</div>
           <div className={`click ${mode === "edit" ? "on" : ""}`} onClick={() => setMode("edit")}>Sửa</div>
         </div>
+        <button
+          className="btn2"
+          title="Xuất tài liệu ra file Markdown (.md)"
+          onClick={() => {
+            const name = downloadMarkdown(title || doc.title, body);
+            onFlash?.(`Đã xuất ${name}`, true);
+          }}
+        >
+          <IconDownload size={14} />Xuất .md
+        </button>
         {confirmDel
           ? <><button className="btnbad" onClick={onDelete}>Xác nhận xóa</button><button className="btn2" onClick={() => setConfirmDel(false)}>Hủy</button></>
           : <button className="btn2" onClick={() => setConfirmDel(true)}><IconTrash size={14} />Xóa</button>}

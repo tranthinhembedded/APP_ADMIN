@@ -1181,7 +1181,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                 onRepoCreated={(r) => setRepos((l) => upsert(l, r).sort((a, b) => a.name.localeCompare(b.name)))}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
                 onOpenExternal={open} onFlash={flash} />
-            : view === "docs" ? <DocsView project={project} docs={docs} me={cfg.userName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} />
+            : view === "docs" ? <DocsView project={project} docs={docs} me={meName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} onFlash={flash} />
             : view === "whiteboard" ? (
               <Suspense fallback={<div className="empty">Đang tải bảng trắng…</div>}>
                 <WhiteboardView
