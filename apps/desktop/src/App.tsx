@@ -581,6 +581,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     }
     if (ev.type === "mail.deleted" && mine(ev.projectId)) setMails((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "daily.upserted") {
+      if (ev.task.owner.toLowerCase() !== userNameRef.current.toLowerCase()) return;
       if (ev.task.taskDate === dailyDateRef.current) {
         setDailyItems((l) => upsert(l, ev.task).sort((a, b) => a.position - b.position || a.id - b.id));
       }

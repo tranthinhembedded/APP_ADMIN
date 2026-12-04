@@ -1432,14 +1432,22 @@ async function remindMeetings() {
 const remindTimer = setInterval(() => void remindMeetings(), Number(process.env.APP_REMIND_EVERY_SEC ?? 60) * 1000);
 void remindMeetings();
 
-// ---- Việc hôm nay (Task list today – lưu theo từng tài khoản và từng ngày) ----
+// ---- Việc hôm nay (Task list today – riêng từng tài khoản, người khác không thấy) ----
 const localServerYmd = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
+const dailyOwnerOf = (req: FastifyRequest): string | null => {
+  const h = req.headers[USER_HEADER];
+  try {
+    const name = decodeURIComponent(String(h ?? "")).trim().slice(0, 60);
+    return name && name !== "Không rõ" ? name : null;
+  } catch { return null; }
+};
 
 app.get<{ Querystring: { date?: string } }>("/api/daily-tasks", async (req, reply): Promise<DailyTaskList | void> => {
-  const me = actorOf(req);
+  const me = dailyOwnerOf(req);
+  if (!me) return reply.code(401).send({ error: "Cần xác định tài khoản cá nhân" });
   const date = (req.query.date ?? localServerYmd()).trim();
   if (!DAILY_DATE_RE.test(date)) return reply.code(400).send({ error: "Ngày không hợp lệ (YYYY-MM-DD)" });
   const [items, dates] = await Promise.all([listDailyTasks(db, me, date), listDailyDates(db, me)]);
@@ -1447,7 +1455,8 @@ app.get<{ Querystring: { date?: string } }>("/api/daily-tasks", async (req, repl
 });
 
 app.post<{ Body: Partial<NewDailyTask> }>("/api/daily-tasks", async (req, reply) => {
-  const me = actorOf(req);
+  const me = dailyOwnerOf(req);
+  if (!me) return reply.code(401).send({ error: "Cần xác định tài khoản cá nhân" });
   const taskDate = String(req.body?.taskDate ?? localServerYmd()).trim();
   if (!DAILY_DATE_RE.test(taskDate)) return reply.code(400).send({ error: "Ngày không hợp lệ (YYYY-MM-DD)" });
   const title = String(req.body?.title ?? "").trim().slice(0, 300);
@@ -1460,7 +1469,8 @@ app.post<{ Body: Partial<NewDailyTask> }>("/api/daily-tasks", async (req, reply)
 });
 
 app.patch<{ Params: { id: string }; Body: DailyTaskPatch }>("/api/daily-tasks/:id", async (req, reply) => {
-  const me = actorOf(req);
+  const me = dailyOwnerOf(req);
+  if (!me) return reply.code(401).send({ error: "Cần xác định tài khoản cá nhân" });
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ error: "Mã việc không hợp lệ" });
   const patch: DailyTaskPatch = {};
@@ -1480,7 +1490,8 @@ app.patch<{ Params: { id: string }; Body: DailyTaskPatch }>("/api/daily-tasks/:i
 });
 
 app.delete<{ Params: { id: string } }>("/api/daily-tasks/:id", async (req, reply) => {
-  const me = actorOf(req);
+  const me = dailyOwnerOf(req);
+  if (!me) return reply.code(401).send({ error: "Cần xác định tài khoản cá nhân" });
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ error: "Mã việc không hợp lệ" });
   const gone = await deleteDailyTask(db, id, me);
@@ -1491,7 +1502,8 @@ app.delete<{ Params: { id: string } }>("/api/daily-tasks/:id", async (req, reply
 });
 
 app.post<{ Body: { fromDate?: string; toDate?: string } }>("/api/daily-tasks/carry-over", async (req, reply) => {
-  const me = actorOf(req);
+  const me = dailyOwnerOf(req);
+  if (!me) return reply.code(401).send({ error: "Cần xác định tài khoản cá nhân" });
   const fromDate = String(req.body?.fromDate ?? "").trim();
   const toDate = String(req.body?.toDate ?? localServerYmd()).trim();
   if (!DAILY_DATE_RE.test(fromDate) || !DAILY_DATE_RE.test(toDate)) {
