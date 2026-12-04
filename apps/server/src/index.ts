@@ -615,6 +615,11 @@ app.post<{ Body: { code?: string; state?: string } }>("/api/gmail/token", async 
   if (!code || !state) return reply.code(400).send({ error: "Thiếu mã đăng nhập" });
   try { return await gmail.finish(String(code), String(state)); } catch (e) { return gmailFail(reply, e); }
 });
+/** Thử token Gmail của máy gọi tới: còn dùng được không (không gửi thư). */
+app.post<{ Body: { refreshToken?: string } }>("/api/gmail/check", async (req, reply) => {
+  if (!req.body?.refreshToken) return reply.code(400).send({ error: "Thiếu token" });
+  try { return await gmail.check(String(req.body.refreshToken)); } catch (e) { return gmailFail(reply, e); }
+});
 app.post<{ Body: { refreshToken?: string } }>("/api/gmail/revoke", async (req) => {
   if (req.body?.refreshToken) await gmail.revoke(String(req.body.refreshToken));
   return { ok: true };
@@ -785,6 +790,8 @@ const page = (ok: boolean, msg: string) => `<!doctype html><html lang="vi"><meta
 <p>${msg.replace(/[<>&]/g, "")}</p><p style="color:#8a99a3">Có thể đóng tab này và quay lại APP ADMIN.</p></div></body></html>`;
 
 app.get("/api/google/status", async () => google.current());
+/** Thử token Google của trạm chủ. Máy nào gọi cũng được (chỉ đọc trạng thái), mỗi 10 s tối đa một lần gọi Google. */
+app.post("/api/google/check", async () => google.check());
 
 app.put<{ Body: GoogleClientConfig }>("/api/google/config", async (req, reply) => {
   const deny = hostOnly(req);

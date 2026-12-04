@@ -3,7 +3,7 @@
 // đổi mã đăng nhập lấy token, làm mới token và gửi thư. Trạm chủ KHÔNG ghi token ra đĩa; access token chỉ giữ
 // trong RAM tới khi hết hạn (khóa là mã băm của refresh token).
 import { createHash, randomBytes } from "node:crypto";
-import type { GmailAccount, GmailAuthStart, GoogleClientConfig } from "@app/shared";
+import type { AccountCheck, GmailAccount, GmailAuthStart, GoogleClientConfig } from "@app/shared";
 
 // Đổi được qua biến môi trường để chạy thử với server Google giả.
 const AUTH_URL = process.env.APP_GOOGLE_AUTH_URL ?? "https://accounts.google.com/o/oauth2/v2/auth";
@@ -25,11 +25,21 @@ export class GmailError extends Error {
   constructor(message: string, readonly status = 400, readonly reconnect = false) { super(message); }
 }
 
-interface TokenResp { access_token?: string; expires_in?: number; refresh_token?: string; id_token?: string; scope?: string; error?: string; error_description?: string }
+interface TokenResp {
+  access_token?: string; expires_in?: number; refresh_token?: string; id_token?: string; scope?: string;
+  refresh_token_expires_in?: number; // chỉ có khi app Google ở chế độ Testing (refresh token sống 7 ngày)
+  error?: string; error_description?: string;
+}
+/** Hạn refresh token Google báo về (giây) -> ISO; không báo = không hết hạn. */
+export const refreshExpiry = (t: { refresh_token_expires_in?: number }, now = Date.now()) =>
+  t.refresh_token_expires_in ? new Date(now + t.refresh_token_expires_in * 1000).toISOString() : null;
+/** Không cho dồn thử token liên tục: mỗi token cách nhau tối thiểu 10 s. */
+const CHECK_GAP = 10_000;
 
 export class GmailRelay {
   private pending = new Map<string, { verifier: string; redirect: string; at: number }>();
   private cache = new Map<string, { token: string; exp: number; email: string | null }>();
+  private checked = new Map<string, { at: number; result: AccountCheck }>();
 
   constructor(private client: () => GoogleClientConfig | null) {}
 
@@ -76,7 +86,30 @@ export class GmailRelay {
     const email = emailOf(t.id_token);
     if (!email) { await this.revoke(t.refresh_token); throw new GmailError("Google không cho biết địa chỉ email – kết nối lại"); }
     this.cache.set(hash(t.refresh_token), { token: t.access_token!, exp: Date.now() + (t.expires_in ?? 3600) * 1000, email });
-    return { email, refreshToken: t.refresh_token };
+    return { email, refreshToken: t.refresh_token, connectedAt: new Date().toISOString(), expiresAt: refreshExpiry(t) };
+  }
+
+  /**
+   * Thử làm mới token thật với Google để biết tài khoản còn dùng được không. Không gửi thư.
+   * expiresAt: hạn Google báo lại lúc làm mới (nếu có), không thì null để app giữ hạn đã lưu lúc kết nối.
+   */
+  async check(refreshToken: string): Promise<AccountCheck> {
+    const k = hash(refreshToken);
+    const last = this.checked.get(k);
+    if (last && Date.now() - last.at < CHECK_GAP) return last.result;
+    for (const [kk, v] of this.checked) if (Date.now() - v.at > 60 * 60_000) this.checked.delete(kk);
+    const checkedAt = new Date().toISOString();
+    let result: AccountCheck;
+    try {
+      this.cache.delete(k); // bỏ access token đang giữ để buộc hỏi Google
+      const t = await this.access(refreshToken);
+      result = { ok: true, reconnect: false, email: t.email, checkedAt, expiresAt: t.refreshExpiresAt, error: null };
+    } catch (e) {
+      if (!(e instanceof GmailError)) throw e;
+      result = { ok: false, reconnect: e.reconnect, email: null, checkedAt, expiresAt: null, error: e.message };
+    }
+    this.checked.set(k, { at: Date.now(), result });
+    return result;
   }
 
   /** Gửi thư. Trả id thư Gmail và địa chỉ đã gửi. */
@@ -103,6 +136,7 @@ export class GmailRelay {
   /** Ngắt kết nối: thu hồi quyền phía Google. */
   async revoke(refreshToken: string) {
     this.cache.delete(hash(refreshToken));
+    this.checked.delete(hash(refreshToken));
     await fetch(REVOKE_URL, {
       method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ token: refreshToken }), signal: AbortSignal.timeout(TIMEOUT),
@@ -112,13 +146,16 @@ export class GmailRelay {
   private async access(refreshToken: string) {
     const k = hash(refreshToken);
     const c0 = this.cache.get(k);
-    if (c0 && Date.now() < c0.exp - 60_000) return c0;
+    if (c0 && Date.now() < c0.exp - 60_000) return { ...c0, refreshExpiresAt: null as string | null };
     const c = this.need();
     const t = await this.tokenCall({ client_id: c.clientId, client_secret: c.clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" });
     if (t.scope !== undefined && !t.scope.split(" ").includes(GMAIL_SCOPE)) {
       throw new GmailError("Tài khoản chưa cho phép quyền gửi thư – kết nối lại Gmail", 401, true);
     }
-    const v = { token: t.access_token!, exp: Date.now() + (t.expires_in ?? 3600) * 1000, email: emailOf(t.id_token) ?? c0?.email ?? null };
+    const v = {
+      token: t.access_token!, exp: Date.now() + (t.expires_in ?? 3600) * 1000,
+      email: emailOf(t.id_token) ?? c0?.email ?? null, refreshExpiresAt: refreshExpiry(t),
+    };
     // Dọn token đã hết hạn để RAM không phình.
     for (const [kk, vv] of this.cache) if (Date.now() > vv.exp) this.cache.delete(kk);
     this.cache.set(k, v);

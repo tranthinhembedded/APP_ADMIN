@@ -103,6 +103,9 @@ export interface GoogleStatus {
   connected: boolean; // đã đăng nhập Google, có token
   email: string | null; // tài khoản đã kết nối
   error: string | null; // lỗi gần nhất khi gọi Google, null = ổn
+  connectedAt: string | null; // lúc kết nối (ISO); token cũ chưa ghi thì null
+  expiresAt: string | null; // Google báo hạn refresh token (app Google ở chế độ Testing: 7 ngày); null = không hết hạn
+  checkedAt: string | null; // lần cuối thử làm mới token với Google
 }
 /** OAuth client loại Desktop app tạo trong Google Cloud Console. */
 export interface GoogleClientConfig { clientId: string; clientSecret: string }
@@ -448,7 +451,24 @@ export type MailPatch = Partial<Pick<Mail, "to" | "cc" | "subject" | "bodyHtml" 
  * Gmail của từng người: token nằm trên máy người đó. Trạm chủ giữ OAuth client nên chỉ làm trung gian đổi mã
  * và gửi thư, không lưu token.
  */
-export interface GmailAccount { email: string; refreshToken: string }
+export interface GmailAccount {
+  email: string;
+  refreshToken: string;
+  connectedAt?: string; // ISO, server ghi lúc đổi mã
+  expiresAt?: string | null; // Google báo hạn refresh token (chế độ Testing: 7 ngày); null = không hết hạn
+}
+/**
+ * Kết quả thử làm mới token với Google (Cài đặt → Tài khoản → Kiểm tra).
+ * ok = token còn dùng được; reconnect = phải đăng nhập lại; ok=false, reconnect=false là lỗi mạng/cấu hình, chưa rõ.
+ */
+export interface AccountCheck {
+  ok: boolean;
+  reconnect: boolean;
+  email: string | null;
+  checkedAt: string;
+  expiresAt: string | null;
+  error: string | null;
+}
 /** Bước 1: app mở cổng nhận mã trên máy mình (redirect = http://127.0.0.1:<cổng>/) rồi xin link đăng nhập. */
 export interface GmailAuthStart { url: string; state: string }
 export interface MailSend { refreshToken: string }
