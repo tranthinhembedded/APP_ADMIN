@@ -17,7 +17,7 @@ import { accountRows, attention, checkAccounts } from "./accounts";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
   IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMail, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUpload, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
@@ -36,6 +36,8 @@ import { NewConversationDialog } from "./views/NewConversation";
 import { NotificationBell } from "./views/NotificationBell";
 import { ReportView, sortMails } from "./views/ReportView";
 import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
+import { ImportKanbanModal } from "./views/ImportKanbanModal";
+import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
@@ -210,6 +212,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const convReqRef = useRef(0);
   const [filesDir, setFilesDir] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [addSignal, setAddSignal] = useState(0);
   setApiUser(meName);
   useEffect(() => setApiUser(meName), [meName]);
@@ -654,6 +657,35 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       flash(`Không tạo được việc: ${(e as Error).message}`);
       return null;
     }
+  };
+  const importKanbanRows = async (
+    rows: ParsedKanbanRow[],
+    onProgress: (done: number, total: number) => void,
+  ): Promise<{ created: number; subtasks: number; failed: number }> => {
+    if (!active || !canEdit()) return { created: 0, subtasks: 0, failed: rows.length };
+    let created = 0;
+    let subtasks = 0;
+    let failed = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      try {
+        const it = await api<Issue>(base, `/api/projects/${active}/issues`, { method: "POST", body: r.issue });
+        let latest = it;
+        for (const text of r.subtasks) {
+          try {
+            await api<ChecklistItem>(base, `/api/issues/${it.id}/checklist`, { method: "POST", body: { text } });
+            subtasks++;
+            latest = { ...latest, checkTotal: latest.checkTotal + 1 };
+          } catch { /* bỏ qua việc con lỗi, giữ nguyên việc chính */ }
+        }
+        setIssues((l) => upsert(l, latest));
+        created++;
+      } catch {
+        failed++;
+      }
+      onProgress(i + 1, rows.length);
+    }
+    return { created, subtasks, failed };
   };
 
   // Mở chi tiết việc thì tải checklist; nối lại mạng thì tải lại cho chắc.
@@ -1217,7 +1249,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               />
             )
             : view === "activity" ? <ActivityView project={project} activity={activity} />
-            : <Board project={project} issues={visibleIssues} onMove={move} onCreate={create} selected={selIssue} onSelect={setSelIssue}
+            : <Board project={project} issues={visibleIssues} onMove={move} onCreate={create} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />
           ) : (
             <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => setNewProject(true)}><IconPlus size={17} />Thêm dự án đầu tiên</button> : "Đang kết nối trạm chủ…"}</div>
@@ -1246,6 +1278,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         <span>{online} máy đang mở</span>
       </div>
       {newProject && <NewProjectDialog taken={projects.map((p) => p.key)} onSubmit={createProject} onCancel={() => setNewProject(false)} />}
+      {importOpen && project && (
+        <ImportKanbanModal
+          project={project}
+          existingIssues={issues}
+          onImportRows={importKanbanRows}
+          onFlash={flash}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
       {newConvMode && (
         <NewConversationDialog
           members={members}
@@ -1303,9 +1344,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
 // ================= board =================
 
-function Board({ project, issues, onMove, onCreate, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
+function Board({ project, issues, onMove, onCreate, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
   project: Project; issues: Issue[];
-  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void;
+  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void; onImport: () => void;
   selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode; addSignal: number;
 }) {
   const [adding, setAdding] = useState(false);
@@ -1324,6 +1365,7 @@ function Board({ project, issues, onMove, onCreate, selected, onSelect, detail, 
         </div>
         <div className="grow" />
         {viewSwitch}
+        <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
         <button className="btnp" onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
       </div>
       <div className="split">
