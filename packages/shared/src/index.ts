@@ -212,13 +212,138 @@ export interface NewErrorLog {
 
 export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | "fix" | "severity" | "status" | "issueKey">>;
 
+// ---- Mã nguồn: repo git lưu trên trạm chủ, team clone/push qua http://<trạm chủ>:<cổng>/git/<DỰ ÁN>/<repo>.git ----
+/** Tên repo: chữ, số, ".", "_", "-"; bắt đầu bằng chữ hoặc số; không có đuôi .git. */
+export const REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const REPO_DESC_MAX = 300;
+/** File lớn hơn mức này thì không trả nội dung, chỉ cho tải về. */
+export const BLOB_MAX_KB = 1024;
+export const COMMIT_PAGE = 50;
+/** Mã việc trong commit hoặc tên nhánh, VD: DSP-12 */
+export const ISSUE_KEY_IN_TEXT = /\b([A-Z][A-Z0-9]{1,5}-\d+)\b/g;
+
+export interface CommitSummary {
+  sha: string;
+  shortSha: string;
+  parents: string[]; // sha các commit cha, để vẽ đồ thị nhánh
+  author: string;
+  email: string;
+  date: string; // ISO, ngày tác giả viết
+  subject: string; // dòng đầu
+  refs: string[]; // nhánh, tag đang trỏ vào commit này. VD: ["main", "tag: v1.0"]
+  issueKeys: string[]; // mã việc nhắc trong commit
+}
+
+export interface Repo {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  name: string;
+  description: string;
+  defaultBranch: string;
+  clonePath: string; // /git/DSP/firmware.git, app tự ghép với địa chỉ trạm chủ
+  createdBy: string;
+  createdAt: string;
+  empty: boolean; // chưa có commit nào
+  branchCount: number;
+  lastCommit: CommitSummary | null; // commit mới nhất trên nhánh mặc định
+  pushedAt: string | null; // lần push gần nhất
+}
+export interface NewRepo { name: string; description?: string }
+export interface RepoPatch { description?: string; defaultBranch?: string }
+
+export interface GitRef {
+  name: string; // main, v1.0
+  kind: "branch" | "tag";
+  sha: string; // commit đích
+  date: string;
+  subject: string;
+  author: string;
+  isDefault: boolean;
+}
+
+export type TreeEntryType = "dir" | "file" | "symlink" | "submodule";
+export interface TreeEntry { name: string; path: string; type: TreeEntryType; size: number | null }
+export interface RepoTree { ref: string; sha: string; path: string; entries: TreeEntry[] }
+
+export interface RepoBlob {
+  ref: string;
+  sha: string; // commit
+  path: string;
+  size: number; // byte
+  binary: boolean;
+  truncated: boolean; // quá BLOB_MAX_KB: text = null, chỉ cho tải về
+  text: string | null;
+}
+
+export type FileChangeStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "typechange";
+export interface FileChange {
+  path: string;
+  oldPath: string | null; // khi đổi tên
+  status: FileChangeStatus;
+  additions: number | null; // null = file nhị phân
+  deletions: number | null;
+  patch: string | null; // unified diff của riêng file này; null = nhị phân hoặc quá dài
+}
+export interface CommitDetail extends CommitSummary {
+  body: string; // phần sau dòng đầu
+  committer: string;
+  committedAt: string;
+  files: FileChange[];
+  truncated: boolean; // diff quá dài, đã cắt bớt
+}
+
+/** Commit và nhánh nhắc tới một việc, gom từ mọi repo của dự án. */
+export interface IssueCode {
+  commits: Array<{ repoId: number; repoName: string; commit: CommitSummary }>;
+  branches: Array<{ repoId: number; repoName: string; branch: GitRef }>;
+}
+
+// ---- Thông báo: riêng cho từng người, server tự tạo ----
+export const NOTIFICATION_KINDS = ["chat", "mention", "issue.assigned", "issue.moved", "meeting.soon", "error.critical"] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
+  chat: "Tin nhắn", mention: "Nhắc tên", "issue.assigned": "Giao việc", "issue.moved": "Đổi trạng thái",
+  "meeting.soon": "Sắp họp", "error.critical": "Lỗi nghiêm trọng",
+};
+/** Họp sắp bắt đầu trong bao nhiêu phút thì báo. */
+export const MEETING_REMIND_MIN = 10;
+export const NOTIFICATION_PAGE = 50;
+
+/** Bấm thông báo thì mở tới đâu. */
+export interface NotificationLink {
+  projectKey?: string;
+  issueId?: number;
+  issueKey?: string;
+  conversationId?: number; // chat nhóm/cá nhân
+  messageId?: number;
+  meetingId?: number;
+  errorId?: number;
+  errorKey?: string;
+  view?: "chat" | "issue" | "meetings" | "errors";
+}
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  title: string; // VD: "Minh" hoặc "Nhóm Firmware"
+  body: string; // VD: nội dung tin mới nhất, "giao cho bạn DSP-12: Sửa CAN"
+  actor: string; // ai gây ra; "" nếu do hệ thống (sắp họp)
+  count: number; // gộp nhiều tin cùng cuộc trò chuyện: số tin chưa đọc
+  link: NotificationLink;
+  read: boolean;
+  createdAt: string;
+  updatedAt: string; // lần gộp gần nhất, dùng để sắp xếp
+}
+export interface NotificationList { items: AppNotification[]; unread: number }
+
 // ---- Nhật ký hoạt động: server tự ghi, không sửa được ----
 export type ActivityAction =
   | "issue.created" | "issue.moved" | "issue.updated"
   | "error.created" | "error.fixed" | "error.reopened" | "error.updated"
   | "check.added" | "check.done" | "check.undone" | "check.removed"
   | "project.created" | "doc.created" | "doc.updated" | "doc.deleted"
-  | "file.uploaded" | "file.deleted" | "meeting.created" | "meeting.updated" | "meeting.deleted";
+  | "file.uploaded" | "file.deleted" | "meeting.created" | "meeting.updated" | "meeting.deleted"
+  | "repo.created" | "repo.pushed";
 
 export interface Activity {
   id: number;
@@ -226,7 +351,8 @@ export interface Activity {
   actor: string;
   action: ActivityAction;
   targetKey: string | null; // DSP-14, DSP-E3
-  detail: { title?: string; from?: string; to?: string; fields?: string[]; item?: string };
+  // repo.pushed: title = tên repo, item = tên nhánh, from/to = sha cũ/mới (rỗng = tạo mới/xóa nhánh)
+  detail: { title?: string; from?: string; to?: string; fields?: string[]; item?: string; count?: number };
   createdAt: string;
 }
 
@@ -249,6 +375,7 @@ export interface HealthInfo {
   online: number;
   backup: BackupInfo;
   filesDir: string; // thư mục chứa file dự án trên trạm chủ
+  git: string | null; // phiên bản Git trên trạm chủ, null = chưa cài (trang Mã nguồn không dùng được)
 }
 
 /** Sự kiện server đẩy qua WebSocket. */
@@ -276,4 +403,8 @@ export type ServerEvent =
   | { type: "dm.added"; message: ConversationMessage }
   | { type: "dm.deleted"; id: number; conversationId: number }
   | { type: "error.upserted"; error: ErrorLog }
-  | { type: "activity.added"; activity: Activity };
+  | { type: "activity.added"; activity: Activity }
+  | { type: "repo.upserted"; repo: Repo } // tạo, sửa mô tả, hoặc vừa có push
+  // chỉ gửi tới người nhận: thông báo mới hoặc vừa gộp thêm (play âm thanh khi isNew/count tăng)
+  | { type: "notification.upserted"; notification: AppNotification; unread: number }
+  | { type: "notification.read"; ids: number[] | "all"; unread: number }; // đã đọc trên máy này hoặc máy khác

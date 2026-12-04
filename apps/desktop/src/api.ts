@@ -1,4 +1,7 @@
-import { DEFAULT_PORT, USER_HEADER, type ServerEvent } from "@app/shared";
+import {
+  DEFAULT_PORT, NOTIFICATION_PAGE, USER_HEADER, type NotificationList, type ServerEvent,
+  type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
+} from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
@@ -73,3 +76,67 @@ export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, o
   open();
   return () => { stopped = true; clearTimeout(timer); ws?.close(); };
 }
+
+// ---- thông báo ----
+export const listNotifications = (base: string, limit = NOTIFICATION_PAGE) =>
+  api<NotificationList>(base, `/api/notifications?limit=${limit}`);
+/** Đánh dấu đã đọc; bỏ ids = đọc hết. */
+export const readNotifications = (base: string, ids?: number[]) =>
+  api<{ ids: number[]; unread: number }>(base, "/api/notifications/read", { method: "POST", body: ids ? { ids } : {} });
+
+/** Khởi động cùng hệ thống: đang bật chưa. Ngoài Tauri (trình duyệt) luôn false. */
+export async function getAutostart(): Promise<boolean> {
+  if (!inTauri) return false;
+  try { return await (await import("@tauri-apps/plugin-autostart")).isEnabled(); } catch { return false; }
+}
+/** Bật/tắt khởi động cùng hệ thống; trả về trạng thái sau khi đổi (lỗi thì ném ra để app báo). */
+export async function setAutostart(on: boolean): Promise<boolean> {
+  if (!inTauri) throw new Error("Chỉ dùng được trong app desktop");
+  const a = await import("@tauri-apps/plugin-autostart");
+  if (on) await a.enable(); else await a.disable();
+  return a.isEnabled();
+}
+
+/**
+ * Hiện thông báo của hệ điều hành (Windows: góc dưới phải) khi app đang thu nhỏ hoặc không được chọn.
+ * Chạy ngoài Tauri (trình duyệt) thì bỏ qua. Lần đầu hỏi quyền.
+ */
+export async function osNotify(title: string, body: string): Promise<void> {
+  if (!inTauri) return;
+  try {
+    const n = await import("@tauri-apps/plugin-notification");
+    let granted = await n.isPermissionGranted();
+    if (!granted) granted = (await n.requestPermission()) === "granted";
+    if (granted) n.sendNotification({ title, body });
+  } catch { /* không có quyền hoặc hệ điều hành không hỗ trợ: bỏ qua */ }
+}
+
+// ---- Mã nguồn (repo git trên trạm chủ) ----
+const qs = (o: Record<string, string | number | boolean | undefined | null>) => {
+  const p = Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "" && v !== false)
+    .map(([k, v]) => `${k}=${encodeURIComponent(v === true ? "1" : String(v))}`);
+  return p.length ? `?${p.join("&")}` : "";
+};
+export const code = {
+  listRepos: (base: string, projectKey: string) => api<Repo[]>(base, `/api/projects/${projectKey}/repos`),
+  createRepo: (base: string, projectKey: string, body: NewRepo) => api<Repo>(base, `/api/projects/${projectKey}/repos`, { method: "POST", body }),
+  getRepo: (base: string, id: number) => api<Repo>(base, `/api/repos/${id}`),
+  patchRepo: (base: string, id: number, body: RepoPatch) => api<Repo>(base, `/api/repos/${id}`, { method: "PATCH", body }),
+  /** Nhánh và tag, mới cập nhật nhất trước. */
+  refs: (base: string, id: number) => api<GitRef[]>(base, `/api/repos/${id}/refs`),
+  /** Một cấp thư mục; path rỗng = gốc. ref rỗng = nhánh mặc định. */
+  tree: (base: string, id: number, ref = "", path = "") => api<RepoTree>(base, `/api/repos/${id}/tree${qs({ ref, path })}`),
+  /** Mọi đường dẫn file (để tìm nhanh), tối đa 20 000. */
+  files: (base: string, id: number, ref = "") => api<{ paths: string[]; truncated: boolean }>(base, `/api/repos/${id}/files${qs({ ref })}`),
+  blob: (base: string, id: number, ref: string, path: string) => api<RepoBlob>(base, `/api/repos/${id}/blob${qs({ ref, path })}`),
+  /** URL file thô: ảnh/PDF mở thẳng (<img src>), còn lại tải về. */
+  rawUrl: (base: string, id: number, ref: string, path: string) => `${base}/api/repos/${id}/raw${qs({ ref, path })}`,
+  /** Lịch sử commit: theo nhánh (ref), theo file/thư mục (path), hoặc mọi nhánh (all) để vẽ đồ thị. Mới nhất trước. */
+  commits: (base: string, id: number, o: { ref?: string; path?: string; all?: boolean; skip?: number; limit?: number } = {}) =>
+    api<CommitSummary[]>(base, `/api/repos/${id}/commits${qs({ ref: o.ref, path: o.path, all: o.all, skip: o.skip, limit: o.limit })}`),
+  commit: (base: string, id: number, sha: string) => api<CommitDetail>(base, `/api/repos/${id}/commits/${sha}`),
+  /** Commit và nhánh nhắc tới một việc (theo id việc). */
+  issueCode: (base: string, issueId: number) => api<IssueCode>(base, `/api/issues/${issueId}/code`),
+  /** URL clone cho git: http://<trạm chủ>:47800/git/DSP/firmware.git */
+  cloneUrl: (base: string, repo: Repo) => `${base}${repo.clonePath}`,
+};

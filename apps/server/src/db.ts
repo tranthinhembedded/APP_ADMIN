@@ -159,6 +159,45 @@ const MIGRATIONS: string[] = [
   ALTER TABLE chat_messages ADD CONSTRAINT chat_one_target CHECK ((project_id IS NULL) <> (conversation_id IS NULL));
   CREATE INDEX chat_conversation_id ON chat_messages(conversation_id, id DESC);
   `,
+  // 8: mã nguồn – repo git của dự án (nội dung repo nằm ở thư mục <dữ liệu>-repos, đây chỉ là thông tin)
+  `
+  CREATE TABLE repos (
+    id          SERIAL PRIMARY KEY,
+    project_id  INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_by  TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    pushed_at   TIMESTAMPTZ
+  );
+  CREATE UNIQUE INDEX repos_project_name ON repos(project_id, lower(name));
+  `,
+  // 9: thông báo riêng từng người. group_key gộp thông báo cùng loại khi chưa đọc (VD: tin nhắn cùng cuộc trò chuyện).
+  `
+  CREATE TABLE notifications (
+    id         SERIAL PRIMARY KEY,
+    recipient  TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    project_id INT REFERENCES projects(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL,
+    body       TEXT NOT NULL DEFAULT '',
+    actor      TEXT NOT NULL DEFAULT '',
+    count      INT  NOT NULL DEFAULT 1,
+    link       JSONB NOT NULL DEFAULT '{}',
+    group_key  TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    read_at    TIMESTAMPTZ
+  );
+  CREATE INDEX notifications_recipient ON notifications(recipient, updated_at DESC);
+  CREATE UNIQUE INDEX notifications_open_group ON notifications(recipient, group_key) WHERE read_at IS NULL AND group_key IS NOT NULL;
+  -- họp đã nhắc (để không nhắc lại khi server khởi động lại)
+  CREATE TABLE meeting_reminders (
+    meeting_id INT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    starts_at  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (meeting_id, starts_at)
+  );
+  `,
 ];
 
 export type Db = PGlite;

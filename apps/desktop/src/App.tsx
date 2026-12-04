@@ -3,21 +3,21 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
+  type Activity, type AppNotification, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
-  type Issue, type IssueStatus, type NewErrorLog, type Project,
+  type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, connectEvents, hostServerExitCode, inTauri, lanIp, openExternal, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import {
-  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
   IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
-import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, otherMember, sortConversations } from "./ui";
+import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
 import { ErrorLogView } from "./views/ErrorLogView";
 import { ActivityView } from "./views/ActivityView";
@@ -28,18 +28,22 @@ import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
 import { ChatView } from "./views/ChatView";
+import { CodeView, type CodeFocus } from "./views/CodeView";
 import { ConversationView } from "./views/ConversationView";
 import { NewConversationDialog } from "./views/NewConversation";
+import { NotificationBell } from "./views/NotificationBell";
+import { SettingsPanel } from "./views/SettingsPanel";
 
-type View = "board" | "timeline" | "chat" | "docs" | "files" | "meetings" | "errors" | "activity";
-const VIEWS: View[] = ["board", "timeline", "chat", "docs", "files", "meetings", "errors", "activity"];
+type View = "board" | "timeline" | "chat" | "code" | "docs" | "files" | "meetings" | "errors" | "activity";
+const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "files", "meetings", "errors", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  board: "Board", timeline: "Timeline", chat: "Chat", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
+  board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   board: <IconBoard size={15} />,
   timeline: <IconTimeline size={15} />,
   chat: <IconChat size={15} />,
+  code: <IconCode size={15} />,
   docs: <IconDocs size={15} />,
   files: <IconFiles size={15} />,
   meetings: <IconMeetings size={15} />,
@@ -58,7 +62,7 @@ export default function App() {
 }
 
 // ================= khung cửa sổ =================
-function TitleBar({ tab, icon }: { tab?: string; icon?: ReactNode }) {
+function TitleBar({ tab, icon, right }: { tab?: string; icon?: ReactNode; right?: ReactNode }) {
   const win = inTauri ? getCurrentWindow() : null;
   return (
     <div className="title" data-tauri-drag-region>
@@ -67,6 +71,7 @@ function TitleBar({ tab, icon }: { tab?: string; icon?: ReactNode }) {
         {tab && <div className="tabx on">{icon}{tab}</div>}
       </div>
       <div className="grow" data-tauri-drag-region />
+      {right}
       <div className="win">
         <button onClick={() => win?.minimize()} aria-label="Thu nhỏ"><IconWinMin /></button>
         <button onClick={() => win?.toggleMaximize()} aria-label="Phóng to"><IconWinMax /></button>
@@ -134,11 +139,26 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [tsIp, setTsIp] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [active, setActive] = useState<string | null>(null);
+  const activeRef = useRef<string | null>(active);
+  activeRef.current = active;
   const [issues, setIssues] = useState<Issue[]>([]);
   const [view, setView] = useState<View>("board");
   const viewRef = useRef<View>(view);
   viewRef.current = view;
   const [selIssue, setSelIssue] = useState<number | null>(null);
+  const selIssueRef = useRef<number | null>(selIssue);
+  selIssueRef.current = selIssue;
+  // Thông báo cá nhân + tắt tiếng (lưu localStorage)
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [ringSeq, setRingSeq] = useState(0);
+  const [notifyMuted, setNotifyMuted] = useState<boolean>(loadNotifyMuted);
+  const notifyMutedRef = useRef(notifyMuted);
+  notifyMutedRef.current = notifyMuted;
+  const toggleNotifyMuted = useCallback((muted: boolean) => {
+    setNotifyMuted(muted);
+    saveNotifyMuted(muted);
+  }, []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [myOnly, setMyOnly] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -151,6 +171,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [gitVersion, setGitVersion] = useState<string | null | undefined>(undefined);
+  const [repoRev, setRepoRev] = useState({ repoId: 0, seq: 0 });
+  const [focusCode, setFocusCode] = useState<CodeFocus | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatMore, setChatMore] = useState(false); // còn tin cũ hơn chưa tải
   // Tin cuối đã xem của dự án đang mở, lưu trên máy để tắt app mở lại vẫn biết tin nào chưa đọc.
@@ -201,7 +225,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   useEffect(() => {
     if (link !== "online") return;
-    api<HealthInfo>(base, "/api/health").then((h) => setFilesDir(h.filesDir ?? null)).catch(() => {});
+    api<HealthInfo>(base, "/api/health").then((h) => {
+      setFilesDir(h.filesDir ?? null);
+      setGitVersion(h.git ?? null);
+    }).catch(() => {});
     api<GoogleStatus>(base, "/api/google/status").then(setGoogle).catch(() => {});
     if (cfg.role !== "member" || !inTauri) return;
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
@@ -245,6 +272,14 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (list) setMembers(list);
   }, [base]);
 
+  const loadNotifications = useCallback(async () => {
+    const res = await listNotifications(base).catch(() => null);
+    if (res) {
+      setNotifications(sortNotifications(res.items));
+      setUnreadNotifs(res.unread);
+    }
+  }, [base]);
+
   const markConvRead = useCallback((id: number, lastId: number) => {
     if (lastId <= 0) return;
     setConversations((list) => list.map((c) => (
@@ -264,9 +299,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
-    // Trạm chủ bản cũ chưa có chat: bỏ qua, các màn khác vẫn chạy.
-    const cm = await api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []);
+    // Trạm chủ bản cũ chưa có chat/mã nguồn: bỏ qua, các màn khác vẫn chạy.
+    const [cm, rs] = await Promise.all([
+      api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []),
+      code.listRepos(base, key).catch(() => []),
+    ]);
     setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
+    setRepos(rs);
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -386,14 +425,60 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setActivity((list) => ev.activity.projectId !== projectId.current || list.some((a) => a.id === ev.activity.id)
         ? list : [ev.activity, ...list]);
     }
+    if (ev.type === "repo.upserted") {
+      if (mine(ev.repo.projectId)) {
+        setRepos((list) => upsert(list, ev.repo).sort((a, b) => a.name.localeCompare(b.name)));
+      }
+      setRepoRev((r) => ({ repoId: ev.repo.id, seq: r.seq + 1 }));
+    }
+    if (ev.type === "notification.upserted") {
+      const n = ev.notification;
+      const l = n.link;
+      const isBg = document.hidden || !document.hasFocus();
+      const viewing = !isBg && !!l && (
+        (l.view === "chat" && (
+          l.conversationId != null
+            ? (viewRef.current === "chat" && activeConvIdRef.current === l.conversationId)
+            : (!!l.projectKey && viewRef.current === "chat" && activeConvIdRef.current === null && activeRef.current === l.projectKey)
+        ))
+        || (l.view === "issue" && (viewRef.current === "board" || viewRef.current === "timeline")
+          && selIssueRef.current != null && selIssueRef.current === l.issueId
+          && (!l.projectKey || activeRef.current === l.projectKey))
+        || (l.view === "meetings" && viewRef.current === "meetings" && (!l.projectKey || activeRef.current === l.projectKey))
+        || (l.view === "errors" && viewRef.current === "errors" && (!l.projectKey || activeRef.current === l.projectKey))
+      );
+      if (viewing && !n.read) {
+        const readItem: AppNotification = { ...n, read: true };
+        setNotifications((list) => sortNotifications(upsert(list, readItem, true)));
+        setUnreadNotifs(Math.max(0, ev.unread - 1));
+        readNotifications(base, [n.id]).then((r) => setUnreadNotifs(r.unread)).catch(() => {});
+      } else {
+        setNotifications((list) => sortNotifications(upsert(list, n, true)));
+        setUnreadNotifs(ev.unread);
+        if (!n.read) {
+          setRingSeq((s) => s + 1);
+          if (!notifyMutedRef.current) playNotifySound();
+          if (isBg) void osNotify(n.title, n.body);
+        }
+      }
+    }
+    if (ev.type === "notification.read") {
+      setUnreadNotifs(ev.unread);
+      setNotifications((list) => {
+        if (ev.ids === "all") return list.map((x) => (x.read ? x : { ...x, read: true }));
+        const idSet = new Set(ev.ids);
+        return list.map((x) => (idSet.has(x.id) ? { ...x, read: true } : x));
+      });
+    }
   }, (s) => {
     setLink(s);
     if (s === "online") {
       loadProjects().catch(() => {});
       void loadConversations();
       void loadMembers();
+      void loadNotifications();
     }
-  }), [base, loadProjects, loadConversations, loadMembers, markConvRead]);
+  }), [base, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
   useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
@@ -650,10 +735,62 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   };
   const open = (target: string) => openExternal(target).catch((e) => flash(String(e)));
 
+  const openNotification = useCallback((n: AppNotification) => {
+    if (!n.read) {
+      setNotifications((list) => list.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+      setUnreadNotifs((c) => Math.max(0, c - 1));
+    }
+    readNotifications(base, [n.id]).then((r) => setUnreadNotifs(r.unread)).catch(() => {});
+
+    const l = n.link;
+    if (!l) return;
+    if (l.view === "chat") {
+      if (l.conversationId != null) {
+        if (!conversationsRef.current.some((c) => c.id === l.conversationId)) void loadConversations();
+        setChatOpen(true);
+        setActiveConvId(l.conversationId);
+        setView("chat");
+      } else if (l.projectKey) {
+        setActive(l.projectKey);
+        setCollapsed((c) => ({ ...c, [l.projectKey!]: false }));
+        setChatOpen(true);
+        setActiveConvId(null);
+        setView("chat");
+      }
+      return;
+    }
+    if (l.projectKey) {
+      setActive(l.projectKey);
+      setCollapsed((c) => ({ ...c, [l.projectKey!]: false }));
+    }
+    if (l.view === "issue") {
+      setMyOnly(false);
+      setView("board");
+      if (l.issueId != null) setSelIssue(l.issueId);
+    } else if (l.view === "meetings") {
+      if (l.meetingId != null) setFocusMeeting(l.meetingId);
+      setView("meetings");
+    } else if (l.view === "errors") {
+      if (l.errorId != null) setFocusError(l.errorId);
+      setView("errors");
+    }
+  }, [base, loadConversations]);
+
+  const readAllNotifications = useCallback(() => {
+    setNotifications((list) => list.map((x) => (x.read ? x : { ...x, read: true })));
+    setUnreadNotifs(0);
+    readNotifications(base).then((r) => setUnreadNotifs(r.unread)).catch(() => {});
+  }, [base]);
+
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
-    return it ? <IssueDetail issue={it} items={checklists[it.id]} onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
-      onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck} /> : null;
+    return it ? <IssueDetail issue={it} items={checklists[it.id]} base={base} repoRev={repoRev.seq}
+      onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
+      onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck}
+      onOpenCode={(repoId, commitSha, ref) => {
+        setFocusCode((f) => ({ repoId, commitSha, ref, seq: (f?.seq ?? 0) + 1 }));
+        setView("code");
+      }} /> : null;
   };
   const viewSwitch = (
     <div className="seg">
@@ -681,7 +818,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   return (
     <div className="frame">
-      <TitleBar tab={titleTab} icon={titleTab ? VIEW_ICON[view] : undefined} />
+      <TitleBar
+        tab={titleTab}
+        icon={titleTab ? VIEW_ICON[view] : undefined}
+        right={
+          <NotificationBell
+            items={notifications}
+            unread={unreadNotifs}
+            ringSeq={ringSeq}
+            muted={notifyMuted}
+            onToggleMuted={toggleNotifyMuted}
+            onSelect={openNotification}
+            onReadAll={readAllNotifications}
+            onOpen={() => { if (link === "online") void loadNotifications(); }}
+          />
+        }
+      />
       {alert && <div className="alert">{alert}</div>}
       {!alert && versionGap && (
         <div className="alert warn">
@@ -730,10 +882,11 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                       {VIEWS.map((v) => {
                         if (v !== "chat") {
                           return (
-                            <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
+                            <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); setView(v); }}>
                               {VIEW_ICON[v]}
                               <span>{VIEW_LABEL[v]}</span>
                               {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                              {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
                               {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
                               {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
                               {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
@@ -813,6 +966,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
             <div className="grow ell">{cfg.userName} <span className="lv">· {cfg.role === "host" ? "Trạm chủ" : "Thành viên"}</span></div>
+            <SettingsPanel muted={notifyMuted} onToggleMuted={toggleNotifyMuted} onError={(m) => flash(m)} />
             <button className="link" onClick={onReset}>Đổi</button>
           </div>
         </aside>
@@ -837,6 +991,12 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={cfg.userName} issues={issues}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }} />
+            : view === "code" ? <CodeView project={project} repos={repos} base={base} gitVersion={gitVersion}
+                isHost={cfg.role === "host"} lanIp={ip} tsIp={tsIp} issues={issues}
+                canEditNow={link === "online" && !versionGap} repoRev={repoRev} focus={focusCode}
+                onRepoCreated={(r) => setRepos((l) => upsert(l, r).sort((a, b) => a.name.localeCompare(b.name)))}
+                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
+                onOpenExternal={open} onFlash={flash} />
             : view === "docs" ? <DocsView project={project} docs={docs} me={cfg.userName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} />
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
                 canEdit={canEdit} onDelete={deleteFile} onFlash={flash}

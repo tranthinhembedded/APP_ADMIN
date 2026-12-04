@@ -8,6 +8,7 @@ use tauri::path::BaseDirectory;
 use tauri::{Manager, RunEvent};
 
 const PORT: u16 = 47800;
+const AUTOSTART_FLAG: &str = "--autostart";
 
 /// Tiến trình server khi máy này là trạm chủ.
 struct ServerProc(Mutex<Option<Child>>);
@@ -168,6 +169,21 @@ fn stop_server(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        // Khởi động cùng hệ thống (Windows: khóa Run trong registry của người dùng). Mở kèm cờ --autostart.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![AUTOSTART_FLAG]),
+        ))
+        .setup(|app| {
+            // Tự mở lúc bật máy: thu nhỏ xuống thanh tác vụ, server trạm chủ vẫn chạy bình thường.
+            if std::env::args().any(|a| a == AUTOSTART_FLAG) {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.minimize();
+                }
+            }
+            Ok(())
+        })
         .manage(ServerProc(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external])
         .build(tauri::generate_context!())
