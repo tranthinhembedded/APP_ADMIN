@@ -781,6 +781,148 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .sw-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #ffffff; transition: transform var(--t-fast) var(--ease); pointer-events: none; }
 .sw.on .sw-thumb { transform: translateX(16px); }
 
+/* ---- bảng trắng (Phương án C: cột trang OneNote + canvas Excalidraw navy-teal) ---- */
+.main.main-wb { padding: 0; overflow: hidden; }
+.wb-root { flex: 1; display: flex; min-height: 0; min-width: 0; height: 100%; overflow: hidden; }
+
+.wb-pages { width: 216px; flex: none; display: flex; flex-direction: column; background: rgba(6, 14, 28, 0.56); border-right: 1px solid var(--split); min-height: 0; }
+.wb-pages-hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 10px 9px 12px; border-bottom: 1px solid var(--line); flex: none; }
+.wb-pages-hd b { font-size: 13px; color: var(--ink); }
+.wb-hd-ico { color: var(--lav); flex: none; }
+.wb-cnt { font-size: 11px; color: var(--muted); background: rgba(255, 255, 255, 0.08); padding: 1px 6px; border-radius: var(--r-pill); flex: none; }
+.wb-addbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 6px; background: var(--acc); color: #ffffff; font-size: 11.5px; font-weight: 600; flex: none; white-space: nowrap; transition: background var(--t-fast) var(--ease); }
+.wb-addbtn:hover { background: var(--acc-2); }
+
+.wb-newbox { padding: 8px 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; background: rgba(15, 31, 46, 0.6); flex: none; }
+.wb-newinp { padding: 6px 8px; font-size: 12.5px; }
+.wb-smbtn { padding: 5px 10px; font-size: 12px; }
+.wb-xsbtn { padding: 3px 8px; font-size: 11px; }
+
+.wb-pagelist { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px; display: flex; flex-direction: column; gap: 3px; min-height: 0; }
+.wb-page { position: relative; padding: 7px 8px 7px 10px; border-radius: var(--r-sm); border: 1px solid transparent; display: flex; flex-direction: column; gap: 3px; transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease); }
+.wb-page:hover { background: rgba(255, 255, 255, 0.05); }
+.wb-page.on { background: rgba(88, 101, 242, 0.22); border-color: rgba(88, 101, 242, 0.44); }
+.wb-page.dragging { opacity: 0.45; }
+.wb-page.drop-before::before { content: ""; position: absolute; left: 6px; right: 6px; top: -2px; height: 2px; border-radius: 2px; background: var(--tech); pointer-events: none; }
+.wb-page.drop-after::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: -2px; height: 2px; border-radius: 2px; background: var(--tech); pointer-events: none; }
+
+.wb-page-top { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.wb-page-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink); line-height: 1.3; }
+.wb-page.on .wb-page-title { font-weight: 600; }
+.wb-page-acts { display: inline-flex; align-items: center; gap: 2px; opacity: 0; flex: none; transition: opacity var(--t-fast) var(--ease); }
+.wb-page:hover .wb-page-acts, .wb-page.on .wb-page-acts, .wb-page:focus-within .wb-page-acts { opacity: 1; }
+.wb-ico-btn { width: 22px; height: 22px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.wb-ico-btn:hover { background: rgba(255, 255, 255, 0.1); color: var(--ink); }
+.wb-ico-btn.bad:hover { background: rgba(242, 63, 67, 0.22); color: #FFB3B5; }
+
+.wb-page-meta { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--subtle); min-width: 0; }
+.wb-renameinp { padding: 4px 7px; font-size: 12.5px; width: 100%; }
+.wb-delbar { margin-top: 4px; padding-top: 5px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 5px; font-size: 11px; color: #FFB3B5; }
+.wb-delbar span { flex: 1; min-width: 0; }
+
+.wb-empty-list { padding: 24px 10px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
+
+.wb-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #0a1829; }
+.wb-bar { height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: rgba(6, 14, 28, 0.72); border-bottom: 1px solid var(--line); min-width: 0; }
+.wb-bar-left { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 240px; flex-shrink: 1; }
+.wb-crumb-proj { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; color: var(--lav); flex: none; }
+.wb-crumb-sep { color: var(--subtle); font-size: 12px; flex: none; }
+.wb-title-btn { font-size: 13.5px; font-weight: 700; color: var(--ink); text-align: left; padding: 3px 6px; border-radius: 6px; transition: background var(--t-fast) var(--ease); }
+.wb-title-btn:hover { background: rgba(255, 255, 255, 0.06); }
+
+.wb-bar-mid { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.wb-bar-right { display: flex; align-items: center; gap: 10px; flex: none; margin-left: auto; }
+.wb-expgrp { display: inline-flex; align-items: center; gap: 4px; }
+
+.wb-tbtn { height: 29px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: rgba(15, 31, 46, 0.75); color: var(--ink); font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.wb-tbtn:hover:not(:disabled) { background: var(--surface-hi); border-color: var(--line-glow); }
+.wb-tbtn:disabled { opacity: 0.45; cursor: default; }
+.wb-tbtn.on { background: var(--acc-soft); border-color: rgba(88, 101, 242, 0.55); color: #DCE3FF; }
+.wb-tbtn.compact { padding: 0 8px; font-size: 12px; color: var(--muted); }
+.wb-tbtn.compact:hover:not(:disabled) { color: var(--ink); }
+.wb-tbtn.wb-taskbtn { background: var(--acc); border-color: var(--acc); color: #ffffff; box-shadow: 0 2px 8px rgba(88, 101, 242, 0.32); }
+.wb-tbtn.wb-taskbtn:hover:not(:disabled) { background: var(--acc-2); border-color: var(--acc-2); }
+
+.wb-viewers { display: inline-flex; align-items: center; padding-left: 6px; }
+.wb-vav { margin-left: -5px; width: 24px; height: 24px; font-size: 10px; cursor: default; }
+.wb-vav:first-child { margin-left: 0; }
+.wb-vmore { margin-left: 4px; font-size: 11px; font-weight: 700; color: var(--muted); background: rgba(255, 255, 255, 0.08); padding: 2px 6px; border-radius: var(--r-pill); }
+
+.wb-offline { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: rgba(240, 178, 50, 0.16); border-bottom: 1px solid rgba(240, 178, 50, 0.36); color: #FDE6A8; font-size: 12px; font-weight: 600; }
+.wb-offline-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none; }
+
+.wb-canvas { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.wb-notice { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 25; padding: 7px 14px; border-radius: var(--r-pill); background: rgba(242, 63, 67, 0.92); color: #ffffff; font-size: 12.5px; font-weight: 600; box-shadow: var(--shadow-float); animation: toastIn var(--t-fast) var(--ease); pointer-events: none; }
+
+.wb-blank { flex: 1; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted); }
+.wb-blank-title { font-size: 15px; font-weight: 600; color: var(--ink); }
+
+/* Bộ lọc nhóm hình trong sidebar thư viện của Excalidraw */
+.wb-lib-cats { display: flex; align-items: center; gap: 4px; padding: 8px 10px 6px; border-bottom: 1px solid var(--line); background: rgba(6, 14, 28, 0.45); flex: none; order: -1; }
+.wb-lib-cat { flex: 1; padding: 5px 6px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); text-align: center; white-space: nowrap; transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.wb-lib-cat:hover { background: rgba(255, 255, 255, 0.07); color: var(--ink); }
+.wb-lib-cat.on { background: var(--acc); color: #ffffff; }
+
+/* Ghi đè biến CSS Excalidraw theo theme navy -> teal + blurple #5865F2 của app */
+.wb-canvas .excalidraw { height: 100%; width: 100%; font-family: var(--font-sans); }
+.wb-canvas .excalidraw.theme--dark {
+  --default-bg-color: #0b1c30;
+  --island-bg-color: #0f2236;
+  --popup-secondary-bg-color: #0d1d2f;
+  --input-bg-color: #091728;
+  --input-border-color: rgba(255, 255, 255, 0.14);
+  --input-hover-bg-color: #132940;
+  --input-label-color: #F2F3F5;
+  --popup-text-color: #E2E8F0;
+  --button-gray-1: #16304a;
+  --button-gray-2: #12273d;
+  --button-gray-3: #0d1f33;
+  --button-hover-bg: rgba(88, 101, 242, 0.18);
+  --button-active-border: #5865F2;
+  --focus-highlight-color: #5865F2;
+  --select-highlight-color: #2DD4BF;
+  --color-primary: #5865F2;
+  --color-primary-darker: #4752C4;
+  --color-primary-darkest: #3c45a5;
+  --color-primary-light: rgba(88, 101, 242, 0.24);
+  --color-primary-light-darker: rgba(88, 101, 242, 0.34);
+  --color-primary-hover: #6c77f5;
+  --color-brand-hover: #7983f7;
+  --color-brand-active: #5865F2;
+  --color-selection: #5865F2;
+  --color-surface-high: #17314a;
+  --color-surface-low: #0e2033;
+  --color-surface-mid: #0b1a2b;
+  --color-surface-lowest: #081422;
+  --color-surface-primary-container: rgba(88, 101, 242, 0.28);
+  --color-on-primary-container: #E6EAFF;
+  --color-on-surface: #F2F3F5;
+  --color-border-outline: rgba(255, 255, 255, 0.22);
+  --color-border-outline-variant: rgba(255, 255, 255, 0.1);
+  --dialog-border-color: rgba(255, 255, 255, 0.12);
+  --list-border-color: rgba(255, 255, 255, 0.1);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
+}
+
+/* Đưa thanh lọc nhóm hình nằm ngay dưới đầu sidebar thư viện */
+.wb-canvas .default-sidebar .sidebar-tabs-root { display: flex; flex-direction: column; height: 100%; min-height: 0; padding-top: 10px; }
+.wb-canvas .default-sidebar .sidebar__header { order: -2; padding-bottom: 8px; }
+.wb-canvas .default-sidebar .wb-lib-cats { order: -1; margin-bottom: 4px; }
+
+/* Ẩn mọi liên kết ra ngoài mạng & nút không dùng của Excalidraw */
+.wb-canvas .help-icon,
+.wb-canvas .library-menu-browse-button,
+.wb-canvas .library-menu-dropdown-container,
+.wb-canvas .library-menu-items-container__header,
+.wb-canvas .library-menu-items__no-items,
+.wb-canvas .default-sidebar-trigger,
+.wb-canvas .App-toolbar__extra-tools-trigger,
+.wb-canvas .App-toolbar__extra-tools-trigger + .App-toolbar__divider,
+.wb-canvas .App-toolbar .App-toolbar__divider:last-of-type {
+  display: none !important;
+}
+
 @media (max-width: 1120px) {
   .chat-drawer-btn { display: inline-flex; }
   .chat-aside { display: none; }

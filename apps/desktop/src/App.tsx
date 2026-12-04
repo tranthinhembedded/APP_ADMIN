@@ -1,21 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type AppNotification, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
+  type Activity, type AppNotification, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listBoards, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import {
   IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
@@ -34,10 +34,12 @@ import { NewConversationDialog } from "./views/NewConversation";
 import { NotificationBell } from "./views/NotificationBell";
 import { SettingsPanel } from "./views/SettingsPanel";
 
-type View = "board" | "timeline" | "chat" | "code" | "docs" | "files" | "meetings" | "errors" | "activity";
-const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "files", "meetings", "errors", "activity"];
+const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
+
+type View = "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "activity";
+const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
+  board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   board: <IconBoard size={15} />,
@@ -45,6 +47,7 @@ const VIEW_ICON: Record<View, ReactNode> = {
   chat: <IconChat size={15} />,
   code: <IconCode size={15} />,
   docs: <IconDocs size={15} />,
+  whiteboard: <IconWhiteboard size={15} />,
   files: <IconFiles size={15} />,
   meetings: <IconMeetings size={15} />,
   errors: <IconErrors size={15} />,
@@ -169,6 +172,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [errors, setErrors] = useState<ErrorLog[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
+  const [boards, setBoards] = useState<BoardInfo[]>([]);
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [repos, setRepos] = useState<Repo[]>([]);
@@ -299,13 +303,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
-    // Trạm chủ bản cũ chưa có chat/mã nguồn: bỏ qua, các màn khác vẫn chạy.
-    const [cm, rs] = await Promise.all([
+    // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng: bỏ qua, các màn khác vẫn chạy.
+    const [cm, rs, bs] = await Promise.all([
       api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []),
       code.listRepos(base, key).catch(() => []),
+      listBoards(base, key).catch(() => []),
     ]);
     setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
     setRepos(rs);
+    setBoards(bs);
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -357,6 +363,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
     if (ev.type === "doc.upserted" && mine(ev.doc.projectId)) setDocs((l) => upsert(l, ev.doc));
     if (ev.type === "doc.deleted" && mine(ev.projectId)) setDocs((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "board.upserted" && mine(ev.board.projectId)) {
+      setBoards((l) => upsert(l, ev.board).sort((a, b) => a.position - b.position || a.id - b.id));
+    }
+    if (ev.type === "board.deleted" && mine(ev.projectId)) setBoards((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "file.added" && mine(ev.file.projectId)) setFiles((l) => upsert(l, ev.file, true));
     if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "meeting.upserted" && mine(ev.meeting.projectId)) setMeetings((l) => upsert(l, ev.meeting).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
@@ -529,6 +539,19 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (!active || !canEdit()) return;
     try { await api(base, `/api/projects/${active}/issues`, { method: "POST", body: { title, assignee: cfg.userName } }); }
     catch (e) { flash(`Không tạo được: ${(e as Error).message}`); }
+  };
+
+  const createIssueFromBoard = async (title: string): Promise<Issue | null> => {
+    if (!active || !canEdit()) return null;
+    try {
+      const it = await api<Issue>(base, `/api/projects/${active}/issues`, { method: "POST", body: { title } });
+      setIssues((l) => upsert(l, it));
+      flash(`Đã tạo ${it.key}`, true);
+      return it;
+    } catch (e) {
+      flash(`Không tạo được việc: ${(e as Error).message}`);
+      return null;
+    }
   };
 
   // Mở chi tiết việc thì tải checklist; nối lại mạng thì tải lại cho chắc.
@@ -888,6 +911,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                               {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
                               {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
                               {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
+                              {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
                               {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
                               {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
                             </div>
@@ -970,7 +994,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             <button className="link" onClick={onReset}>Đổi</button>
           </div>
         </aside>
-        <main className="main" key={`${active ?? ""}-${view}-${view === "chat" ? (activeConvId ?? "proj") : ""}`}>
+        <main className={`main ${view === "whiteboard" ? "main-wb" : ""}`} key={`${active ?? ""}-${view}-${view === "chat" ? (activeConvId ?? "proj") : ""}`}>
           {view === "chat" && activeConv ? (
             <ConversationView
               conversation={activeConv}
@@ -998,6 +1022,21 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
                 onOpenExternal={open} onFlash={flash} />
             : view === "docs" ? <DocsView project={project} docs={docs} me={cfg.userName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} />
+            : view === "whiteboard" ? (
+              <Suspense fallback={<div className="empty">Đang tải bảng trắng…</div>}>
+                <WhiteboardView
+                  project={project}
+                  boards={boards}
+                  base={base}
+                  me={cfg.userName}
+                  link={link}
+                  canEditNow={link === "online" && !versionGap}
+                  onBoardsChange={setBoards}
+                  onCreateIssue={createIssueFromBoard}
+                  onFlash={flash}
+                />
+              </Suspense>
+            )
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
                 canEdit={canEdit} onDelete={deleteFile} onFlash={flash}
                 onOpenFolder={() => filesDir && open(files.length ? `${filesDir}${filesDir.includes("\\") ? "\\" : "/"}${project.key}` : filesDir)} />
