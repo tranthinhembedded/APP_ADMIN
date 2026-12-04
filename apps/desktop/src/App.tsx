@@ -4,17 +4,18 @@ import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
   type Activity, type AppNotification, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
-  type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo,
-  type GoogleClientConfig, type GoogleStatus, type IssuePatch, type Meeting, type MeetingPatch, type MeetingResult,
+  type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
+  type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listBoards, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
+import { loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMail, IconMeetings,
   IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -32,14 +33,15 @@ import { CodeView, type CodeFocus } from "./views/CodeView";
 import { ConversationView } from "./views/ConversationView";
 import { NewConversationDialog } from "./views/NewConversation";
 import { NotificationBell } from "./views/NotificationBell";
+import { ReportView, sortMails } from "./views/ReportView";
 import { SettingsPanel } from "./views/SettingsPanel";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
-type View = "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "activity";
-const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "activity"];
+type View = "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
+const VIEWS: View[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", activity: "Nhật ký",
+  board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   board: <IconBoard size={15} />,
@@ -51,6 +53,7 @@ const VIEW_ICON: Record<View, ReactNode> = {
   files: <IconFiles size={15} />,
   meetings: <IconMeetings size={15} />,
   errors: <IconErrors size={15} />,
+  report: <IconMail size={15} />,
   activity: <IconActivity size={15} />,
 };
 
@@ -173,6 +176,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [activity, setActivity] = useState<Activity[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [boards, setBoards] = useState<BoardInfo[]>([]);
+  const [mails, setMails] = useState<MailSummary[]>([]);
+  const [gmail, setGmail] = useState<GmailAccount | null>(loadGmail);
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [repos, setRepos] = useState<Repo[]>([]);
@@ -303,15 +308,17 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
-    // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng: bỏ qua, các màn khác vẫn chạy.
-    const [cm, rs, bs] = await Promise.all([
+    // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng/báo cáo: bỏ qua, các màn khác vẫn chạy.
+    const [cm, rs, bs, ml] = await Promise.all([
       api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []),
       code.listRepos(base, key).catch(() => []),
       listBoards(base, key).catch(() => []),
+      listMails(base, key).catch(() => []),
     ]);
     setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
     setRepos(rs);
     setBoards(bs);
+    setMails(sortMails(ml));
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -367,6 +374,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setBoards((l) => upsert(l, ev.board).sort((a, b) => a.position - b.position || a.id - b.id));
     }
     if (ev.type === "board.deleted" && mine(ev.projectId)) setBoards((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "mail.upserted" && mine(ev.mail.projectId)) {
+      setMails((l) => sortMails(upsert(l, ev.mail, true)));
+    }
+    if (ev.type === "mail.deleted" && mine(ev.projectId)) setMails((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "file.added" && mine(ev.file.projectId)) setFiles((l) => upsert(l, ev.file, true));
     if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "meeting.upserted" && mine(ev.meeting.projectId)) setMeetings((l) => upsert(l, ev.meeting).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
@@ -912,6 +923,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                               {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
                               {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
                               {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
+                              {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
                               {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
                               {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
                             </div>
@@ -990,11 +1002,19 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
             <div className="grow ell">{cfg.userName} <span className="lv">· {cfg.role === "host" ? "Trạm chủ" : "Thành viên"}</span></div>
-            <SettingsPanel muted={notifyMuted} onToggleMuted={toggleNotifyMuted} onError={(m) => flash(m)} />
+            <SettingsPanel
+              base={base}
+              gmail={gmail}
+              onGmailChange={setGmail}
+              muted={notifyMuted}
+              onToggleMuted={toggleNotifyMuted}
+              onError={(m) => flash(m)}
+              onOk={(m) => flash(m, true)}
+            />
             <button className="link" onClick={onReset}>Đổi</button>
           </div>
         </aside>
-        <main className={`main ${view === "whiteboard" ? "main-wb" : ""}`} key={`${active ?? ""}-${view}-${view === "chat" ? (activeConvId ?? "proj") : ""}`}>
+        <main className={`main ${view === "whiteboard" || view === "report" ? "main-wb" : ""}`} key={`${active ?? ""}-${view}-${view === "chat" ? (activeConvId ?? "proj") : ""}`}>
           {view === "chat" && activeConv ? (
             <ConversationView
               conversation={activeConv}
@@ -1044,6 +1064,18 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                 google={google} isHost={cfg.role === "host"} onCreate={createMeeting} onPatch={patchMeeting} onDelete={deleteMeeting}
                 onCreateMeetRoom={createMeetRoom} onGoogleConfig={saveGoogleConfig} onGoogleConnect={connectGoogle} onGoogleDisconnect={disconnectGoogle} onOpen={open} />
             : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} focusId={focusError} onCreate={createError} onPatch={patchError} />
+            : view === "report" ? (
+              <ReportView
+                project={project}
+                mails={mails}
+                base={base}
+                gmail={gmail}
+                canEditNow={link === "online" && !versionGap}
+                onGmailChange={setGmail}
+                onMailsChange={setMails}
+                onFlash={flash}
+              />
+            )
             : view === "activity" ? <ActivityView project={project} activity={activity} />
             : <Board project={project} issues={visibleIssues} onMove={move} onCreate={create} selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />

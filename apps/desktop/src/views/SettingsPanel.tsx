@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from "react";
+import type { GmailAccount } from "@app/shared";
 import { getAutostart, inTauri, setAutostart } from "../api";
-import { IconClose, IconSettings } from "../icons";
+import { connectGmail, disconnectGmail } from "../gmail";
+import { IconClose, IconMail, IconSettings } from "../icons";
 
 export function SettingsPanel({
-  muted, onToggleMuted, onError,
+  base, gmail, onGmailChange, muted, onToggleMuted, onError, onOk,
 }: {
+  base: string;
+  gmail: GmailAccount | null;
+  onGmailChange: (acc: GmailAccount | null) => void;
   muted: boolean;
   onToggleMuted: (muted: boolean) => void;
   onError: (msg: string) => void;
+  onOk: (msg: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [autostart, setAutostartState] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [gmailBusy, setGmailBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -49,6 +56,34 @@ export function SettingsPanel({
       onError(`Không đổi được khởi động cùng Windows: ${(e as Error).message}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleConnectGmail = async () => {
+    if (gmailBusy) return;
+    setGmailBusy(true);
+    try {
+      const acc = await connectGmail(base);
+      onGmailChange(acc);
+      onOk(`Đã kết nối Gmail ${acc.email}`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setGmailBusy(false);
+    }
+  };
+
+  const handleDisconnectGmail = async () => {
+    if (gmailBusy) return;
+    setGmailBusy(true);
+    try {
+      await disconnectGmail(base);
+      onGmailChange(null);
+      onOk("Đã ngắt kết nối Gmail");
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setGmailBusy(false);
     }
   };
 
@@ -108,6 +143,44 @@ export function SettingsPanel({
               >
                 <span className="sw-thumb" />
               </button>
+            </div>
+
+            <div className="set-sep" />
+
+            <div className="set-gmail">
+              <div className="set-gmail-hd">
+                <IconMail size={14} />
+                <span>Gmail của máy này</span>
+              </div>
+              {gmail ? (
+                <div className="set-gmail-acc">
+                  <span className="set-gmail-email ell" title={gmail.email}>
+                    <i className="dot" style={{ background: "var(--good)" }} />
+                    {gmail.email}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn2 set-gmail-btn"
+                    disabled={gmailBusy}
+                    onClick={handleDisconnectGmail}
+                  >
+                    {gmailBusy ? "Đang ngắt…" : "Ngắt kết nối"}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btnp set-gmail-connect"
+                  disabled={gmailBusy}
+                  onClick={handleConnectGmail}
+                >
+                  <IconMail size={14} />
+                  {gmailBusy ? "Đang chờ Google…" : "Kết nối Gmail"}
+                </button>
+              )}
+              <div className="set-sub set-gmail-note">
+                Lần đầu Google báo "chưa xác minh" thì bấm Nâng cao → Đi tới APP ADMIN.
+              </div>
             </div>
           </div>
         </div>

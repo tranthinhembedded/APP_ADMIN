@@ -48,12 +48,12 @@ export function activityText(a: Activity): string {
 }
 
 const KIND_COLOR = (a: Activity) =>
-  a.action === "error.fixed" || a.action === "check.done" ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)"
+  a.action === "error.fixed" || a.action === "check.done" || a.action.startsWith("report") ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)"
   : a.action.startsWith("repo") ? "var(--tech)"
   : a.action.startsWith("board") ? "var(--warn)"
   : /^(doc|file|meeting|project)/.test(a.action) ? "var(--lav)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
 
-type Kind = "all" | "issue" | "error" | "code" | "board" | "other";
+type Kind = "all" | "issue" | "error" | "code" | "board" | "report" | "other";
 
 export function ActivityView({ project, activity }: { project: Project; activity: Activity[] }) {
   const [kind, setKind] = useState<Kind>("all");
@@ -62,6 +62,7 @@ export function ActivityView({ project, activity }: { project: Project; activity
     : a.action.startsWith("error") ? "error"
     : a.action.startsWith("repo") ? "code"
     : a.action.startsWith("board") ? "board"
+    : a.action.startsWith("report") ? "report"
     : "other";
   const list = activity.filter((a) => kind === "all" || group(a) === kind);
   const groups: [string, Activity[]][] = [];
@@ -77,7 +78,7 @@ export function ActivityView({ project, activity }: { project: Project; activity
         <div><h2>Nhật ký hoạt động</h2><div className="muted num">{activity.length} hoạt động</div></div>
         <div className="grow" />
         <div className="seg">
-          {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"], ["code", "Mã nguồn"], ["board", "Bảng trắng"], ["other", "Tài liệu, file, họp"]] as const).map(([k, l]) => (
+          {([["all", "Tất cả"], ["issue", "Việc"], ["error", "Lỗi"], ["code", "Mã nguồn"], ["board", "Bảng trắng"], ["report", "Báo cáo"], ["other", "Tài liệu, file, họp"]] as const).map(([k, l]) => (
             <div key={k} className={`click ${kind === k ? "on" : ""}`} onClick={() => setKind(k)}>{l}</div>
           ))}
         </div>
