@@ -457,7 +457,7 @@ function WhiteboardCanvas({
   project,
   base,
   me,
-  link,
+  link: _link,
   canEditNow,
   onLiveCount,
   onCreateIssue,
@@ -474,7 +474,6 @@ function WhiteboardCanvas({
   const [initialElements, setInitialElements] = useState<BoardElement[] | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [viewers, setViewers] = useState<string[]>([me]);
-  const [unsent, setUnsent] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedText, setSelectedText] = useState("");
   const [creatingIssue, setCreatingIssue] = useState(false);
@@ -511,7 +510,6 @@ function WhiteboardCanvas({
         } else {
           pendingElementsRef.current = els;
         }
-        setUnsent(sync.unsent);
       },
       onFiles: (files) => {
         if (cancelled) return;
@@ -541,7 +539,6 @@ function WhiteboardCanvas({
         const visibleCount = elements.reduce((n, e) => n + (e.isDeleted ? 0 : 1), 0);
         onLiveCount(board.id, visibleCount);
         setInitialElements(elements);
-        setUnsent(sync.unsent);
       })
       .catch((e) => {
         if (!cancelled) setLoadErr((e as Error).message || "Không tải được trang bảng trắng");
@@ -554,15 +551,6 @@ function WhiteboardCanvas({
       apiRef.current = null;
     };
   }, [base, board.id, me, onLiveCount, showNotice]);
-
-  // Theo dõi số hình chưa gửi để tự ẩn dải mất kết nối ngay khi gửi bù xong.
-  useEffect(() => {
-    const t = window.setInterval(() => {
-      const n = syncRef.current?.unsent ?? 0;
-      setUnsent((prev) => (prev === n ? prev : n));
-    }, 500);
-    return () => window.clearInterval(t);
-  }, []);
 
   const handleApi = useCallback((api: ExcalidrawImperativeAPI) => {
     apiRef.current = api;
@@ -579,8 +567,6 @@ function WhiteboardCanvas({
   const handleChange = useCallback(
     (elements: readonly Record<string, unknown>[], appState: { selectedElementIds: Readonly<Record<string, boolean>>; openSidebar: { name: string; tab?: string } | null }, files: Record<string, unknown>) => {
       syncRef.current?.local(elements as never, files as never);
-      const pending = syncRef.current?.unsent ?? 0;
-      setUnsent((prev) => (prev === pending ? prev : pending));
 
       const visibleCount = elements.reduce((n, e) => n + (e.isDeleted ? 0 : 1), 0);
       onLiveCount(board.id, visibleCount);
@@ -635,7 +621,6 @@ function WhiteboardCanvas({
     });
     api.setActiveTool({ type: "selection" });
     syncRef.current?.local(all as never, api.getFiles() as never);
-    setUnsent(syncRef.current?.unsent ?? 0);
   }, []);
 
   const handleCreateTask = useCallback(async () => {
@@ -731,7 +716,6 @@ function WhiteboardCanvas({
     [],
   );
 
-  const showOfflineStrip = link === "offline" || unsent > 0;
   const shownViewers = viewers.slice(0, 5);
   const extraViewers = Math.max(0, viewers.length - shownViewers.length);
 
@@ -819,16 +803,6 @@ function WhiteboardCanvas({
           </div>
         </div>
       </div>
-
-      {showOfflineStrip && (
-        <div className="wb-offline" role="status">
-          <span className="wb-offline-dot" />
-          <span>
-            Mất kết nối – nét vẽ sẽ gửi khi nối lại
-            {unsent > 0 ? ` (${unsent} thay đổi chưa gửi)` : ""}
-          </span>
-        </div>
-      )}
 
       <div className="wb-canvas">
         {notice && (
