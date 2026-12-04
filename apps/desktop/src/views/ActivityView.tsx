@@ -39,6 +39,10 @@ export function activityText(a: Activity): string {
       if (!a.detail.from) return `tạo ${a.detail.item} trong repo ${a.detail.title ?? k}`;
       if (!a.detail.to) return `xóa ${a.detail.item} trong repo ${a.detail.title ?? k}`;
       return `push ${a.detail.count ?? 0} commit lên ${a.detail.item} (${a.detail.title ?? k})`;
+    case "board.created": return "tạo trang bảng trắng";
+    case "board.renamed": return `đổi tên trang bảng trắng "${a.detail.from ?? ""}" thành`;
+    case "board.deleted": return "xóa trang bảng trắng";
+    case "board.edited": return "vẽ trên bảng trắng";
   }
 }
 

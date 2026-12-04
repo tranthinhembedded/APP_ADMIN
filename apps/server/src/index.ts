@@ -2,7 +2,7 @@ import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
-import { createReadStream, createWriteStream, mkdirSync, renameSync, statSync, unlinkSync, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
@@ -10,6 +10,7 @@ import {
   CHAT_MAX_LEN, CHAT_PAGE, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
+  BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
 } from "@app/shared";
 import { createIssue, createProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
 import {
@@ -30,6 +31,7 @@ import {
   findMentions, listNotifications, markGroupRead, markNotificationsRead, meetingPeople, takeDueMeetings, unreadCount,
   upsertNotification, type NotifyInput,
 } from "./notifications.js";
+import { BoardStore } from "./boards.js";
 import { findRepoRow, getRepoRow, insertRepo, listRepoRows, setRepoDescription, toRepo, touchPushed, type RepoRow } from "./repos.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
@@ -63,7 +65,7 @@ const app = Fastify({
   logger: { level: process.env.APP_LOG ?? "info" },
   logController: new LogController({ disableRequestLogging: process.env.APP_LOG_REQUESTS !== "1" }),
 });
-await app.register(cors, { origin: true, methods: ["GET", "POST", "PATCH", "DELETE"], exposedHeaders: ["content-disposition"] });
+await app.register(cors, { origin: true, methods: ["GET", "POST", "PUT", "PATCH", "DELETE"], exposedHeaders: ["content-disposition"] });
 // Tải file lên: nhận luồng thô, ghi thẳng xuống đĩa, không giữ cả file trong RAM.
 app.addContentTypeParser("application/octet-stream", (_req, payload, done) => done(null, payload));
 // Cổng git: chuyển nguyên luồng cho git http-backend.
@@ -85,12 +87,15 @@ const presence = (): ServerEvent => ({ type: "presence", online: clients.size, u
 
 // ---- sao lưu: lúc mở, định kỳ nếu có thay đổi, và lúc tắt ----
 const backup = new Backup(db, BACKUP_DIR, BACKUP_KEEP, (b) => broadcast({ type: "backup", backup: b }));
+// Bảng trắng giữ hình trong RAM và ghi theo đợt: ghi hết trước mỗi lần sao lưu để bản sao lưu đủ nét mới nhất.
+const boards = new BoardStore(db, (msg) => app.log.error(msg));
+const runBackup = async (why: string) => { await boards.flush(); return backup.run(why); };
 // Sao lưu lúc mở app chặn server khoảng 0,4 s: hoãn 60 s để app tải dữ liệu lần đầu cho nhanh.
 // Tắt app trước lúc đó thì sao lưu ngay khi tắt.
 const STARTUP_BACKUP_DELAY_SEC = Number(process.env.APP_STARTUP_BACKUP_DELAY_SEC ?? 60);
 let startupBackupPending = true;
-const startupBackup = setTimeout(() => { startupBackupPending = false; void backup.run("khởi động"); }, STARTUP_BACKUP_DELAY_SEC * 1000);
-const backupTimer = setInterval(() => { if (backup.dirty) void backup.run("định kỳ"); }, BACKUP_EVERY_MIN * 60_000);
+const startupBackup = setTimeout(() => { startupBackupPending = false; void runBackup("khởi động"); }, STARTUP_BACKUP_DELAY_SEC * 1000);
+const backupTimer = setInterval(() => { if (backup.dirty) void runBackup("định kỳ"); }, BACKUP_EVERY_MIN * 60_000);
 const changed = () => { backup.dirty = true; };
 
 // ---- Google: token nằm cạnh thư mục DB trên trạm chủ, ngoài bản sao lưu ----
@@ -143,20 +148,75 @@ app.get<{ Querystring: { user?: string } }>("/ws", { websocket: true }, (socket,
       if (member) broadcast({ type: "member.added", member });
     }).catch(() => {});
   }
+  socket.on("message", (raw) => void onClientEvent(socket, user, raw.toString()));
   socket.on("close", () => {
     clients.delete(socket);
     clientUser.delete(socket);
+    leaveBoard(socket);
     if (user) void touchMember(db, user).catch(() => {});
     broadcast(presence());
   });
 });
+
+// ---- bảng trắng: máy gửi hình và con trỏ lên qua cùng kết nối /ws ----
+const boardOf = new Map<WebSocket, number>(); // máy nào đang mở trang nào
+const viewersOf = (boardId: number) => {
+  const names = new Set<string>();
+  boardOf.forEach((b, ws) => { if (b === boardId) names.add(clientUser.get(ws) ?? "Không rõ"); });
+  return [...names].sort();
+};
+/** Gửi tới các máy đang mở trang này, trừ máy gửi. */
+const sendBoard = (boardId: number, ev: ServerEvent, except?: WebSocket) =>
+  boardOf.forEach((b, ws) => { if (b === boardId && ws !== except) send(ws, ev); });
+const announceViewers = (boardId: number) => sendBoard(boardId, { type: "board.viewers", boardId, users: viewersOf(boardId) });
+function leaveBoard(socket: WebSocket) {
+  const was = boardOf.get(socket);
+  if (was === undefined) return;
+  boardOf.delete(socket);
+  announceViewers(was);
+}
+const boardEditLogged = new Map<string, number>(); // "id|người" -> lần ghi nhật ký gần nhất
+async function onClientEvent(socket: WebSocket, user: string, raw: string) {
+  let ev: ClientEvent;
+  try { ev = JSON.parse(raw); } catch { return; }
+  const actor = user || "Không rõ";
+  try {
+    if (ev?.type === "board.view") {
+      leaveBoard(socket);
+      const id = Number(ev.boardId);
+      if (!Number.isInteger(id) || !(await boards.info(id))) return;
+      boardOf.set(socket, id);
+      announceViewers(id);
+    } else if (ev?.type === "board.elements") {
+      const id = Number(ev.boardId);
+      if (!Array.isArray(ev.elements) || !Number.isInteger(id)) return;
+      const r = await boards.apply(id, ev.elements, actor);
+      if (!r) return send(socket, { type: "board.rejected", boardId: id, reason: "Trang này đã bị xóa" });
+      if (r.rejected) send(socket, { type: "board.rejected", boardId: id, reason: `Bỏ ${r.rejected} hình: hình hỏng hoặc trang đã quá nhiều hình` });
+      if (!r.accepted.length) return;
+      changed();
+      sendBoard(id, { type: "board.elements", boardId: id, elements: r.accepted, by: actor }, socket);
+      // Vẽ liên tục: cùng người trên cùng trang chỉ ghi nhật ký 10 phút một lần.
+      const k = `${id}|${actor}`, now = Date.now();
+      if (now - (boardEditLogged.get(k) ?? 0) > 10 * 60_000) {
+        boardEditLogged.set(k, now);
+        const b = await boards.info(id);
+        if (b) await log(b.projectId, actor, "board.edited", null, { title: b.title });
+      }
+    } else if (ev?.type === "board.pointer") {
+      const id = Number(ev.boardId), x = Number(ev.x), y = Number(ev.y);
+      if (boardOf.get(socket) !== id || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      sendBoard(id, { type: "board.pointer", boardId: id, user: actor, x, y, button: ev.button === "down" ? "down" : "up" }, socket);
+    }
+  } catch (e) { app.log.error(`[ws ${ev?.type}] ${(e as Error).message}`); }
+}
 
 // ---- API ----
 const startedAt = new Date().toISOString();
 app.get("/api/health", async (): Promise<HealthInfo> => ({
   ok: true, version: VERSION, startedAt, db: "pglite", online: clients.size, backup: backup.info, filesDir: FILES_DIR, git: GIT_VERSION,
 }));
-app.post("/api/backup", async () => { await backup.run("thủ công"); return backup.info; });
+app.post("/api/backup", async () => { await runBackup("thủ công"); return backup.info; });
 
 app.get("/api/projects", async () => listProjects(db));
 
@@ -303,6 +363,121 @@ app.delete<{ Params: { id: string } }>("/api/docs/:id", async (req, reply) => {
   broadcast({ type: "doc.deleted", id: doc.id, projectId: doc.projectId });
   await log(doc.projectId, actorOf(req), "doc.deleted", null, { title: doc.title });
   return doc;
+});
+
+// ---- bảng trắng: trang, ảnh dán vào trang ----
+const BOARD_FILE_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const BOARD_IMAGE_EXT: Record<string, string> = {
+  "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg", "image/bmp": "bmp",
+};
+const BOARD_EXT_MIME = Object.fromEntries(Object.entries(BOARD_IMAGE_EXT).map(([m, e]) => [e, m]));
+/** Ảnh của trang nằm trong thư mục file của dự án: <KEY>/_bang-trang/<id trang>/<id ảnh>.<đuôi> */
+const boardFilesDir = (key: string, id: number) => join(FILES_DIR, key, "_bang-trang", String(id));
+const boardFiles = (key: string, id: number) => {
+  try { return readdirSync(boardFilesDir(key, id)).filter((n) => !n.endsWith(".tmp")).map((n) => n.replace(/\.[^.]+$/, "")); }
+  catch { return []; }
+};
+const findBoardFile = (key: string, id: number, fileId: string) => {
+  for (const ext of Object.values(BOARD_IMAGE_EXT)) {
+    const full = join(boardFilesDir(key, id), `${fileId}.${ext}`);
+    if (existsSync(full)) return { full, mime: BOARD_EXT_MIME[ext] };
+  }
+  return null;
+};
+const boardTitle = (v: unknown) => String(v ?? "").trim().slice(0, BOARD_TITLE_MAX);
+
+app.get<{ Params: { key: string } }>("/api/projects/:key/boards", async (req) => boards.list(req.params.key));
+
+app.post<{ Params: { key: string }; Body: { title?: string } }>("/api/projects/:key/boards", async (req, reply) => {
+  const title = boardTitle(req.body?.title);
+  if (!title) return reply.code(400).send({ error: "Thiếu tên trang" });
+  const pid = await projectId(db, req.params.key);
+  if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
+  const board = await boards.create(pid, title, actorOf(req));
+  changed();
+  broadcast({ type: "board.upserted", board });
+  await log(pid, actorOf(req), "board.created", null, { title });
+  return reply.code(201).send(board);
+});
+
+app.get<{ Params: { id: string } }>("/api/boards/:id", async (req, reply) => {
+  const id = Number(req.params.id);
+  const info = await boards.info(id);
+  if (!info) return reply.code(404).send({ error: "Không có trang này" });
+  return boards.get(id, boardFiles(info.projectKey, id));
+});
+
+app.patch<{ Params: { id: string }; Body: BoardPatch }>("/api/boards/:id", async (req, reply) => {
+  const p = req.body ?? {};
+  const patch: BoardPatch = {};
+  if (p.title !== undefined) {
+    patch.title = boardTitle(p.title);
+    if (!patch.title) return reply.code(400).send({ error: "Tên trang trống" });
+  }
+  if (p.position !== undefined) {
+    if (!Number.isInteger(p.position) || p.position < 0) return reply.code(400).send({ error: "Thứ tự không hợp lệ" });
+    patch.position = p.position;
+  }
+  const before = await boards.info(Number(req.params.id));
+  if (!before) return reply.code(404).send({ error: "Không có trang này" });
+  const board = await boards.patch(before.id, patch, actorOf(req));
+  if (!board) return reply.code(404).send({ error: "Không có trang này" });
+  changed();
+  broadcast({ type: "board.upserted", board });
+  if (patch.title !== undefined && patch.title !== before.title) {
+    await log(board.projectId, actorOf(req), "board.renamed", null, { title: board.title, from: before.title, to: board.title });
+  }
+  return board;
+});
+
+app.delete<{ Params: { id: string } }>("/api/boards/:id", async (req, reply) => {
+  const id = Number(req.params.id);
+  const board = await boards.remove(id);
+  if (!board) return reply.code(404).send({ error: "Không có trang này" });
+  try { rmSync(boardFilesDir(board.projectKey, id), { recursive: true, force: true }); } catch { /* không có ảnh */ }
+  boardOf.forEach((b, ws) => { if (b === id) boardOf.delete(ws); });
+  changed();
+  broadcast({ type: "board.deleted", id, projectId: board.projectId });
+  await log(board.projectId, actorOf(req), "board.deleted", null, { title: board.title });
+  return board;
+});
+
+/** Tải ảnh lên: thân là byte ảnh (application/octet-stream), ?type=image/png. Đã có thì bỏ qua. */
+app.put<{ Params: { id: string; fileId: string }; Querystring: { type?: string } }>("/api/boards/:id/files/:fileId", async (req, reply) => {
+  const id = Number(req.params.id), { fileId } = req.params;
+  const ext = BOARD_IMAGE_EXT[String(req.query.type ?? "")];
+  if (!BOARD_FILE_ID.test(fileId)) return reply.code(400).send({ error: "Mã ảnh không hợp lệ" });
+  if (!ext) return reply.code(415).send({ error: "Chỉ nhận ảnh PNG, JPG, GIF, WEBP, SVG, BMP" });
+  const info = await boards.info(id);
+  if (!info) return reply.code(404).send({ error: "Không có trang này" });
+  if (findBoardFile(info.projectKey, id, fileId)) { (req.body as Readable)?.resume?.(); return { id: fileId, existed: true }; }
+  const full = join(boardFilesDir(info.projectKey, id), `${fileId}.${ext}`);
+  mkdirSync(dirname(full), { recursive: true });
+  const max = BOARD_IMAGE_MAX_MB * 1024 * 1024;
+  let size = 0;
+  const counter = new Transform({
+    transform(chunk: Buffer, _e, cb) { size += chunk.length; cb(size > max ? new Error(`Ảnh quá ${BOARD_IMAGE_MAX_MB} MB`) : null, chunk); },
+  });
+  try {
+    await pipeline(req.body as Readable, counter, createWriteStream(full + ".tmp"));
+    renameSync(full + ".tmp", full);
+  } catch (e) {
+    try { unlinkSync(full + ".tmp"); } catch { /* đã xóa */ }
+    const code = (e as NodeJS.ErrnoException).code;
+    // Chưa đọc hết thân yêu cầu: đóng kết nối để máy gửi không dùng lại kết nối dở dang.
+    return reply.code(code ? 500 : 413).header("connection", "close").send({ error: code ? `Không ghi được ảnh (${code})` : (e as Error).message });
+  }
+  return reply.code(201).send({ id: fileId, existed: false, size });
+});
+
+app.get<{ Params: { id: string; fileId: string } }>("/api/boards/:id/files/:fileId", async (req, reply) => {
+  const id = Number(req.params.id), { fileId } = req.params;
+  if (!BOARD_FILE_ID.test(fileId)) return reply.code(400).send({ error: "Mã ảnh không hợp lệ" });
+  const info = await boards.info(id);
+  const f = info && findBoardFile(info.projectKey, id, fileId);
+  if (!f) return reply.code(404).send({ error: "Không có ảnh này" });
+  // id ảnh là mã băm nội dung: không bao giờ đổi, cho máy giữ lâu.
+  return reply.header("content-type", f.mime).header("cache-control", "max-age=31536000, immutable").send(createReadStream(f.full));
 });
 
 // ---- file: lưu trong thư mục Google Drive của trạm chủ ----
@@ -1020,6 +1195,7 @@ async function shutdown(sig: string) {
   clearInterval(remindTimer);
   clearTimeout(startupBackup);
   await app.close();
+  await boards.flush();
   if (backup.dirty || startupBackupPending) await backup.run("tắt app");
   await db.close();
   process.exit(0);

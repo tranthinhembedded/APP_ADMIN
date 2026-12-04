@@ -198,6 +198,21 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (meeting_id, starts_at)
   );
   `,
+  // 10: bảng trắng. Mỗi trang giữ cả cảnh Excalidraw trong một cột JSONB; ảnh dán vào nằm trong thư mục file.
+  `
+  CREATE TABLE boards (
+    id         SERIAL PRIMARY KEY,
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL,
+    position   INT  NOT NULL DEFAULT 0,
+    elements   JSONB NOT NULL DEFAULT '[]',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX boards_project ON boards(project_id, position, id);
+  `,
 ];
 
 export type Db = PGlite;

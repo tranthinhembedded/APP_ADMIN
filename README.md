@@ -48,6 +48,13 @@ git clone http://<IP-tram-chu>:47800/git/DSP/firmware.git
 - Sao lưu: sau mỗi lần push, trạm chủ ghi lại `<thư mục sao lưu>\repos\<DỰ ÁN>\<repo>.bundle`. Khôi phục: `git clone <file>.bundle <thư mục>`.
 - Chưa có đăng nhập: ai vào được mạng (Tailscale) đều push được. Muốn ghi tên người push thì clone bằng `http://<tên>@<IP>:47800/...` (không cần mật khẩu).
 
+## Bảng trắng
+
+- Mỗi dự án có nhiều trang bảng trắng, vẽ bằng [Excalidraw](https://github.com/excalidraw/excalidraw) (MIT) nhúng trong app. Font nằm trong app (`vite.config.ts` chép vào `public/excalidraw-assets`), không tải gì từ mạng.
+- Nhiều người cùng mở một trang: hình và con trỏ đi qua WebSocket `/ws` của trạm chủ (`board-sync.ts` phía app, `boards.ts` phía server). Hai người sửa cùng một hình thì bản có `version` lớn hơn thắng.
+- Hình giữ trong RAM của server, ghi xuống DB sau khi ngừng vẽ 2 giây và luôn ghi trước mỗi lần sao lưu. Ảnh dán vào trang nằm ở `<thư mục file><DỰ ÁN>_bang-trang<id trang>`.
+- Mất kết nối vẫn vẽ được; nối lại thì app tự gửi bù những hình chưa lên server.
+
 ## Lệnh
 
 Cần Node 24 và Rust stable (Windows cần thêm Visual Studio C++ Build Tools).
@@ -88,3 +95,4 @@ $env:APP_DATA_DIR="data"; npm run dev:server
 | `APP_GOOGLE_DIR` | `<APP_DATA_DIR>-google` | Thư mục token và OAuth client Google, ngoài bản sao lưu |
 | `APP_REPOS_DIR` | `<APP_DATA_DIR>-repos` | Thư mục chứa các repo git |
 | `APP_GIT` | `git` | Đường dẫn tới git nếu git không nằm trong PATH |
+| `APP_BOARD_SAVE_MS` | 2000 | Bảng trắng: ghi xuống DB sau khi ngừng vẽ chừng này ms |
