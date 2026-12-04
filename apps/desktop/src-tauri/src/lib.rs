@@ -104,7 +104,34 @@ fn host_server_exit_code(state: tauri::State<ServerProc>) -> Result<Option<i32>,
     }
 }
 
-/// Mở link họp (https) bằng trình duyệt mặc định, hoặc mở một thư mục có thật bằng trình quản lý file.
+#[cfg(windows)]
+fn open_windows(target: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            op: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let wide = |s: &str| -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() };
+    let op = wide("open");
+    let file = wide(target);
+    // explorer.exe bị lỗi với URL dài / có dấu & (như link đăng nhập Google OAuth) nên hay mở nhầm File Explorer.
+    // ShellExecuteW mở thẳng trình duyệt mặc định với URL dài và mở được cả thư mục.
+    let r = unsafe { ShellExecuteW(0, op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    if r <= 32 {
+        return Err(format!("Không mở được trên Windows (mã {r})"));
+    }
+    Ok(())
+}
+
+/// Mở link họp/đăng nhập (https/http) bằng trình duyệt mặc định, hoặc mở một thư mục có thật bằng trình quản lý file.
 /// Chỉ nhận hai loại này để trang web không thể chạy lệnh tùy ý.
 #[tauri::command]
 fn open_external(target: String) -> Result<(), String> {
@@ -112,8 +139,14 @@ fn open_external(target: String) -> Result<(), String> {
     if !is_url && !PathBuf::from(&target).is_dir() {
         return Err(format!("Không mở được: {target}"));
     }
-    let opener = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
-    Command::new(opener).arg(&target).spawn().map(|_| ()).map_err(|e| e.to_string())
+    #[cfg(windows)]
+    {
+        open_windows(&target)
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open").arg(&target).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 /// IP LAN của máy này, để báo cho máy thành viên. Không gửi gói tin nào ra ngoài.
