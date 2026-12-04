@@ -1,5 +1,6 @@
 import {
-  DEFAULT_PORT, NOTIFICATION_PAGE, USER_HEADER, type NotificationList, type ServerEvent,
+  DEFAULT_PORT, FILE_NAME_HEADER, NOTIFICATION_PAGE, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER, USER_HEADER,
+  type AppUpdateInfo, type NotificationList, type ServerEvent, type UpdateStatus,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
@@ -202,3 +203,61 @@ export const code = {
   /** URL clone cho git: http://<trạm chủ>:47800/git/DSP/firmware.git */
   cloneUrl: (base: string, repo: Repo) => `${base}${repo.clonePath}`,
 };
+
+// ---- Cập nhật ứng dụng từ xa qua trạm chủ ----
+export const getLatestUpdate = (base: string) => api<UpdateStatus>(base, "/api/update/latest");
+
+export const broadcastUpdateNotice = (base: string) =>
+  api<{ ok: true; update: AppUpdateInfo; online: number }>(base, "/api/update/notify", { method: "POST" });
+
+/** Đẩy file bộ cài (.exe) lên trạm chủ (chỉ máy trạm chủ gọi được) kèm báo tiến độ 0..100%. */
+export function uploadUpdatePackage(
+  base: string,
+  file: File,
+  version: string,
+  notes: string,
+  onProgress?: (pct: number) => void,
+): Promise<AppUpdateInfo> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${base}/api/update/upload`);
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.setRequestHeader(FILE_NAME_HEADER, encodeURIComponent(file.name));
+    xhr.setRequestHeader(UPDATE_VERSION_HEADER, version.trim());
+    if (notes.trim()) xhr.setRequestHeader(UPDATE_NOTES_HEADER, encodeURIComponent(notes.trim()));
+    if (apiUser) xhr.setRequestHeader(USER_HEADER, encodeURIComponent(apiUser));
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+    };
+    xhr.onerror = () => reject(new Error("Không kết nối được tới máy trạm chủ"));
+    xhr.onload = () => {
+      let data: unknown = null;
+      try { data = JSON.parse(xhr.responseText || "null"); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300 && data && typeof data === "object") {
+        onProgress?.(100);
+        resolve(data as AppUpdateInfo);
+      } else {
+        const msg = (data as { error?: string } | null)?.error ?? `HTTP ${xhr.status}`;
+        reject(new Error(msg));
+      }
+    };
+    xhr.send(file);
+  });
+}
+
+/** Tải và cài đặt bản mới ngay trên máy này (Tauri Windows: tải + kiểm SHA-256 + cài /S + mở lại). */
+export async function installRemoteUpdate(base: string, update: AppUpdateInfo): Promise<void> {
+  const downloadUrl = `${base}/api/update/download`;
+  if (!inTauri) {
+    const a = document.createElement("a");
+    a.href = downloadUrl;
+    a.download = update.fileName;
+    a.click();
+    return;
+  }
+  await invoke<void>("install_update", {
+    downloadUrl,
+    fileName: update.fileName,
+    expectedSha256: update.sha256,
+  });
+}

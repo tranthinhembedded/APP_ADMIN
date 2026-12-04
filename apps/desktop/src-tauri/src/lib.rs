@@ -247,6 +247,139 @@ fn accept_redirect(l: TcpListener, timeout: Duration) -> Result<String, String> 
     Err("Quá thời gian chờ đăng nhập Google – bấm Kết nối Gmail lại".into())
 }
 
+/// Tải bộ cài bản mới từ trạm chủ, kiểm tra đúng mã SHA-256, rồi chạy cài đặt âm thầm (/S) và mở lại app.
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    download_url: String,
+    file_name: String,
+    expected_sha256: String,
+) -> Result<(), String> {
+    let url = download_url.trim().to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://"))
+        || url.len() > 1024
+        || url.chars().any(|c| c.is_control())
+    {
+        return Err("Địa chỉ tải bộ cài không hợp lệ".into());
+    }
+
+    let name = file_name.trim().to_string();
+    let valid_name = !name.is_empty()
+        && name.len() <= 140
+        && !name.contains("..")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid_name {
+        return Err("Tên file bộ cài không hợp lệ".into());
+    }
+
+    let sha = expected_sha256.trim().to_ascii_lowercase();
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Mã kiểm tra SHA-256 không hợp lệ".into());
+    }
+
+    #[cfg(windows)]
+    {
+        if !name.to_ascii_lowercase().ends_with(".exe") {
+            return Err("Bản cập nhật trên Windows phải là file cài đặt .exe".into());
+        }
+
+        let update_dir = std::env::temp_dir().join("app-admin-update");
+        let dest = update_dir.join(&name);
+        let dest_for_dl = dest.clone();
+        let url_for_dl = url.clone();
+        let sha_for_dl = sha.clone();
+
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            use std::os::windows::process::CommandExt;
+            fs::create_dir_all(&update_dir).map_err(|e| format!("Không tạo được thư mục tạm: {e}"))?;
+            let dl_script = concat!(
+                "$ErrorActionPreference = 'Stop'; ",
+                "$wc = New-Object System.Net.WebClient; ",
+                "$wc.DownloadFile($env:UPD_URL, $env:UPD_DEST); ",
+                "$got = (Get-FileHash -Path $env:UPD_DEST -Algorithm SHA256).Hash.ToLowerInvariant(); ",
+                "if ($got -ne $env:UPD_SHA) { ",
+                "  Remove-Item -LiteralPath $env:UPD_DEST -Force -ErrorAction SilentlyContinue; ",
+                "  Write-Error ('File tai ve bi hong (SHA-256 khong khop: ' + $got + ')'); ",
+                "  exit 2 ",
+                "}"
+            );
+            let out = Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", dl_script])
+                .env("UPD_URL", &url_for_dl)
+                .env("UPD_DEST", &dest_for_dl)
+                .env("UPD_SHA", &sha_for_dl)
+                .stdin(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .output()
+                .map_err(|e| format!("Không chạy được bộ tải cập nhật: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    "Tải bộ cài thất bại – kiểm tra lại kết nối tới trạm chủ".into()
+                } else {
+                    format!("Tải bộ cài thất bại: {err}")
+                });
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let current_exe = plain(std::env::current_exe().map_err(|e| e.to_string())?);
+        let apply_script_path = std::env::temp_dir().join("app-admin-update").join("apply.ps1");
+        let apply_script = concat!(
+            "$ErrorActionPreference = 'SilentlyContinue'\r\n",
+            "$pidNum = [int]$env:UPD_PID\r\n",
+            "for ($i = 0; $i -lt 40; $i++) {\r\n",
+            "  if (-not (Get-Process -Id $pidNum -ErrorAction SilentlyContinue)) { break }\r\n",
+            "  Start-Sleep -Milliseconds 500\r\n",
+            "}\r\n",
+            "Start-Process -FilePath $env:UPD_EXE -ArgumentList '/S' -Wait\r\n",
+            "Remove-Item -LiteralPath $env:UPD_EXE -Force -ErrorAction SilentlyContinue\r\n",
+            "if ($env:UPD_APP -and (Test-Path -LiteralPath $env:UPD_APP)) {\r\n",
+            "  Start-Process -FilePath $env:UPD_APP\r\n",
+            "}\r\n",
+            "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
+        );
+        fs::write(&apply_script_path, apply_script).map_err(|e| format!("Không tạo được script cài đặt: {e}"))?;
+
+        use std::os::windows::process::CommandExt;
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                apply_script_path.to_string_lossy().as_ref(),
+            ])
+            .env("UPD_PID", std::process::id().to_string())
+            .env("UPD_EXE", &dest)
+            .env("UPD_APP", &current_exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // CREATE_NO_WINDOW | DETACHED_PROCESS để script tiếp tục sống sau khi app thoát
+            .creation_flags(0x0800_0000 | 0x0000_0008)
+            .spawn()
+            .map_err(|e| format!("Không khởi chạy được trình cài đặt: {e}"))?;
+
+        // Chờ 250 ms để lệnh invoke kịp trả kết quả về giao diện rồi mới thoát app gọn.
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            handle.exit(0);
+        });
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (app, name, sha);
+        open_external(url)?;
+        Err("Đã mở liên kết tải bộ cài – chạy gói vừa tải để hoàn tất cập nhật trên hệ điều hành này.".into())
+    }
+}
+
 /// Tắt server gọn: đóng stdin để server sao lưu lần cuối và đóng DB, quá 15 s thì buộc tắt.
 fn stop_server(app: &tauri::AppHandle) {
     let state = app.state::<ServerProc>();
@@ -284,7 +417,7 @@ pub fn run() {
         })
         .manage(ServerProc(Mutex::new(None)))
         .manage(OAuthListener(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external, oauth_listen, oauth_wait])
+        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external, oauth_listen, oauth_wait, install_update])
         .build(tauri::generate_context!())
         .expect("lỗi khởi động app")
         .run(|app, event| {

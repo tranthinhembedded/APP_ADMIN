@@ -1207,6 +1207,32 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .code-ref-it.on { background: var(--acc-soft); color: #ffffff; box-shadow: inset 0 0 0 1px rgba(88, 101, 242, 0.42); }
 .code-hist.full { flex: 1; height: auto !important; min-height: 0; max-height: none; }
 
+/* ---- cập nhật ứng dụng từ xa ---- */
+.alert.upd-row { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
+.upd-bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 7px 14px; background: rgba(37, 99, 235, 0.16); border-bottom: 1px solid rgba(59, 130, 246, 0.42); color: #dbeafe; font-size: 12.5px; }
+.upd-badge { flex: none; font-size: 11px; font-weight: 700; letter-spacing: 0.02em; padding: 2px 8px; border-radius: 999px; background: rgba(59, 130, 246, 0.28); border: 1px solid rgba(96, 165, 250, 0.48); color: #ffffff; }
+.upd-text { min-width: 0; color: #e2ecff; }
+.upd-btn { padding: 5px 11px; font-size: 12px; flex: none; }
+.upd-card { margin-top: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.upd-hd { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.upd-ver-pill { flex: none; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(148, 163, 184, 0.12); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.upd-status { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 8px; background: rgba(6, 14, 28, 0.48); border: 1px solid var(--line2); }
+.upd-status.ready { border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.08); }
+.upd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-top: 5px; flex: none; }
+.upd-st-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.upd-st-line { font-size: 12.5px; color: var(--ink); word-break: break-word; }
+.upd-form { display: flex; flex-direction: column; gap: 10px; }
+.upd-file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.upd-file-inp { display: none; }
+.upd-fields { display: flex; gap: 10px; flex-wrap: wrap; }
+.upd-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.upd-field-ver { width: 132px; flex: none; }
+.upd-prog { position: relative; height: 22px; border-radius: 6px; overflow: hidden; background: rgba(6, 14, 28, 0.7); border: 1px solid var(--line); }
+.upd-prog-bar { height: 100%; background: linear-gradient(90deg, #2563eb, #3b82f6); transition: width 120ms linear; }
+.upd-prog-lbl { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 600; color: #ffffff; }
+.upd-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.upd-ok-lbl { font-size: 12.5px; font-weight: 600; color: #86efac; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

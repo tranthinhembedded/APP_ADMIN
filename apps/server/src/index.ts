@@ -2,12 +2,15 @@ import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
-import { createReadStream, createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, existsSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
   CHAT_MAX_LEN, CHAT_PAGE, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
+  type AppUpdateInfo, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
@@ -54,6 +57,32 @@ const FILES_DIR = resolve(process.env.APP_FILES_DIR?.trim()
 // Sao lưu: mỗi lần push ghi lại 1 file .bundle cho repo đó vào <thư mục sao lưu>/repos.
 const REPOS_DIR = resolve(process.env.APP_REPOS_DIR?.trim() || `${DATA_DIR.replace(/[\\/]+$/, "")}-repos`);
 const REPO_BACKUP_DIR = BACKUP_DIR ? join(resolve(BACKUP_DIR), "repos") : null;
+// Gói cài đặt bản mới do trạm chủ nạp lên để các máy thành viên cập nhật từ xa.
+const UPDATES_DIR = resolve(process.env.APP_UPDATES_DIR?.trim() || join(DATA_DIR, "updates"));
+const UPDATE_MANIFEST = join(UPDATES_DIR, "latest.json");
+const UPDATE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(exe|deb|AppImage)$/i;
+const UPDATE_VER_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
+
+function loadLatestUpdate(): AppUpdateInfo | null {
+  try {
+    if (!existsSync(UPDATE_MANIFEST)) return null;
+    const raw = JSON.parse(readFileSync(UPDATE_MANIFEST, "utf8")) as Partial<AppUpdateInfo>;
+    if (!raw.version || !raw.fileName || !raw.sha256 || !UPDATE_FILE_RE.test(raw.fileName) || raw.fileName.includes("..")) return null;
+    const target = join(UPDATES_DIR, raw.fileName);
+    if (!existsSync(target)) return null;
+    const st = statSync(target);
+    return {
+      version: String(raw.version),
+      fileName: raw.fileName,
+      size: st.size,
+      sha256: String(raw.sha256).toLowerCase(),
+      notes: String(raw.notes ?? ""),
+      publishedAt: String(raw.publishedAt ?? st.mtime.toISOString()),
+    };
+  } catch {
+    return null;
+  }
+}
 
 const t0 = performance.now();
 mkdirSync(DATA_DIR, { recursive: true });
@@ -69,7 +98,7 @@ const app = Fastify({
   logger: { level: process.env.APP_LOG ?? "info" },
   logController: new LogController({ disableRequestLogging: process.env.APP_LOG_REQUESTS !== "1" }),
 });
-await app.register(cors, { origin: true, methods: ["GET", "POST", "PUT", "PATCH", "DELETE"], exposedHeaders: ["content-disposition"] });
+await app.register(cors, { origin: true, methods: ["GET", "POST", "PUT", "PATCH", "DELETE"], exposedHeaders: ["content-disposition", "x-update-sha256"] });
 // Tải file lên: nhận luồng thô, ghi thẳng xuống đĩa, không giữ cả file trong RAM.
 app.addContentTypeParser("application/octet-stream", (_req, payload, done) => done(null, payload));
 // Cổng git: chuyển nguyên luồng cho git http-backend.
@@ -146,6 +175,8 @@ app.get<{ Querystring: { user?: string } }>("/ws", { websocket: true }, (socket,
   if (user) clientUser.set(socket, user);
   send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
+  const latestUpd = loadLatestUpdate();
+  if (latestUpd) send(socket, { type: "update.available", update: latestUpd, force: false });
   broadcast(presence());
   if (user) {
     void touchMember(db, user).then(async (added) => {
@@ -1387,6 +1418,118 @@ async function remindMeetings() {
 }
 const remindTimer = setInterval(() => void remindMeetings(), Number(process.env.APP_REMIND_EVERY_SEC ?? 60) * 1000);
 void remindMeetings();
+
+// ---- cập nhật ứng dụng từ xa qua trạm chủ ----
+app.get("/api/update/latest", async (): Promise<UpdateStatus> => ({
+  update: loadLatestUpdate(),
+  hostVersion: VERSION,
+}));
+
+app.get("/api/update/download", async (_req, reply) => {
+  const upd = loadLatestUpdate();
+  if (!upd) return reply.code(404).send({ error: "Trạm chủ chưa nạp bộ cài bản mới" });
+  const full = join(UPDATES_DIR, upd.fileName);
+  if (!existsSync(full)) return reply.code(404).send({ error: "Không thấy file bộ cài trên trạm chủ" });
+  const st = statSync(full);
+  reply.header("content-type", "application/octet-stream");
+  reply.header("content-length", String(st.size));
+  reply.header("content-disposition", `attachment; filename="${upd.fileName}"`);
+  reply.header("x-update-sha256", upd.sha256);
+  return reply.send(createReadStream(full));
+});
+
+app.post("/api/update/upload", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return reply.code(403).send({ error: blocked });
+
+  const rawName = String(req.headers[FILE_NAME_HEADER] ?? "");
+  let fileName = "";
+  try { fileName = decodeURIComponent(rawName).trim(); } catch { fileName = rawName.trim(); }
+  if (!fileName || fileName.includes("..") || fileName.includes("/") || fileName.includes("\\") || !UPDATE_FILE_RE.test(fileName)) {
+    return reply.code(400).send({ error: "Tên bộ cài không hợp lệ (chỉ nhận .exe, .deb, .AppImage, không dấu)" });
+  }
+
+  const version = String(req.headers[UPDATE_VERSION_HEADER] ?? "").trim().replace(/^v/i, "");
+  if (!UPDATE_VER_RE.test(version)) {
+    return reply.code(400).send({ error: "Số phiên bản không hợp lệ (VD: 0.10.0)" });
+  }
+
+  const rawNotes = String(req.headers[UPDATE_NOTES_HEADER] ?? "");
+  let notes = "";
+  try { notes = decodeURIComponent(rawNotes).trim().slice(0, 300); } catch { notes = rawNotes.trim().slice(0, 300); }
+
+  const stream = req.body as Readable | undefined;
+  if (!stream || typeof stream.pipe !== "function") {
+    return reply.code(400).send({ error: "Thiếu dữ liệu file bộ cài (Content-Type: application/octet-stream)" });
+  }
+
+  mkdirSync(UPDATES_DIR, { recursive: true });
+  const prev = loadLatestUpdate();
+  const tmpPath = join(UPDATES_DIR, `.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}-${fileName}`);
+  const finalPath = join(UPDATES_DIR, fileName);
+  const maxBytes = MAX_UPDATE_MB * 1024 * 1024;
+  const hash = createHash("sha256");
+  let size = 0;
+
+  try {
+    await pipeline(
+      stream,
+      new Transform({
+        transform(chunk: Buffer, _enc, cb) {
+          size += chunk.length;
+          if (size > maxBytes) { cb(new Error("TOO_BIG")); return; }
+          hash.update(chunk);
+          cb(null, chunk);
+        },
+      }),
+      createWriteStream(tmpPath),
+    );
+  } catch (e) {
+    try { unlinkSync(tmpPath); } catch {}
+    if ((e as Error).message === "TOO_BIG") {
+      return reply.code(413).send({ error: `Bộ cài vượt quá ${MAX_UPDATE_MB} MB` });
+    }
+    return reply.code(500).send({ error: `Không lưu được bộ cài: ${(e as Error).message}` });
+  }
+
+  if (size <= 0) {
+    try { unlinkSync(tmpPath); } catch {}
+    return reply.code(400).send({ error: "File bộ cài rỗng" });
+  }
+
+  try {
+    renameSync(tmpPath, finalPath);
+    if (prev && prev.fileName !== fileName) {
+      try { unlinkSync(join(UPDATES_DIR, prev.fileName)); } catch {}
+    }
+    const update: AppUpdateInfo = {
+      version,
+      fileName,
+      size,
+      sha256: hash.digest("hex"),
+      notes,
+      publishedAt: new Date().toISOString(),
+    };
+    const tmpManifest = `${UPDATE_MANIFEST}.tmp`;
+    writeFileSync(tmpManifest, JSON.stringify(update, null, 2), "utf8");
+    renameSync(tmpManifest, UPDATE_MANIFEST);
+    app.log.info(`[update] đã nạp v${update.version} (${update.fileName}, ${(update.size / 1048576).toFixed(1)} MB)`);
+    broadcast({ type: "update.available", update, force: true });
+    return reply.code(201).send(update);
+  } catch (e) {
+    try { unlinkSync(tmpPath); } catch {}
+    return reply.code(500).send({ error: `Không ghi được gói cập nhật: ${(e as Error).message}` });
+  }
+});
+
+app.post("/api/update/notify", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return reply.code(403).send({ error: blocked });
+  const update = loadLatestUpdate();
+  if (!update) return reply.code(404).send({ error: "Trạm chủ chưa nạp bộ cài bản mới" });
+  broadcast({ type: "update.available", update, force: true });
+  return { ok: true, update, online: clients.size };
+});
 
 // ---- nhật ký hoạt động ----
 app.get<{ Params: { key: string }; Querystring: { limit?: string } }>("/api/projects/:key/activity",

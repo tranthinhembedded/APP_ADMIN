@@ -3,14 +3,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type AppNotification, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
+  type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import { accountRows, attention, checkAccounts } from "./accounts";
@@ -63,6 +63,22 @@ const VIEW_ICON: Record<View, ReactNode> = {
 /** Cập nhật danh sách theo id: có thì thay, chưa có thì thêm. */
 const upsert = <T extends { id: number }>(list: T[], x: T, front = false) =>
   list.some((y) => y.id === x.id) ? list.map((y) => (y.id === x.id ? x : y)) : front ? [x, ...list] : [...list, x];
+
+function parseSemver(v: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(v.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function isNewerVersion(remote: string, mine: string): boolean {
+  const r = parseSemver(remote);
+  const m = parseSemver(mine);
+  if (!r) return false;
+  if (!m) return true;
+  for (let i = 0; i < 3; i++) {
+    if (r[i] !== m[i]) return r[i] > m[i];
+  }
+  return false;
+}
 
 export default function App() {
   const [cfg, setCfg] = useState<MachineConfig | null>(loadConfig);
@@ -256,6 +272,23 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [checkingAccounts, setCheckingAccounts] = useState(false);
   // Thành viên phải cùng phiên bản với trạm chủ, khác thì chỉ xem, không sửa.
   const [versionGap, setVersionGap] = useState<{ mine: string; host: string } | null>(null);
+  // Cập nhật từ xa qua trạm chủ.
+  const [myVersion, setMyVersion] = useState<string>(() => {
+    if (inTauri) return "";
+    try { return localStorage.getItem("app-admin.testVersion") || "dev"; } catch { return "dev"; }
+  });
+  const myVersionRef = useRef(myVersion);
+  myVersionRef.current = myVersion;
+  const [remoteUpdate, setRemoteUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateDismissedVer, setUpdateDismissedVer] = useState<string | null>(null);
+  const [updatingApp, setUpdatingApp] = useState(false);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    let cancelled = false;
+    void getVersion().then((v) => { if (!cancelled) setMyVersion(v); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -313,6 +346,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         if (next) setGoogle(next);
         setAccTick((t) => t + 1);
       });
+    }).catch(() => {});
+    getLatestUpdate(base).then((u) => {
+      if (!cancelled) setRemoteUpdate(u.update);
     }).catch(() => {});
     if (cfg.role !== "member" || !inTauri) return () => { cancelled = true; };
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
@@ -425,6 +461,33 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     }
     if (ev.type === "hello" || ev.type === "backup") setBackup(ev.backup);
     if (ev.type === "google") setGoogle(ev.google);
+    if (ev.type === "update.available") {
+      setRemoteUpdate(ev.update);
+      if (ev.force) {
+        setUpdateDismissedVer(null);
+        const cur = myVersionRef.current;
+        const need = cur === "dev" ? cfg.role === "member" : isNewerVersion(ev.update.version, cur);
+        if (need) {
+          if (!notifyMutedRef.current) playNotifySound();
+          const nowIso = new Date().toISOString();
+          if (notifyPopupRef.current) {
+            pushPopup({
+              id: -100001,
+              kind: "chat",
+              title: `Có bản cập nhật mới v${ev.update.version}`,
+              body: ev.update.notes || "Trạm chủ vừa phát lệnh cập nhật. Bấm Cập nhật ngay ở thanh trên để tự cài bản mới.",
+              actor: "Trạm chủ",
+              link: {},
+              count: 1,
+              read: false,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+          void osNotify(`APP ADMIN · Bản mới v${ev.update.version}`, ev.update.notes || "Mở app và bấm Cập nhật ngay.");
+        }
+      }
+    }
     if (ev.type === "issue.upserted") {
       setIssues((list) => {
         if (ev.issue.projectId !== projectId.current) return list;
@@ -1039,6 +1102,29 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     ? `Chat · ${convTitle(activeConv, cfg.userName)}`
     : project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined;
 
+  const updateAvailable = Boolean(
+    remoteUpdate && myVersion && (myVersion === "dev" ? cfg.role === "member" : isNewerVersion(remoteUpdate.version, myVersion)),
+  );
+  const showUpdateBanner = Boolean(remoteUpdate && updateAvailable && updateDismissedVer !== remoteUpdate.version);
+
+  const triggerRemoteUpdate = async () => {
+    if (!remoteUpdate || updatingApp) return;
+    setUpdatingApp(true);
+    flash(`Đang tải v${remoteUpdate.version} từ trạm chủ và kiểm tra SHA-256…`, true);
+    try {
+      await installRemoteUpdate(base, remoteUpdate);
+      if (inTauri) {
+        flash("Đã xác thực bộ cài – app sẽ tự đóng, cài đặt và mở lại sau vài giây…", true);
+      } else {
+        flash(`Đã tải bộ cài ${remoteUpdate.fileName}`, true);
+        setUpdatingApp(false);
+      }
+    } catch (e) {
+      flash(`Cập nhật thất bại: ${(e as Error).message}`);
+      setUpdatingApp(false);
+    }
+  };
+
   return (
     <div className="frame">
       <TitleBar
@@ -1087,8 +1173,33 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       />
       {alert && <div className="alert">{alert}</div>}
       {!alert && versionGap && (
-        <div className="alert warn">
-          Khác phiên bản trạm chủ: máy này {versionGap.mine} – trạm chủ {versionGap.host}. Cài bản mới nhất, trong lúc này chỉ xem.
+        <div className="alert warn upd-row">
+          <span>
+            Khác phiên bản trạm chủ: máy này {versionGap.mine} – trạm chủ {versionGap.host}. Cài bản mới nhất, trong lúc này chỉ xem.
+          </span>
+          {remoteUpdate && (remoteUpdate.version === versionGap.host || isNewerVersion(remoteUpdate.version, versionGap.mine)) && (
+            <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>
+              {updatingApp ? "Đang tải & cài đặt…" : `Cập nhật ngay lên v${remoteUpdate.version}`}
+            </button>
+          )}
+        </div>
+      )}
+      {!alert && !versionGap && showUpdateBanner && remoteUpdate && (
+        <div className="upd-bar" role="status">
+          <span className="upd-badge">Cập nhật mới</span>
+          <span className="upd-text ell">
+            <b>v{remoteUpdate.version}</b>
+            {remoteUpdate.notes ? ` — ${remoteUpdate.notes}` : " đã sẵn sàng trên trạm chủ (tự tải, kiểm SHA-256 và cài đặt)."}
+          </span>
+          <div className="grow" />
+          <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>
+            {updatingApp ? "Đang tải & cài đặt…" : "Cập nhật ngay"}
+          </button>
+          {!updatingApp && (
+            <button type="button" className="btn2 upd-btn" onClick={() => setUpdateDismissedVer(remoteUpdate.version)}>
+              Để sau
+            </button>
+          )}
         </div>
       )}
       <div className="body">
@@ -1371,6 +1482,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           onGoogleConfig={saveGoogleConfig}
           onGoogleConnect={connectGoogle}
           onGoogleDisconnect={disconnectGoogle}
+          isHost={cfg.role === "host"}
+          myVersion={myVersion}
+          remoteUpdate={remoteUpdate}
+          updateAvailable={updateAvailable}
+          updatingApp={updatingApp}
+          onInstallUpdate={triggerRemoteUpdate}
+          onRemoteUpdateChange={setRemoteUpdate}
           muted={notifyMuted}
           onToggleMuted={toggleNotifyMuted}
           popupOn={notifyPopup}

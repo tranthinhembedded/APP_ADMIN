@@ -508,6 +508,25 @@ export interface BackupInfo {
   error: string | null; // lỗi lần gần nhất, null = ổn
 }
 
+export const UPDATE_VERSION_HEADER = "x-update-version";
+export const UPDATE_NOTES_HEADER = "x-update-notes";
+export const MAX_UPDATE_MB = 250;
+
+/** Thông tin gói cài đặt bản mới được nạp trên máy trạm chủ để đẩy cập nhật từ xa. */
+export interface AppUpdateInfo {
+  version: string;
+  fileName: string;
+  size: number;
+  sha256: string;
+  notes: string;
+  publishedAt: string;
+}
+
+export interface UpdateStatus {
+  update: AppUpdateInfo | null;
+  hostVersion: string;
+}
+
 export interface HealthInfo {
   ok: true;
   version: string;
@@ -526,6 +545,7 @@ export type ServerEvent =
   | { type: "presence"; online: number; users?: string[] } // users: tên những người đang online
   | { type: "member.added"; member: Member }
   | { type: "google"; google: GoogleStatus }
+  | { type: "update.available"; update: AppUpdateInfo; force?: boolean }
   | { type: "issue.upserted"; issue: Issue }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
   | { type: "project.created"; project: Project }

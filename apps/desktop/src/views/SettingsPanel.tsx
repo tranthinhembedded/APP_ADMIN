@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import type { GmailAccount, GoogleClientConfig, GoogleStatus } from "@app/shared";
+import type { AppUpdateInfo, GmailAccount, GoogleClientConfig, GoogleStatus } from "@app/shared";
 import type { AccountRow } from "../accounts";
-import { getAutostart, inTauri, setAutostart } from "../api";
-import { IconClose, IconKey, IconSettings } from "../icons";
+import { broadcastUpdateNotice, getAutostart, inTauri, setAutostart, uploadUpdatePackage } from "../api";
+import { IconClose, IconKey, IconSettings, IconUpload } from "../icons";
 import { AccountsView } from "./AccountsView";
 
 export type SettingsTab = "general" | "accounts";
+
+function guessVersionFromName(name: string): string {
+  const m = /(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)/.exec(name);
+  return m ? m[1] : "";
+}
+
+function fmtMb(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function SettingsPanel({
   open,
@@ -26,6 +36,13 @@ export function SettingsPanel({
   onGoogleConfig,
   onGoogleConnect,
   onGoogleDisconnect,
+  isHost,
+  myVersion,
+  remoteUpdate,
+  updateAvailable,
+  updatingApp,
+  onInstallUpdate,
+  onRemoteUpdateChange,
   muted,
   onToggleMuted,
   popupOn,
@@ -52,6 +69,13 @@ export function SettingsPanel({
   onGoogleConfig: (gcfg: GoogleClientConfig) => Promise<boolean>;
   onGoogleConnect: () => Promise<void>;
   onGoogleDisconnect: () => Promise<boolean>;
+  isHost: boolean;
+  myVersion: string;
+  remoteUpdate: AppUpdateInfo | null;
+  updateAvailable: boolean;
+  updatingApp: boolean;
+  onInstallUpdate: () => Promise<void>;
+  onRemoteUpdateChange: (upd: AppUpdateInfo | null) => void;
   muted: boolean;
   onToggleMuted: (muted: boolean) => void;
   popupOn: boolean;
@@ -62,6 +86,12 @@ export function SettingsPanel({
 }) {
   const [autostart, setAutostartState] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [updFile, setUpdFile] = useState<File | null>(null);
+  const [updVer, setUpdVer] = useState("");
+  const [updNotes, setUpdNotes] = useState("");
+  const [updPct, setUpdPct] = useState<number | null>(null);
+  const [notifying, setNotifying] = useState(false);
+  const fileInpRef = useRef<HTMLInputElement | null>(null);
   const onOpenAccountsRef = useRef(onOpenAccounts);
   onOpenAccountsRef.current = onOpenAccounts;
   const onCloseRef = useRef(onClose);
@@ -108,6 +138,50 @@ export function SettingsPanel({
       onError(`Không đổi được khởi động cùng Windows: ${(e as Error).message}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const pickUpdateFile = (file: File | null) => {
+    setUpdFile(file);
+    if (file) {
+      const g = guessVersionFromName(file.name);
+      if (g) setUpdVer(g);
+    }
+  };
+
+  const publishUpdate = async () => {
+    if (!updFile) { onError("Chọn file bộ cài (.exe) trước"); return; }
+    const v = updVer.trim().replace(/^v/i, "");
+    if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/.test(v)) {
+      onError("Nhập đúng số phiên bản (VD: 0.10.1)");
+      return;
+    }
+    setUpdPct(1);
+    try {
+      const saved = await uploadUpdatePackage(base, updFile, v, updNotes, setUpdPct);
+      onRemoteUpdateChange(saved);
+      setUpdFile(null);
+      setUpdNotes("");
+      if (fileInpRef.current) fileInpRef.current.value = "";
+      onOk(`Đã nạp v${saved.version} và phát lệnh cập nhật tới các máy thành viên`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setUpdPct(null);
+    }
+  };
+
+  const resendNotice = async () => {
+    if (notifying) return;
+    setNotifying(true);
+    try {
+      const r = await broadcastUpdateNotice(base);
+      onRemoteUpdateChange(r.update);
+      onOk(`Đã gửi lệnh cập nhật v${r.update.version} tới ${r.online} máy đang mở`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setNotifying(false);
     }
   };
 
@@ -215,6 +289,141 @@ export function SettingsPanel({
                       </button>
                     </div>
                   </div>
+                </div>
+
+                <div className="set-card upd-card">
+                  <div className="upd-hd">
+                    <div className="set-lbl">
+                      <span>Cập nhật ứng dụng từ xa</span>
+                      <span className="set-sub">
+                        {isHost
+                          ? "Nạp bộ cài mới lên trạm chủ để các máy thành viên bấm 1 lần tự cài lại."
+                          : "Nhận bản cập nhật trực tiếp từ trạm chủ (không cần tài khoản GitHub)."}
+                      </span>
+                    </div>
+                    <span className="upd-ver-pill">Máy này: {myVersion ? `v${myVersion.replace(/^v/i, "")}` : "—"}</span>
+                  </div>
+
+                  <div className={`upd-status ${remoteUpdate ? "ready" : ""}`}>
+                    {remoteUpdate ? (
+                      <>
+                        <span className="upd-dot" />
+                        <div className="upd-st-body">
+                          <div className="upd-st-line">
+                            <b>Đang phát v{remoteUpdate.version}</b>
+                            <span className="muted"> · {remoteUpdate.fileName} ({fmtMb(remoteUpdate.size)})</span>
+                          </div>
+                          {remoteUpdate.notes && <div className="set-sub">{remoteUpdate.notes}</div>}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="set-sub">Trạm chủ chưa nạp bộ cài bản mới.</span>
+                    )}
+                  </div>
+
+                  {isHost ? (
+                    <div className="upd-form">
+                      <div className="upd-file-row">
+                        <input
+                          ref={fileInpRef}
+                          type="file"
+                          accept=".exe,.deb,.AppImage"
+                          className="upd-file-inp"
+                          aria-label="Chọn file bộ cài bản mới"
+                          onChange={(e) => pickUpdateFile(e.target.files?.[0] ?? null)}
+                        />
+                        <button
+                          type="button"
+                          className="btn2"
+                          disabled={updPct !== null || !online}
+                          onClick={() => fileInpRef.current?.click()}
+                        >
+                          <IconUpload size={14} />
+                          {updFile ? updFile.name : "Chọn file bộ cài (.exe)"}
+                        </button>
+                        {updFile && <span className="set-sub">{fmtMb(updFile.size)}</span>}
+                      </div>
+
+                      <div className="upd-fields">
+                        <label className="upd-field upd-field-ver">
+                          <span>Phiên bản</span>
+                          <input
+                            className="inp"
+                            value={updVer}
+                            disabled={updPct !== null}
+                            placeholder="VD: 0.10.1"
+                            onChange={(e) => setUpdVer(e.target.value)}
+                          />
+                        </label>
+                        <label className="upd-field grow">
+                          <span>Ghi chú thay đổi (tuỳ chọn)</span>
+                          <input
+                            className="inp"
+                            value={updNotes}
+                            disabled={updPct !== null}
+                            placeholder="VD: Sửa lỗi chat nhóm, thêm import Excel"
+                            maxLength={300}
+                            onChange={(e) => setUpdNotes(e.target.value)}
+                          />
+                        </label>
+                      </div>
+
+                      {updPct !== null && (
+                        <div className="upd-prog" role="progressbar" aria-valuenow={updPct} aria-valuemin={0} aria-valuemax={100}>
+                          <div className="upd-prog-bar" style={{ width: `${updPct}%` }} />
+                          <span className="upd-prog-lbl">Đang nạp bộ cài… {updPct}%</span>
+                        </div>
+                      )}
+
+                      <div className="upd-actions">
+                        <button
+                          type="button"
+                          className="btnp"
+                          disabled={!online || !updFile || !updVer.trim() || updPct !== null}
+                          onClick={() => void publishUpdate()}
+                        >
+                          {updPct !== null ? `Đang nạp (${updPct}%)…` : "Nạp bộ cài & gửi lệnh cập nhật"}
+                        </button>
+                        {remoteUpdate && (
+                          <button
+                            type="button"
+                            className="btn2"
+                            disabled={!online || notifying || updPct !== null}
+                            onClick={() => void resendNotice()}
+                          >
+                            {notifying ? "Đang gửi…" : "Gửi lại lệnh cập nhật tới các máy"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="upd-actions">
+                      {remoteUpdate && updateAvailable ? (
+                        <button
+                          type="button"
+                          className="btnp"
+                          disabled={!online || updatingApp}
+                          onClick={() => void onInstallUpdate()}
+                        >
+                          {updatingApp ? "Đang tải & cài đặt…" : `Cập nhật ngay lên v${remoteUpdate.version}`}
+                        </button>
+                      ) : remoteUpdate ? (
+                        <>
+                          <span className="upd-ok-lbl">Đã dùng bản mới nhất</span>
+                          <button
+                            type="button"
+                            className="btn2"
+                            disabled={!online || updatingApp}
+                            onClick={() => void onInstallUpdate()}
+                          >
+                            {updatingApp ? "Đang tải…" : `Cài lại v${remoteUpdate.version}`}
+                          </button>
+                        </>
+                      ) : (
+                        <span className="set-sub">Khi trạm chủ đẩy bản mới, nút cập nhật sẽ hiện ngay trên màn hình.</span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
