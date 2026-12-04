@@ -581,6 +581,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     }
     if (ev.type === "mail.deleted" && mine(ev.projectId)) setMails((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "daily.upserted") {
+      if (ev.task.owner.toLowerCase() !== userNameRef.current.toLowerCase()) return;
       if (ev.task.taskDate === dailyDateRef.current) {
         setDailyItems((l) => upsert(l, ev.task).sort((a, b) => a.position - b.position || a.id - b.id));
       }
@@ -1313,7 +1314,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <span className="upd-badge">Cập nhật mới</span>
           <span className="upd-text ell">
             <b>v{remoteUpdate.version}</b>
-            {remoteUpdate.notes ? ` — ${remoteUpdate.notes}` : " đã sẵn sàng trên trạm chủ (tự tải, kiểm SHA-256 và cài đặt)."}
+            {remoteUpdate.notes ? ` — ${remoteUpdate.notes}` : " đã sẵn sàng."}
           </span>
           <div className="grow" />
           <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>

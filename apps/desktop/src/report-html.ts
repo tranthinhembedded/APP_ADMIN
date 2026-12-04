@@ -2,6 +2,7 @@
 // CSS viết thẳng vào thẻ (inline) vì Gmail, Outlook bỏ thẻ <style>. Bảng nền trắng, chữ đen để in và đọc trên mọi máy.
 import { SEVERITY_LABEL, STATUS_LABEL, type ProjectReport, type ReportError, type ReportIssue } from "@app/shared";
 
+export type ReportKind = "day" | "week" | "month";
 export type ReportSection = "done" | "doing" | "todo" | "errorsOpen" | "errorsFixed";
 export const REPORT_SECTIONS: { key: ReportSection; label: string }[] = [
   { key: "done", label: "Đã xong trong kỳ" },
@@ -10,6 +11,17 @@ export const REPORT_SECTIONS: { key: ReportSection; label: string }[] = [
   { key: "errorsOpen", label: "Lỗi chưa xử lý" },
   { key: "errorsFixed", label: "Lỗi đã xử lý trong kỳ" },
 ];
+
+export function reportSectionsFor(kind?: ReportKind): { key: ReportSection; label: string }[] {
+  const unit = kind === "day" ? "ngày" : kind === "week" ? "tuần" : kind === "month" ? "tháng" : "kỳ";
+  return [
+    { key: "done", label: `Đã xong trong ${unit}` },
+    { key: "doing", label: `Đang làm trong ${unit}` },
+    { key: "todo", label: `Chưa làm trong ${unit}` },
+    { key: "errorsOpen", label: `Lỗi chưa xử lý trong ${unit}` },
+    { key: "errorsFixed", label: `Lỗi đã xử lý trong ${unit}` },
+  ];
+}
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]!);
 /** YYYY-MM-DD hoặc ISO -> dd/mm/yyyy theo giờ máy. */
@@ -56,9 +68,22 @@ function errorRows(key: ReportSection, list: ReportError[]): string {
  * Bảng phân loại để chèn vào thư.
  * sections: nhóm muốn đưa vào (mặc định tất cả); skip: mã việc/lỗi người soạn bỏ tick. Nhóm trống ghi "Không có".
  */
-export function reportHtml(r: ProjectReport, sections: ReportSection[] = REPORT_SECTIONS.map((s) => s.key), skip: Set<string> = new Set()): string {
-  const out = [`<p style="${H}"><b>Dự án ${esc(r.projectName)} (${esc(r.projectKey)}) – kỳ ${vnDate(r.from)} đến ${vnDate(r.to)}</b></p>`];
-  for (const s of REPORT_SECTIONS) {
+export function reportHtml(
+  r: ProjectReport,
+  sections: ReportSection[] = REPORT_SECTIONS.map((s) => s.key),
+  skip: Set<string> = new Set(),
+  kind?: ReportKind,
+): string {
+  const heading = kind === "day" || r.from === r.to
+    ? `Báo cáo ngày ${vnDate(r.from)} – Dự án ${esc(r.projectName)} (${esc(r.projectKey)})`
+    : kind === "month"
+      ? `Báo cáo tháng ${r.from.slice(5, 7)}/${r.from.slice(0, 4)} (${vnDate(r.from)} – ${vnDate(r.to)}) – Dự án ${esc(r.projectName)} (${esc(r.projectKey)})`
+      : kind === "week"
+        ? `Báo cáo tuần (${vnDate(r.from)} – ${vnDate(r.to)}) – Dự án ${esc(r.projectName)} (${esc(r.projectKey)})`
+        : `Dự án ${esc(r.projectName)} (${esc(r.projectKey)}) – kỳ ${vnDate(r.from)} đến ${vnDate(r.to)}`;
+  const defs = reportSectionsFor(kind);
+  const out = [`<p style="${H}"><b>${heading}</b></p>`];
+  for (const s of defs) {
     if (!sections.includes(s.key)) continue;
     const list = (r[s.key] as (ReportIssue | ReportError)[]).filter((x) => !skip.has(x.key));
     out.push(`<p style="${H}"><b>${s.label} (${list.length})</b></p>`);
@@ -69,14 +94,32 @@ export function reportHtml(r: ProjectReport, sections: ReportSection[] = REPORT_
 }
 
 /** Kỳ hay dùng, tính theo giờ máy. Tuần bắt đầu thứ Hai. */
-export function periodOf(kind: "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth", now = new Date()): { from: string; to: string } {
+export function periodOf(
+  kind: "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth",
+  now = new Date(),
+): { from: string; to: string } {
   const f = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
   const mon = d - ((now.getDay() + 6) % 7);
   switch (kind) {
+    case "today": { const s = f(new Date(y, m, d)); return { from: s, to: s }; }
+    case "yesterday": { const s = f(new Date(y, m, d - 1)); return { from: s, to: s }; }
     case "thisWeek": return { from: f(new Date(y, m, mon)), to: f(new Date(y, m, mon + 6)) };
     case "lastWeek": return { from: f(new Date(y, m, mon - 7)), to: f(new Date(y, m, mon - 1)) };
     case "thisMonth": return { from: f(new Date(y, m, 1)), to: f(new Date(y, m + 1, 0)) };
     case "lastMonth": return { from: f(new Date(y, m - 1, 1)), to: f(new Date(y, m, 0)) };
   }
+}
+
+/** Khoảng ngày từ đầu tháng đến cuối tháng cho chuỗi YYYY-MM. */
+export function monthRange(ym: string): { from: string; to: string } | null {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym.trim());
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]);
+  if (mo < 1 || mo > 12) return null;
+  const last = new Date(y, mo, 0).getDate();
+  return {
+    from: `${y}-${String(mo).padStart(2, "0")}-01`,
+    to: `${y}-${String(mo).padStart(2, "0")}-${String(last).padStart(2, "0")}`,
+  };
 }

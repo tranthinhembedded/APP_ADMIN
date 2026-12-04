@@ -270,8 +270,7 @@ export function SettingsPanel({
 
                   <div className="set-row">
                     <div className="set-lbl">
-                      <span>Popup thông báo (góc màn hình & Windows)</span>
-                      <span className="set-sub">Hiện thẻ nổi khi có tin nhắn, nhắc tên hoặc giao việc mới</span>
+                      <span>Popup thông báo</span>
                     </div>
                     <div className="row" style={{ gap: 10 }}>
                       <button type="button" className="btn2 chat-smbtn" onClick={onTestNotify}>
@@ -295,11 +294,6 @@ export function SettingsPanel({
                   <div className="upd-hd">
                     <div className="set-lbl">
                       <span>Cập nhật ứng dụng từ xa</span>
-                      <span className="set-sub">
-                        {isHost
-                          ? "Nạp bộ cài mới lên trạm chủ để các máy thành viên bấm 1 lần tự cài lại."
-                          : "Nhận bản cập nhật trực tiếp từ trạm chủ (không cần tài khoản GitHub)."}
-                      </span>
                     </div>
                     <span className="upd-ver-pill">Máy này: {myVersion ? `v${myVersion.replace(/^v/i, "")}` : "—"}</span>
                   </div>
@@ -356,7 +350,7 @@ export function SettingsPanel({
                           />
                         </label>
                         <label className="upd-field grow">
-                          <span>Ghi chú thay đổi (tuỳ chọn)</span>
+                          <span>Ghi chú</span>
                           <input
                             className="inp"
                             value={updNotes}
@@ -420,7 +414,7 @@ export function SettingsPanel({
                           </button>
                         </>
                       ) : (
-                        <span className="set-sub">Khi trạm chủ đẩy bản mới, nút cập nhật sẽ hiện ngay trên màn hình.</span>
+                        <span className="set-sub">Chưa có bản mới.</span>
                       )}
                     </div>
                   )}
