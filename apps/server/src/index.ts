@@ -10,7 +10,7 @@ import { Transform, type Readable } from "node:stream";
 import {
   CHAT_MAX_LEN, CHAT_PAGE, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
   MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
-  type AppUpdateInfo, type UpdateStatus,
+  type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
@@ -40,6 +40,7 @@ import { buildReport, validDate } from "./report.js";
 import { createMail, deleteMail, getMail, listMails, markSent, summary, updateMail } from "./mails.js";
 import { EMAIL_RE, GmailError, GmailRelay } from "./gmail.js";
 import { findRepoRow, getRepoRow, insertRepo, listRepoRows, setRepoDescription, toRepo, touchPushed, type RepoRow } from "./repos.js";
+import { DAILY_DATE_RE, carryOverDailyTasks, createDailyTask, deleteDailyTask, listDailyDates, listDailyTasks, updateDailyTask } from "./daily.js";
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
 const VERSION = process.env.APP_VERSION ?? "dev";
@@ -1118,7 +1119,7 @@ app.post<{ Params: { key: string }; Body: NewErrorLog }>("/api/projects/:key/err
   changed();
   broadcast({ type: "error.upserted", error });
   await log(error.projectId, actorOf(req), "error.created", error.key, { title: error.title, to: error.severity });
-  if (error.severity === "critical") await notifyCritical(error, actorOf(req));
+  if (error.severity === "critical") await notifyCritical(error, actorOf(req), "created");
   return reply.code(201).send(error);
 });
 
@@ -1136,14 +1137,26 @@ app.patch<{ Params: { id: string }; Body: ErrorPatch }>("/api/errors/:id", async
   if (before.status !== error.status) {
     await log(error.projectId, actorOf(req), error.status === "fixed" ? "error.fixed" : "error.reopened", error.key, { title: error.title });
   }
-  if (error.severity === "critical" && before.severity !== "critical" && error.status === "open") await notifyCritical(error, actorOf(req));
+  if (error.severity === "critical" && before.severity !== "critical" && error.status === "open") {
+    await notifyCritical(error, actorOf(req), "escalated");
+  }
   return error;
 });
 
-/** Lỗi nghiêm trọng: báo cho mọi thành viên. */
-async function notifyCritical(error: { id: number; key: string; title: string; projectId: number }, actor: string) {
+/** Lỗi nghiêm trọng: báo cho mọi thành viên (gộp theo từng lỗi để đổi mức độ qua lại không spam lặp). */
+async function notifyCritical(
+  error: { id: number; key: string; title: string; projectId: number },
+  actor: string,
+  reason: "created" | "escalated",
+) {
+  const verb = reason === "created" ? "ghi lỗi nghiêm trọng" : "đổi mức độ lên nghiêm trọng";
   await notify(await memberNames(), {
-    kind: "error.critical", title: actor, body: `ghi lỗi nghiêm trọng ${error.key}: ${error.title}`, actor, projectId: error.projectId,
+    kind: "error.critical",
+    title: actor,
+    body: `${verb} ${error.key}: ${error.title}`,
+    actor,
+    projectId: error.projectId,
+    groupKey: `error:${error.id}`,
     link: { projectKey: projectKeyOf(error.key), errorId: error.id, errorKey: error.key, view: "errors" },
   });
 }
@@ -1418,6 +1431,79 @@ async function remindMeetings() {
 }
 const remindTimer = setInterval(() => void remindMeetings(), Number(process.env.APP_REMIND_EVERY_SEC ?? 60) * 1000);
 void remindMeetings();
+
+// ---- Việc hôm nay (Task list today – lưu theo từng tài khoản và từng ngày) ----
+const localServerYmd = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+app.get<{ Querystring: { date?: string } }>("/api/daily-tasks", async (req, reply): Promise<DailyTaskList | void> => {
+  const me = actorOf(req);
+  const date = (req.query.date ?? localServerYmd()).trim();
+  if (!DAILY_DATE_RE.test(date)) return reply.code(400).send({ error: "Ngày không hợp lệ (YYYY-MM-DD)" });
+  const [items, dates] = await Promise.all([listDailyTasks(db, me, date), listDailyDates(db, me)]);
+  return { date, items, dates };
+});
+
+app.post<{ Body: Partial<NewDailyTask> }>("/api/daily-tasks", async (req, reply) => {
+  const me = actorOf(req);
+  const taskDate = String(req.body?.taskDate ?? localServerYmd()).trim();
+  if (!DAILY_DATE_RE.test(taskDate)) return reply.code(400).send({ error: "Ngày không hợp lệ (YYYY-MM-DD)" });
+  const title = String(req.body?.title ?? "").trim().slice(0, 300);
+  if (!title) return reply.code(400).send({ error: "Cần nhập nội dung công việc" });
+  const note = String(req.body?.note ?? "").trim().slice(0, 1000);
+  const task = await createDailyTask(db, me, { taskDate, title, note, done: Boolean(req.body?.done) });
+  changed();
+  sendTo([me], { type: "daily.upserted", task });
+  return reply.code(201).send(task);
+});
+
+app.patch<{ Params: { id: string }; Body: DailyTaskPatch }>("/api/daily-tasks/:id", async (req, reply) => {
+  const me = actorOf(req);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ error: "Mã việc không hợp lệ" });
+  const patch: DailyTaskPatch = {};
+  if (req.body?.title !== undefined) {
+    const t = String(req.body.title).trim().slice(0, 300);
+    if (!t) return reply.code(400).send({ error: "Nội dung công việc không được trống" });
+    patch.title = t;
+  }
+  if (req.body?.note !== undefined) patch.note = String(req.body.note).trim().slice(0, 1000);
+  if (req.body?.done !== undefined) patch.done = Boolean(req.body.done);
+  if (req.body?.position !== undefined && Number.isFinite(Number(req.body.position))) patch.position = Math.trunc(Number(req.body.position));
+  const task = await updateDailyTask(db, id, me, patch);
+  if (!task) return reply.code(404).send({ error: "Không thấy việc này" });
+  changed();
+  sendTo([me], { type: "daily.upserted", task });
+  return task;
+});
+
+app.delete<{ Params: { id: string } }>("/api/daily-tasks/:id", async (req, reply) => {
+  const me = actorOf(req);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ error: "Mã việc không hợp lệ" });
+  const gone = await deleteDailyTask(db, id, me);
+  if (!gone) return reply.code(404).send({ error: "Không thấy việc này" });
+  changed();
+  sendTo([me], { type: "daily.deleted", id: gone.id, taskDate: gone.taskDate });
+  return { ok: true, id: gone.id };
+});
+
+app.post<{ Body: { fromDate?: string; toDate?: string } }>("/api/daily-tasks/carry-over", async (req, reply) => {
+  const me = actorOf(req);
+  const fromDate = String(req.body?.fromDate ?? "").trim();
+  const toDate = String(req.body?.toDate ?? localServerYmd()).trim();
+  if (!DAILY_DATE_RE.test(fromDate) || !DAILY_DATE_RE.test(toDate)) {
+    return reply.code(400).send({ error: "Ngày không hợp lệ (YYYY-MM-DD)" });
+  }
+  const added = await carryOverDailyTasks(db, me, fromDate, toDate);
+  if (added.length) {
+    changed();
+    for (const task of added) sendTo([me], { type: "daily.upserted", task });
+  }
+  return { added };
+});
 
 // ---- cập nhật ứng dụng từ xa qua trạm chủ ----
 app.get("/api/update/latest", async (): Promise<UpdateStatus> => ({

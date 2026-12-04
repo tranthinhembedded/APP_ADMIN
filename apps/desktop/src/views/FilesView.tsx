@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { FILE_NAME_HEADER, MAX_FILE_MB, USER_HEADER, type FileInfo, type Project } from "@app/shared";
+import { downloadFromUrl } from "../downloads";
 import { IconClose, IconDownload, IconFiles, IconUpload } from "../icons";
 import { avatarStyle, fmtDateTime, initials } from "../ui";
 
@@ -80,7 +81,11 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
                   <><button className="btnbad" onClick={() => { onDelete(f.id); setConfirmId(null); }}>Xóa</button>
                     <button className="btn2" onClick={() => setConfirmId(null)}>Hủy</button></>
                 ) : (
-                  <><a className="btn2" href={`${base}/api/files/${f.id}/download`} download={f.name}><IconDownload size={14} />Tải về</a>
+                  <><button
+                      type="button"
+                      className="btn2"
+                      onClick={() => void downloadFromUrl(`${base}/api/files/${f.id}/download`, f.name, f.size)}
+                    ><IconDownload size={14} />Tải về</button>
                     <button className="xbtn" onClick={() => canEdit() && setConfirmId(f.id)} aria-label="Xóa file"><IconClose size={14} /></button></>
                 )}
               </div>

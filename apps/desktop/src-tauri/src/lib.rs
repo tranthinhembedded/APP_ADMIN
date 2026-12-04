@@ -1,12 +1,12 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::path::BaseDirectory;
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 
 const PORT: u16 = 47800;
 const AUTOSTART_FLAG: &str = "--autostart";
@@ -380,6 +380,222 @@ async fn install_update(
     }
 }
 
+#[derive(Clone, serde::Serialize)]
+struct DownloadProgress {
+    id: String,
+    loaded: u64,
+    total: u64,
+}
+
+fn resolve_downloads_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Ok(d) = app.path().download_dir() {
+        return Ok(plain(d));
+    }
+    if let Ok(h) = app.path().home_dir() {
+        return Ok(plain(h.join("Downloads")));
+    }
+    Ok(plain(std::env::temp_dir()))
+}
+
+fn sanitize_download_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == ".." {
+        "download.bin".to_string()
+    } else {
+        trimmed.chars().take(160).collect()
+    }
+}
+
+fn unique_dest_path(dir: &Path, file_name: &str) -> PathBuf {
+    let first = dir.join(file_name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(file_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(file_name);
+    let ext = p.extension().and_then(|s| s.to_str());
+    for i in 1..=999 {
+        let candidate = match ext {
+            Some(e) if !e.is_empty() => dir.join(format!("{stem} ({i}).{e}")),
+            _ => dir.join(format!("{stem} ({i})")),
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}-{}", std::process::id()))
+}
+
+/// Tải file từ URL về thẳng thư mục Downloads, phát sự kiện `download-progress` và trả đường dẫn thật trên máy.
+#[tauri::command]
+async fn download_url_to_downloads(
+    app: tauri::AppHandle,
+    id: String,
+    url: String,
+    file_name: String,
+) -> Result<String, String> {
+    let clean_url = url.trim().to_string();
+    if !(clean_url.starts_with("http://") || clean_url.starts_with("https://"))
+        || clean_url.len() > 2048
+        || clean_url.chars().any(|c| c.is_control())
+    {
+        return Err("Địa chỉ tải file không hợp lệ".into());
+    }
+    let dir = resolve_downloads_dir(&app)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục Downloads: {e}"))?;
+    let clean_name = sanitize_download_name(&file_name);
+    let dest = unique_dest_path(&dir, &clean_name);
+    let dest_str = plain(dest.clone()).to_string_lossy().to_string();
+    let app_handle = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let script = concat!(
+                "$ErrorActionPreference = 'Stop'; ",
+                "$req = [System.Net.HttpWebRequest]::Create($env:DL_URL); ",
+                "$req.Method = 'GET'; ",
+                "$resp = $req.GetResponse(); ",
+                "try { ",
+                "  $total = [int64]$resp.ContentLength; if ($total -lt 0) { $total = 0 }; ",
+                "  $in = $resp.GetResponseStream(); ",
+                "  $out = [System.IO.File]::Create($env:DL_DEST); ",
+                "  try { ",
+                "    $buf = New-Object byte[] 65536; $loaded = [int64]0; $sw = [System.Diagnostics.Stopwatch]::StartNew(); ",
+                "    while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) { ",
+                "      $out.Write($buf, 0, $n); $loaded += $n; ",
+                "      if ($sw.ElapsedMilliseconds -ge 80) { ",
+                "        [Console]::Out.WriteLine(('P:' + $loaded + ':' + $total)); [Console]::Out.Flush(); $sw.Restart(); ",
+                "      } ",
+                "    } ",
+                "    [Console]::Out.WriteLine(('P:' + $loaded + ':' + $total)); [Console]::Out.Flush(); ",
+                "  } finally { $out.Dispose(); $in.Dispose(); } ",
+                "} finally { $resp.Dispose(); }"
+            );
+            let mut child = Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+                .env("DL_URL", &clean_url)
+                .env("DL_DEST", &dest)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .map_err(|e| format!("Không khởi chạy được tiến trình tải: {e}"))?;
+
+            if let Some(stdout) = child.stdout.take() {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Some(rest) = line.strip_prefix("P:") {
+                        let mut parts = rest.split(':');
+                        if let (Some(l), Some(t)) = (
+                            parts.next().and_then(|s| s.parse::<u64>().ok()),
+                            parts.next().and_then(|s| s.parse::<u64>().ok()),
+                        ) {
+                            let _ = app_handle.emit("download-progress", DownloadProgress {
+                                id: id.clone(),
+                                loaded: l,
+                                total: t,
+                            });
+                        }
+                    }
+                }
+            }
+            let out = child.wait_with_output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                let _ = fs::remove_file(&dest);
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() { "Tải file thất bại".into() } else { err });
+            }
+            Ok(dest_str)
+        }
+        #[cfg(not(windows))]
+        {
+            let out = Command::new("curl")
+                .args(["-fsSL", "-o"])
+                .arg(&dest)
+                .arg(&clean_url)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("Không chạy được curl: {e}"))?;
+            if !out.status.success() {
+                let _ = fs::remove_file(&dest);
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() { "Tải file thất bại".into() } else { err });
+            }
+            let sz = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            let _ = app_handle.emit("download-progress", DownloadProgress { id, loaded: sz, total: sz });
+            Ok(dest_str)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Lưu dữ liệu file xuất (Markdown, Excel/CSV mẫu, PNG/SVG) vào thư mục Downloads và trả đường dẫn thật.
+#[tauri::command]
+async fn save_bytes_to_downloads(
+    app: tauri::AppHandle,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    let dir = resolve_downloads_dir(&app)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục Downloads: {e}"))?;
+    let clean_name = sanitize_download_name(&file_name);
+    let dest = unique_dest_path(&dir, &clean_name);
+    let dest_str = plain(dest.clone()).to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        fs::write(&dest, &bytes).map_err(|e| format!("Không ghi được file: {e}"))?;
+        Ok(dest_str)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Mở thư mục chứa file vừa tải và chọn sẵn đúng file đó trong File Explorer.
+#[tauri::command]
+fn reveal_in_folder(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '"') {
+        return Err("Đường dẫn file không hợp lệ".into());
+    }
+    let p = Path::new(trimmed);
+    if !p.exists() {
+        return Err("Không còn thấy file ở vị trí đã lưu".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", trimmed))
+            .spawn()
+            .map_err(|e| format!("Không mở được File Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").args(["-R", trimmed]).spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = p.parent().unwrap_or(p);
+        Command::new("xdg-open").arg(dir).spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 /// Tắt server gọn: đóng stdin để server sao lưu lần cuối và đóng DB, quá 15 s thì buộc tắt.
 fn stop_server(app: &tauri::AppHandle) {
     let state = app.state::<ServerProc>();
@@ -417,7 +633,11 @@ pub fn run() {
         })
         .manage(ServerProc(Mutex::new(None)))
         .manage(OAuthListener(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external, oauth_listen, oauth_wait, install_update])
+        .invoke_handler(tauri::generate_handler![
+            start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external,
+            oauth_listen, oauth_wait, install_update,
+            download_url_to_downloads, save_bytes_to_downloads, reveal_in_folder
+        ])
         .build(tauri::generate_context!())
         .expect("lỗi khởi động app")
         .run(|app, event| {
