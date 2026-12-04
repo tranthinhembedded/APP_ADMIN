@@ -1,6 +1,7 @@
 import {
   DEFAULT_PORT, NOTIFICATION_PAGE, USER_HEADER, type NotificationList, type ServerEvent,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
+  type GmailAccount, type GmailAuthStart, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
@@ -107,6 +108,31 @@ export const createBoard = (base: string, key: string, title: string) =>
 export const patchBoard = (base: string, id: number, p: BoardPatch) =>
   api<BoardInfo>(base, `/api/boards/${id}`, { method: "PATCH", body: p });
 export const deleteBoard = (base: string, id: number) => api<BoardInfo>(base, `/api/boards/${id}`, { method: "DELETE" });
+
+// ---- báo cáo dự án và thư (xem thêm gmail.ts) ----
+export const getReport = (base: string, key: string, from: string, to: string) =>
+  api<ProjectReport>(base, `/api/projects/${key}/report?from=${from}&to=${to}`);
+export const listMails = (base: string, key: string) => api<MailSummary[]>(base, `/api/projects/${key}/mails`);
+export const getMail = (base: string, id: number) => api<Mail>(base, `/api/mails/${id}`);
+export const createMail = (base: string, key: string, p: MailPatch = {}) =>
+  api<Mail>(base, `/api/projects/${key}/mails`, { method: "POST", body: p });
+export const saveMail = (base: string, id: number, p: MailPatch) => api<Mail>(base, `/api/mails/${id}`, { method: "PATCH", body: p });
+export const deleteMail = (base: string, id: number) => api<Mail>(base, `/api/mails/${id}`, { method: "DELETE" });
+/** Lỗi có reconnect = true: token Gmail trên máy hỏng, cần Kết nối Gmail lại. */
+export class ApiError extends Error { constructor(message: string, readonly status: number, readonly reconnect: boolean) { super(message); } }
+export async function apiPost<T>(base: string, path: string, body: unknown): Promise<T> {
+  const r = await fetch(base + path, {
+    method: "POST", headers: { [USER_HEADER]: encodeURIComponent(apiUser), "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new ApiError(j?.error ?? `HTTP ${r.status}`, r.status, !!j?.reconnect);
+  return j as T;
+}
+export const gmailAuth = (base: string, redirect: string, loginHint?: string) =>
+  apiPost<GmailAuthStart>(base, "/api/gmail/auth", { redirect, loginHint });
+export const gmailToken = (base: string, code: string, state: string) => apiPost<GmailAccount>(base, "/api/gmail/token", { code, state });
+export const gmailRevoke = (base: string, refreshToken: string) => apiPost<{ ok: true }>(base, "/api/gmail/revoke", { refreshToken });
+export const sendMail = (base: string, id: number, refreshToken: string) => apiPost<Mail>(base, `/api/mails/${id}/send`, { refreshToken });
 
 // ---- thông báo ----
 export const listNotifications = (base: string, limit = NOTIFICATION_PAGE) =>

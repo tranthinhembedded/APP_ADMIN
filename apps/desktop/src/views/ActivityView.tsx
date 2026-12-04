@@ -43,6 +43,7 @@ export function activityText(a: Activity): string {
     case "board.renamed": return `đổi tên trang bảng trắng "${a.detail.from ?? ""}" thành`;
     case "board.deleted": return "xóa trang bảng trắng";
     case "board.edited": return "vẽ trên bảng trắng";
+    case "report.sent": return `gửi báo cáo tới ${a.detail.count ?? 0} người`;
   }
 }
 
