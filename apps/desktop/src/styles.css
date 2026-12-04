@@ -929,6 +929,9 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .wb-empty-list { padding: 24px 10px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
 
 .wb-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #0a1829; }
+.wb-stage.full { position: fixed; inset: 0; z-index: 95; width: 100vw; height: 100vh; }
+.wb-stage.full .wb-bar { background: rgba(6, 14, 28, 0.94); }
+.wb-tbtn.wb-fsbtn.on { background: var(--acc-soft); border-color: rgba(88, 101, 242, 0.55); color: #ffffff; }
 .wb-bar { height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: rgba(6, 14, 28, 0.72); border-bottom: 1px solid var(--line); min-width: 0; }
 .wb-bar-left { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 240px; flex-shrink: 1; }
 .wb-crumb-proj { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; color: var(--lav); flex: none; }
