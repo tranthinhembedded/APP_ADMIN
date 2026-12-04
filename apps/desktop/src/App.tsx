@@ -201,16 +201,18 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const activeConvIdRef = useRef<number | null>(null);
   activeConvIdRef.current = activeConvId;
-  const userNameRef = useRef(cfg.userName);
-  userNameRef.current = cfg.userName;
+  const meName = cfg.userName.trim();
+  const userNameRef = useRef(meName);
+  userNameRef.current = meName;
   const [convMessages, setConvMessages] = useState<ConversationMessage[]>([]);
   const [convMore, setConvMore] = useState(false);
-  const [newConvOpen, setNewConvOpen] = useState(false);
+  const [newConvMode, setNewConvMode] = useState<"direct" | "group" | null>(null);
   const convReqRef = useRef(0);
   const [filesDir, setFilesDir] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
   const [addSignal, setAddSignal] = useState(0);
-  useEffect(() => setApiUser(cfg.userName), [cfg]);
+  setApiUser(meName);
+  useEffect(() => setApiUser(meName), [meName]);
   const project = projects.find((p) => p.key === active);
   // Sự kiện realtime chỉ nhận khi đúng dự án đang mở.
   const projectId = useRef<number | null>(null);
@@ -436,6 +438,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
     }
     if (ev.type === "conversation.upserted") {
+      const existed = conversationsRef.current.some((c) => c.id === ev.conversation.id);
       setConversations((list) => {
         const prev = list.find((c) => c.id === ev.conversation.id);
         const merged: Conversation = {
@@ -443,20 +446,34 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           lastReadId: prev?.lastReadId ?? 0,
           unread: prev?.unread ?? 0,
         };
-        return sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        const next = sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        conversationsRef.current = next;
+        return next;
       });
+      if (!existed) {
+        setChatOpen(true);
+        if (activeRef.current) setCollapsed((c) => (c[activeRef.current!] ? { ...c, [activeRef.current!]: false } : c));
+      }
     }
     if (ev.type === "conversation.removed") {
-      setConversations((list) => list.filter((c) => c.id !== ev.id));
+      setConversations((list) => {
+        const next = list.filter((c) => c.id !== ev.id);
+        conversationsRef.current = next;
+        return next;
+      });
       if (activeConvIdRef.current === ev.id) {
         setActiveConvId(null);
         setConvMessages([]);
       }
     }
     if (ev.type === "conversation.read") {
-      setConversations((list) => list.map((c) => (
-        c.id === ev.id ? { ...c, lastReadId: Math.max(c.lastReadId, ev.lastReadId), unread: 0 } : c
-      )));
+      setConversations((list) => {
+        const next = list.map((c) => (
+          c.id === ev.id ? { ...c, lastReadId: Math.max(c.lastReadId, ev.lastReadId), unread: 0 } : c
+        ));
+        conversationsRef.current = next;
+        return next;
+      });
     }
     if (ev.type === "dm.added") {
       const m = ev.message;
@@ -466,19 +483,47 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         setConvMessages((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
         if (!isMine) markConvRead(m.conversationId, m.id);
       }
+      if (!isMine) {
+        setChatOpen(true);
+        if (activeRef.current) setCollapsed((c) => (c[activeRef.current!] ? { ...c, [activeRef.current!]: false } : c));
+      }
       if (!conversationsRef.current.some((c) => c.id === m.conversationId)) {
+        // Hiện ngay ở mục Cá nhân khi nhận tin lần đầu (trước cả khi tải xong /api/conversations).
+        if (!isMine) {
+          const tempConv: Conversation = {
+            id: m.conversationId,
+            kind: "direct",
+            name: "",
+            members: [userNameRef.current, m.sender],
+            createdBy: m.sender,
+            createdAt: m.createdAt,
+            lastMessage: { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt },
+            lastReadId: isOpen ? m.id : 0,
+            unread: isOpen ? 0 : 1,
+          };
+          setConversations((list) => {
+            if (list.some((c) => c.id === m.conversationId)) return list;
+            const next = sortConversations([tempConv, ...list]);
+            conversationsRef.current = next;
+            return next;
+          });
+        }
         void loadConversations();
       } else {
-        setConversations((list) => sortConversations(list.map((c) => {
-          if (c.id !== m.conversationId) return c;
-          const isNewer = m.id > (c.lastMessage?.id ?? 0);
-          const lastMessage = isNewer
-            ? { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }
-            : c.lastMessage;
-          const unread = isOpen || isMine ? 0 : (isNewer ? c.unread + 1 : c.unread);
-          const lastReadId = isOpen || isMine ? Math.max(c.lastReadId, m.id) : c.lastReadId;
-          return { ...c, lastMessage, unread, lastReadId };
-        })));
+        setConversations((list) => {
+          const next = sortConversations(list.map((c) => {
+            if (c.id !== m.conversationId) return c;
+            const isNewer = m.id > (c.lastMessage?.id ?? 0);
+            const lastMessage = isNewer
+              ? { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }
+              : c.lastMessage;
+            const unread = isOpen || isMine ? 0 : (isNewer ? c.unread + 1 : c.unread);
+            const lastReadId = isOpen || isMine ? Math.max(c.lastReadId, m.id) : c.lastReadId;
+            return { ...c, lastMessage, unread, lastReadId };
+          }));
+          conversationsRef.current = next;
+          return next;
+        });
       }
     }
     if (ev.type === "dm.deleted") {
@@ -545,7 +590,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       void loadMembers();
       void loadNotifications();
     }
-  }), [base, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead]);
+  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
   useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
@@ -744,6 +789,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setMessages((l) => l.filter((x) => x.id !== id).map((x) => (x.replyToId === id ? { ...x, replyToId: null, reply: null } : x)));
     }
   };
+  const addMember = async (name: string): Promise<string | null> => {
+    if (!canEdit()) return "Đang mất kết nối trạm chủ";
+    try {
+      const member = await api<Member>(base, "/api/members", { method: "POST", body: { name } });
+      setMembers((list) => {
+        const next = list.some((m) => m.name === member.name)
+          ? list.map((m) => (m.name === member.name ? member : m))
+          : [...list, member];
+        return next.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+      });
+      flash(`Đã thêm thành viên ${member.name}`, true);
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
   const createConversation = async (input: NewConversation): Promise<string | null> => {
     if (!canEdit()) return "Đang mất kết nối trạm chủ";
     try {
@@ -751,16 +812,26 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setConversations((list) => {
         const prev = list.find((c) => c.id === conv.id);
         const merged: Conversation = { ...conv, lastReadId: prev?.lastReadId ?? 0, unread: prev?.unread ?? 0 };
-        return sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        const next = sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        conversationsRef.current = next;
+        return next;
       });
       setChatOpen(true);
       setActiveConvId(conv.id);
       setView("chat");
-      setNewConvOpen(false);
+      setNewConvMode(null);
       return null;
     } catch (e) {
       return (e as Error).message;
     }
+  };
+  const startDirect = async (person: string) => {
+    if (!members.some((m) => m.name === person)) {
+      const addErr = await addMember(person);
+      if (addErr) { flash(addErr); return; }
+    }
+    const err = await createConversation({ kind: "direct", members: [person] });
+    if (err) flash(err);
   };
   const patchConversation = async (id: number, patch: ConversationPatch): Promise<string | null> => {
     if (!canEdit()) return "Đang mất kết nối trạm chủ";
@@ -1042,7 +1113,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                                   <>
                                     <div className="chat-subsec">CÁ NHÂN</div>
                                     {directConvs.map((c) => {
-                                      const other = otherMember(c, cfg.userName);
+                                      const other = otherMember(c, meName);
                                       const isOn = onlineUsers.has(other);
                                       return (
                                         <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
@@ -1059,7 +1130,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                                   </>
                                 )}
 
-                                <button className="chat-newbtn" onClick={() => canEdit() && setNewConvOpen(true)}>
+                                <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
                                   <IconPlus size={12} />Cuộc trò chuyện mới
                                 </button>
                               </div>
@@ -1097,9 +1168,13 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           ) : project ? (
             view === "timeline" ? <TimelineView project={project} issues={visibleIssues} selected={selIssue} onSelect={setSelIssue}
                 onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} />
-            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={cfg.userName} issues={issues}
+            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} issues={issues}
+                allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
-                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }} />
+                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
+                onAddMember={addMember}
+                onCreateGroup={() => canEdit() && setNewConvMode("group")}
+                onStartDirect={startDirect} />
             : view === "code" ? <CodeView project={project} repos={repos} base={base} gitVersion={gitVersion}
                 isHost={cfg.role === "host"} lanIp={ip} tsIp={tsIp} issues={issues}
                 canEditNow={link === "online" && !versionGap} repoRev={repoRev} focus={focusCode}
@@ -1171,14 +1246,16 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         <span>{online} máy đang mở</span>
       </div>
       {newProject && <NewProjectDialog taken={projects.map((p) => p.key)} onSubmit={createProject} onCancel={() => setNewProject(false)} />}
-      {newConvOpen && (
+      {newConvMode && (
         <NewConversationDialog
           members={members}
           onlineUsers={onlineUsers}
-          me={cfg.userName}
+          me={meName}
+          initialMode={newConvMode}
           onRefreshMembers={loadMembers}
+          onAddMember={addMember}
           onSubmit={createConversation}
-          onCancel={() => setNewConvOpen(false)}
+          onCancel={() => setNewConvMode(null)}
         />
       )}
       {searchOpen && (

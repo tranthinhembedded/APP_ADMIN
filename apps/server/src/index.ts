@@ -137,7 +137,8 @@ const memberNames = async () => (await listMembers(db, new Set())).map((m) => m.
 const projectKeyOf = (key: string) => key.replace(/-E?\d+$/, "");
 
 const cleanName = (v: unknown) => {
-  try { return decodeURIComponent(String(v ?? "")).trim().slice(0, 60); } catch { return ""; }
+  const raw = String(v ?? "");
+  try { return decodeURIComponent(raw).trim().slice(0, 60); } catch { return raw.trim().slice(0, 60); }
 };
 app.get<{ Querystring: { user?: string } }>("/ws", { websocket: true }, (socket, req) => {
   clients.add(socket);
@@ -895,6 +896,18 @@ app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) =
 // Chưa có đăng nhập: "mình" là tên gửi kèm request. Không ghi nhật ký hoạt động cho trò chuyện riêng.
 app.get("/api/members", async () => listMembers(db, onlineUsers()));
 
+app.post<{ Body: { name?: string } }>("/api/members", async (req, reply) => {
+  const name = typeof req.body?.name === "string" ? req.body.name.trim().replace(/\s+/g, " ").slice(0, 60) : "";
+  if (!name) return reply.code(400).send({ error: "Tên thành viên trống" });
+  const added = await touchMember(db, name);
+  const member = (await getMember(db, name, onlineUsers()))!;
+  if (added) {
+    changed();
+    broadcast({ type: "member.added", member });
+  }
+  return reply.code(added ? 201 : 200).send(member);
+});
+
 app.get("/api/conversations", async (req) => listConversations(db, actorOf(req)));
 
 /** Đọc danh sách tên từ body: bỏ trống, bỏ trùng, cắt 60 ký tự. */
@@ -921,7 +934,7 @@ app.post<{ Body: NewConversation }>("/api/conversations", async (req, reply) => 
   const name = groupName(req.body?.name);
   if (!name) return reply.code(400).send({ error: "Nhóm cần có tên" });
   if (name.length > CONVERSATION_NAME_MAX) return reply.code(400).send({ error: `Tên nhóm quá ${CONVERSATION_NAME_MAX} ký tự` });
-  if (others.length < 2) return reply.code(400).send({ error: "Nhóm cần từ 2 người khác trở lên; 1 người thì dùng chat cá nhân" });
+  if (others.length < 1) return reply.code(400).send({ error: "Nhóm cần chọn ít nhất 1 thành viên khác" });
   if (others.length + 1 > GROUP_MAX_MEMBERS) return reply.code(400).send({ error: `Nhóm tối đa ${GROUP_MAX_MEMBERS} người` });
   const conversation = await createGroup(db, me, name, others);
   changed();
@@ -986,6 +999,9 @@ app.post<{ Params: { id: string }; Body: NewChatMessage }>("/api/conversations/:
   const message = await addConversationMessage(db, r.conv.id, me, body, replyToId);
   await markRead(db, r.conv.id, me, message.id); // tin mình gửi coi như đã đọc
   changed();
+  // Nếu là tin nhắn đầu tiên trong cuộc trò chuyện, đẩy kèm conversation.upserted (lastMessage: null)
+  // trước dm.added để máy người nhận hiện ngay mục Cá nhân / Nhóm kèm avatar và số chưa đọc mà không cần tải lại.
+  if (!r.conv.lastMessage) sendTo(r.conv.members, { type: "conversation.upserted", conversation: r.conv });
   sendTo(r.conv.members, { type: "dm.added", message });
   // Nhóm: người được @tên nhận "nhắc tên", người khác nhận "tin nhắn" (gộp theo cuộc trò chuyện).
   const others = r.conv.members.filter((m) => m !== me);

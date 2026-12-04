@@ -535,7 +535,13 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .chat-subsec { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; color: var(--subtle); padding: 8px 10px 2px; }
 .chat-hash { font-family: var(--font-mono); color: var(--lav); font-weight: 700; }
 .chat-avwrap { position: relative; display: inline-flex; flex: none; }
-.av.xs { width: 18px; height: 18px; font-size: 8.5px; }
+.av.xs { width: 20px; height: 20px; font-size: 9px; }
+.chat-dm-btn { opacity: 0.72; flex: none; }
+.chat-mem:hover .chat-dm-btn { opacity: 1; }
+.conv-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 3px; border-radius: var(--r-sm); background: rgba(6, 14, 28, 0.55); border: 1px solid var(--line); }
+.conv-mode-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 10px; border-radius: 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.conv-mode-tab:hover { color: var(--ink); background: rgba(255, 255, 255, 0.04); }
+.conv-mode-tab.on { background: var(--acc-soft); color: #ffffff; box-shadow: inset 0 0 0 1px rgba(88, 101, 242, 0.45); }
 .chat-presence { position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--grey); opacity: 0.5; box-shadow: 0 0 0 1.5px var(--bg-deep); }
 .chat-presence.on { background: var(--good); opacity: 1; box-shadow: 0 0 0 1.5px var(--bg-deep); }
 .chat-newbtn { width: calc(100% - 8px); margin: 5px 4px 2px; padding: 6px 9px; border-radius: 7px; border: 1px dashed var(--line-glow); color: var(--muted); font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }

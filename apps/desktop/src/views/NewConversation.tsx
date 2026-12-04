@@ -1,26 +1,33 @@
 // Hộp thoại tạo cuộc trò chuyện mới (cá nhân 1-1 hoặc nhóm từ 2 người trở lên).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, type Member, type NewConversation } from "@app/shared";
-import { IconCheck, IconClose, IconSearch, IconUsers } from "../icons";
+import { IconCheck, IconClose, IconSearch, IconUserPlus, IconUsers } from "../icons";
 import { avatarStyle, initials } from "../ui";
 
-export function NewConversationDialog({ members, onlineUsers, me, onRefreshMembers, onSubmit, onCancel }: {
+export function NewConversationDialog({
+  members, onlineUsers, me, initialMode = "direct", onRefreshMembers, onAddMember, onSubmit, onCancel,
+}: {
   members: Member[]; onlineUsers: Set<string>; me: string;
+  initialMode?: "direct" | "group";
   onRefreshMembers: () => Promise<void>;
+  onAddMember?: (name: string) => Promise<string | null>;
   onSubmit: (input: NewConversation) => Promise<string | null>;
   onCancel: () => void;
 }) {
+  const [mode, setMode] = useState<"direct" | "group">(initialMode);
   const [selected, setSelected] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
+  const [addingMember, setAddingMember] = useState(false);
+  const [newMemberName, setNewMemberName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => { void onRefreshMembers(); }, [onRefreshMembers]);
   useEffect(() => {
-    if (selected.length === 2) nameInput.current?.focus();
-  }, [selected.length]);
+    if (mode === "group") nameInput.current?.focus();
+  }, [mode]);
 
   const others = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -33,7 +40,7 @@ export function NewConversationDialog({ members, onlineUsers, me, onRefreshMembe
       });
   }, [members, onlineUsers, me, query]);
 
-  const isGroup = selected.length >= 2;
+  const isGroup = mode === "group" || selected.length >= 2;
   const maxOthers = GROUP_MAX_MEMBERS - 1;
   const trimmedName = name.trim();
   const nameErr = isGroup && trimmedName.length > CONVERSATION_NAME_MAX
@@ -46,12 +53,35 @@ export function NewConversationDialog({ members, onlineUsers, me, onRefreshMembe
 
   const toggle = (person: string) => {
     setErr(null);
-    setSelected((prev) => (prev.includes(person) ? prev.filter((x) => x !== person) : [...prev, person]));
+    setSelected((prev) => {
+      if (prev.includes(person)) return prev.filter((x) => x !== person);
+      const next = [...prev, person];
+      if (next.length >= 2 && mode === "direct") setMode("group");
+      return next;
+    });
+  };
+
+  const handleQuickAddMember = async () => {
+    if (!onAddMember) return;
+    const clean = newMemberName.trim().replace(/\s+/g, " ");
+    if (!clean || busy) return;
+    setBusy(true);
+    setErr(null);
+    const e = await onAddMember(clean);
+    setBusy(false);
+    if (e) {
+      setErr(e);
+    } else {
+      setNewMemberName("");
+      setAddingMember(false);
+      if (clean !== me) setSelected((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    }
   };
 
   const submit = async () => {
     if (!canSubmit) {
-      if (isGroup && !trimmedName) setErr("Vui lòng nhập tên nhóm");
+      if (selected.length === 0) setErr("Vui lòng chọn ít nhất 1 thành viên");
+      else if (isGroup && !trimmedName) setErr("Vui lòng nhập tên nhóm");
       return;
     }
     setBusy(true);
@@ -72,14 +102,69 @@ export function NewConversationDialog({ members, onlineUsers, me, onRefreshMembe
         if (e.key === "Escape") onCancel();
       }}>
         <div className="row">
-          <h3 className="grow">Cuộc trò chuyện mới</h3>
+          <h3 className="grow">{isGroup ? "Tạo nhóm chat mới" : "Cuộc trò chuyện mới"}</h3>
           <button className="xbtn" onClick={onCancel} aria-label="Đóng"><IconClose size={15} /></button>
         </div>
 
-        <div className="conv-search">
-          <IconSearch size={14} />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Tìm thành viên…" autoFocus />
+        <div className="conv-mode-tabs">
+          <button
+            type="button"
+            className={`conv-mode-tab ${!isGroup ? "on" : ""}`}
+            onClick={() => {
+              setMode("direct");
+              setSelected((prev) => prev.slice(0, 1));
+              setErr(null);
+            }}
+          >
+            Nhắn riêng 1-1
+          </button>
+          <button
+            type="button"
+            className={`conv-mode-tab ${isGroup ? "on" : ""}`}
+            onClick={() => { setMode("group"); setErr(null); }}
+          >
+            <IconUsers size={13} />Tạo nhóm mới
+          </button>
         </div>
+
+        {isGroup && (
+          <label>
+            Tên nhóm ({selected.length + 1} thành viên)
+            <input ref={nameInput} className="inp" value={name} maxLength={CONVERSATION_NAME_MAX}
+              onChange={(e) => { setName(e.target.value); setErr(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
+              placeholder="VD: Nhóm phần cứng, Tổ kiểm vải…" />
+          </label>
+        )}
+
+        <div className="row" style={{ gap: 6 }}>
+          <div className="conv-search grow">
+            <IconSearch size={14} />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Tìm thành viên…" autoFocus={!isGroup} />
+          </div>
+          {onAddMember && (
+            <button type="button" className="btn2 chat-smbtn" onClick={() => setAddingMember((v) => !v)}>
+              <IconUserPlus size={13} />Thêm tên
+            </button>
+          )}
+        </div>
+
+        {addingMember && onAddMember && (
+          <div className="row" style={{ gap: 6 }}>
+            <input
+              className="inp grow"
+              value={newMemberName}
+              maxLength={60}
+              placeholder="Nhập tên thành viên mới…"
+              onChange={(e) => { setNewMemberName(e.target.value); setErr(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") void handleQuickAddMember(); }}
+              autoFocus
+            />
+            <button type="button" className="btnp chat-smbtn" disabled={busy || !newMemberName.trim()} onClick={() => void handleQuickAddMember()}>
+              Thêm
+            </button>
+          </div>
+        )}
 
         {selected.length > 0 && (
           <div className="mem-chips">
@@ -98,7 +183,7 @@ export function NewConversationDialog({ members, onlineUsers, me, onRefreshMembe
           {!others.length ? (
             <div className="empty-row" style={{ padding: "20px 12px" }}>
               {members.filter((m) => m.name !== me).length === 0
-                ? "Chưa có thành viên khác kết nối"
+                ? "Chưa có thành viên khác — bấm \"Thêm tên\" ở trên để thêm"
                 : "Không thấy thành viên phù hợp"}
             </div>
           ) : others.map((m) => {
@@ -124,24 +209,6 @@ export function NewConversationDialog({ members, onlineUsers, me, onRefreshMembe
             );
           })}
         </div>
-
-        {isGroup && (
-          <label>
-            Tên nhóm ({selected.length + 1} thành viên)
-            <input ref={nameInput} className="inp" value={name} maxLength={CONVERSATION_NAME_MAX}
-              onChange={(e) => { setName(e.target.value); setErr(null); }}
-              onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
-              placeholder="VD: Nhóm phần cứng, Tổ kiểm vải…" />
-          </label>
-        )}
-
-        {!isGroup && (
-          <div className="muted sm">
-            {selected.length === 0
-              ? "Chọn 1 người để nhắn riêng, hoặc từ 2 người để tạo nhóm."
-              : `Nhắn riêng với ${selected[0]}. Chọn thêm người để tạo nhóm.`}
-          </div>
-        )}
 
         {(err || nameErr) && <div className="gerr">{err || nameErr}</div>}
 
