@@ -1,25 +1,65 @@
 import { useEffect, useRef, useState } from "react";
-import type { GmailAccount } from "@app/shared";
+import type { GmailAccount, GoogleClientConfig, GoogleStatus } from "@app/shared";
+import type { AccountRow } from "../accounts";
 import { getAutostart, inTauri, setAutostart } from "../api";
-import { connectGmail, disconnectGmail } from "../gmail";
-import { IconClose, IconMail, IconSettings } from "../icons";
+import { IconClose, IconKey, IconSettings } from "../icons";
+import { AccountsView } from "./AccountsView";
+
+export type SettingsTab = "general" | "accounts";
 
 export function SettingsPanel({
-  base, gmail, onGmailChange, muted, onToggleMuted, onError, onOk,
+  open,
+  tab,
+  onTabChange,
+  onClose,
+  base,
+  rows,
+  attentionLevel,
+  gmail,
+  google,
+  online,
+  checkingAll,
+  onOpenAccounts,
+  onCheckAll,
+  onGmailChange,
+  onGoogleChange,
+  onGoogleConfig,
+  onGoogleConnect,
+  onGoogleDisconnect,
+  muted,
+  onToggleMuted,
+  onError,
+  onOk,
 }: {
+  open: boolean;
+  tab: SettingsTab;
+  onTabChange: (tab: SettingsTab) => void;
+  onClose: () => void;
   base: string;
+  rows: AccountRow[];
+  attentionLevel: "ok" | "warn" | "error";
   gmail: GmailAccount | null;
+  google: GoogleStatus | null;
+  online: boolean;
+  checkingAll: boolean;
+  onOpenAccounts: () => void;
+  onCheckAll: () => Promise<void>;
   onGmailChange: (acc: GmailAccount | null) => void;
+  onGoogleChange: (g: GoogleStatus) => void;
+  onGoogleConfig: (gcfg: GoogleClientConfig) => Promise<boolean>;
+  onGoogleConnect: () => Promise<void>;
+  onGoogleDisconnect: () => Promise<boolean>;
   muted: boolean;
   onToggleMuted: (muted: boolean) => void;
   onError: (msg: string) => void;
   onOk: (msg: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [autostart, setAutostartState] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [gmailBusy, setGmailBusy] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const onOpenAccountsRef = useRef(onOpenAccounts);
+  onOpenAccountsRef.current = onOpenAccounts;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -27,20 +67,26 @@ export function SettingsPanel({
     void getAutostart().then((on) => {
       if (!cancelled) setAutostartState(on);
     });
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); setOpen(false); }
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCloseRef.current();
+      }
     };
-    document.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
     return () => {
       cancelled = true;
-      document.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
   }, [open]);
+
+  useEffect(() => {
+    if (open && tab === "accounts") {
+      onOpenAccountsRef.current();
+    }
+  }, [open, tab]);
+
+  if (!open) return null;
 
   const toggleAutostart = async () => {
     if (!inTauri || busy) return;
@@ -59,132 +105,111 @@ export function SettingsPanel({
     }
   };
 
-  const handleConnectGmail = async () => {
-    if (gmailBusy) return;
-    setGmailBusy(true);
-    try {
-      const acc = await connectGmail(base);
-      onGmailChange(acc);
-      onOk(`Đã kết nối Gmail ${acc.email}`);
-    } catch (e) {
-      onError((e as Error).message);
-    } finally {
-      setGmailBusy(false);
-    }
-  };
-
-  const handleDisconnectGmail = async () => {
-    if (gmailBusy) return;
-    setGmailBusy(true);
-    try {
-      await disconnectGmail(base);
-      onGmailChange(null);
-      onOk("Đã ngắt kết nối Gmail");
-    } catch (e) {
-      onError((e as Error).message);
-    } finally {
-      setGmailBusy(false);
-    }
-  };
-
   return (
-    <div className="set-wrap" ref={wrapRef}>
-      <button
-        type="button"
-        className={`set-btn ${open ? "on" : ""}`}
-        aria-label="Cài đặt"
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        title="Cài đặt"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <IconSettings size={15} />
-      </button>
-
-      {open && (
-        <div className="set-pop" role="dialog" aria-label="Cài đặt">
-          <div className="set-hd">
-            <span className="set-hd-title">Cài đặt</span>
-            <button type="button" className="xbtn sm" aria-label="Đóng cài đặt" onClick={() => setOpen(false)}>
-              <IconClose size={14} />
-            </button>
+    <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="set-modal" role="dialog" aria-modal="true" aria-label="Cài đặt">
+        <div className="set-mhd">
+          <div className="set-mhd-left">
+            <IconSettings size={16} />
+            <span className="set-mhd-title">Cài đặt</span>
           </div>
-
-          <div className="set-body">
-            <div className={`set-row ${!inTauri ? "off" : ""}`}>
-              <div className="set-lbl">
-                <span>Khởi động cùng Windows</span>
-                {!inTauri && <span className="set-sub">Chỉ dùng trong app desktop</span>}
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autostart}
-                aria-label="Khởi động cùng Windows"
-                disabled={!inTauri || busy}
-                className={`sw ${autostart ? "on" : ""}`}
-                onClick={toggleAutostart}
-              >
-                <span className="sw-thumb" />
-              </button>
-            </div>
-
-            <div className="set-row">
-              <div className="set-lbl">
-                <span>Âm thanh thông báo</span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={!muted}
-                aria-label="Âm thanh thông báo"
-                className={`sw ${!muted ? "on" : ""}`}
-                onClick={() => onToggleMuted(!muted)}
-              >
-                <span className="sw-thumb" />
-              </button>
-            </div>
-
-            <div className="set-sep" />
-
-            <div className="set-gmail">
-              <div className="set-gmail-hd">
-                <IconMail size={14} />
-                <span>Gmail của máy này</span>
-              </div>
-              {gmail ? (
-                <div className="set-gmail-acc">
-                  <span className="set-gmail-email ell" title={gmail.email}>
-                    <i className="dot" style={{ background: "var(--good)" }} />
-                    {gmail.email}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn2 set-gmail-btn"
-                    disabled={gmailBusy}
-                    onClick={handleDisconnectGmail}
-                  >
-                    {gmailBusy ? "Đang ngắt…" : "Ngắt kết nối"}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="btnp set-gmail-connect"
-                  disabled={gmailBusy}
-                  onClick={handleConnectGmail}
-                >
-                  <IconMail size={14} />
-                  {gmailBusy ? "Đang chờ Google…" : "Kết nối Gmail"}
-                </button>
-              )}
-              <div className="set-sub set-gmail-note">
-                Lần đầu Google báo "chưa xác minh" thì bấm Nâng cao → Đi tới APP ADMIN.
-              </div>
-            </div>
-          </div>
+          <button type="button" className="xbtn" aria-label="Đóng cài đặt" onClick={onClose}>
+            <IconClose size={15} />
+          </button>
         </div>
-      )}
+
+        <div className="set-mbody">
+          <nav className="set-nav" aria-label="Mục cài đặt">
+            <button
+              type="button"
+              className={`set-nav-it ${tab === "general" ? "on" : ""}`}
+              aria-current={tab === "general" ? "page" : undefined}
+              onClick={() => onTabChange("general")}
+            >
+              <IconSettings size={15} />
+              <span>Chung</span>
+            </button>
+            <button
+              type="button"
+              className={`set-nav-it ${tab === "accounts" ? "on" : ""}`}
+              aria-current={tab === "accounts" ? "page" : undefined}
+              onClick={() => onTabChange("accounts")}
+            >
+              <IconKey size={15} />
+              <span>Tài khoản</span>
+              {attentionLevel !== "ok" && (
+                <i
+                  className={`set-nav-dot ${attentionLevel}`}
+                  aria-label={attentionLevel === "error" ? "Cần đăng nhập lại" : "Cần chú ý"}
+                />
+              )}
+            </button>
+          </nav>
+
+          <section className="set-pane">
+            {tab === "general" ? (
+              <div className="set-gen">
+                <div className="set-gen-hd">
+                  <h3 className="set-pane-title">Chung</h3>
+                  <div className="set-pane-sub">Tùy chọn vận hành ứng dụng trên máy này.</div>
+                </div>
+                <div className="set-card">
+                  <div className={`set-row ${!inTauri ? "off" : ""}`}>
+                    <div className="set-lbl">
+                      <span>Khởi động cùng Windows</span>
+                      {!inTauri && <span className="set-sub">Chỉ dùng trong app desktop</span>}
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autostart}
+                      aria-label="Khởi động cùng Windows"
+                      disabled={!inTauri || busy}
+                      className={`sw ${autostart ? "on" : ""}`}
+                      onClick={() => void toggleAutostart()}
+                    >
+                      <span className="sw-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="set-row">
+                    <div className="set-lbl">
+                      <span>Âm thanh thông báo</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={!muted}
+                      aria-label="Âm thanh thông báo"
+                      className={`sw ${!muted ? "on" : ""}`}
+                      onClick={() => onToggleMuted(!muted)}
+                    >
+                      <span className="sw-thumb" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <AccountsView
+                base={base}
+                rows={rows}
+                gmail={gmail}
+                google={google}
+                online={online}
+                checkingAll={checkingAll}
+                onCheckAll={onCheckAll}
+                onGmailChange={onGmailChange}
+                onGoogleChange={onGoogleChange}
+                onGoogleConfig={onGoogleConfig}
+                onGoogleConnect={onGoogleConnect}
+                onGoogleDisconnect={onGoogleDisconnect}
+                onError={onError}
+                onOk={onOk}
+              />
+            )}
+          </section>
+        </div>
+      </div>
     </div>
   );
 }

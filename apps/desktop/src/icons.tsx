@@ -230,3 +230,17 @@ export const IconTable = (p: P) => (
     <path d="M9 4v16" />
   </Svg>
 );
+export const IconRefresh = (p: P) => (
+  <Svg {...p}>
+    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+    <path d="M21 3v6h-6" />
+  </Svg>
+);
+export const IconKey = (p: P) => (
+  <Svg {...p}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="m11 12 9-9" />
+    <path d="m17 6 3 3" />
+    <path d="m14 9 2 2" />
+  </Svg>
+);

@@ -13,10 +13,11 @@ import {
   DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
-import { loadGmail } from "./gmail";
+import { accountRows, attention, checkAccounts } from "./accounts";
+import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
   IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMail, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconTimeline, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
@@ -34,7 +35,7 @@ import { ConversationView } from "./views/ConversationView";
 import { NewConversationDialog } from "./views/NewConversation";
 import { NotificationBell } from "./views/NotificationBell";
 import { ReportView, sortMails } from "./views/ReportView";
-import { SettingsPanel } from "./views/SettingsPanel";
+import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
@@ -217,8 +218,42 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [toast, setToast] = useState<{ m: string; ok: boolean } | null>(null);
   const [backup, setBackup] = useState<BackupInfo | null>(null);
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
+  const googleRef = useRef<GoogleStatus | null>(google);
+  googleRef.current = google;
+  const [accTick, setAccTick] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [checkingAccounts, setCheckingAccounts] = useState(false);
   // Thành viên phải cùng phiên bản với trạm chủ, khác thì chỉ xem, không sửa.
   const [versionGap, setVersionGap] = useState<{ mine: string; host: string } | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      setGmail(loadGmail());
+      setAccTick((t) => t + 1);
+    };
+    window.addEventListener(ACCOUNTS_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(ACCOUNTS_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+
+  const accRows = useMemo(() => accountRows(cfg, google), [cfg, google, accTick]);
+  const accAttention = useMemo(() => attention(accRows), [accRows]);
+
+  const runCheckAccounts = useCallback(async (force: boolean) => {
+    if (link !== "online") return;
+    setCheckingAccounts(true);
+    try {
+      const next = await checkAccounts(base, cfg, googleRef.current, force);
+      if (next) setGoogle(next);
+      setAccTick((t) => t + 1);
+    } finally {
+      setCheckingAccounts(false);
+    }
+  }, [base, cfg, link]);
 
   // Phím tắt toàn cục Ctrl+K / Cmd+K mở tìm kiếm nhanh.
   useEffect(() => {
@@ -234,15 +269,26 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   useEffect(() => {
     if (link !== "online") return;
+    let cancelled = false;
     api<HealthInfo>(base, "/api/health").then((h) => {
+      if (cancelled) return;
       setFilesDir(h.filesDir ?? null);
       setGitVersion(h.git ?? null);
     }).catch(() => {});
-    api<GoogleStatus>(base, "/api/google/status").then(setGoogle).catch(() => {});
-    if (cfg.role !== "member" || !inTauri) return;
+    api<GoogleStatus>(base, "/api/google/status").then((g) => {
+      if (cancelled) return;
+      setGoogle(g);
+      void checkAccounts(base, cfg, g, false).then((next) => {
+        if (cancelled) return;
+        if (next) setGoogle(next);
+        setAccTick((t) => t + 1);
+      });
+    }).catch(() => {});
+    if (cfg.role !== "member" || !inTauri) return () => { cancelled = true; };
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
-      .then(([mine, h]) => setVersionGap(h.version !== "dev" && h.version !== mine ? { mine, host: h.version } : null))
+      .then(([mine, h]) => { if (!cancelled) setVersionGap(h.version !== "dev" && h.version !== mine ? { mine, host: h.version } : null); })
       .catch(() => {});
+    return () => { cancelled = true; };
   }, [link, cfg, base]);
 
   const flash = (m: string, ok = false) => { setToast({ m, ok }); window.setTimeout(() => setToast(null), 3000); };
@@ -856,16 +902,44 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         tab={titleTab}
         icon={titleTab ? VIEW_ICON[view] : undefined}
         right={
-          <NotificationBell
-            items={notifications}
-            unread={unreadNotifs}
-            ringSeq={ringSeq}
-            muted={notifyMuted}
-            onToggleMuted={toggleNotifyMuted}
-            onSelect={openNotification}
-            onReadAll={readAllNotifications}
-            onOpen={() => { if (link === "online") void loadNotifications(); }}
-          />
+          <div className="title-tools">
+            <NotificationBell
+              items={notifications}
+              unread={unreadNotifs}
+              ringSeq={ringSeq}
+              muted={notifyMuted}
+              onToggleMuted={toggleNotifyMuted}
+              onSelect={openNotification}
+              onReadAll={readAllNotifications}
+              onOpen={() => { if (link === "online") void loadNotifications(); }}
+            />
+            <button
+              type="button"
+              className={`set-btn top ${settingsOpen ? "on" : ""} ${accAttention !== "ok" ? `att-${accAttention}` : ""}`}
+              aria-label={
+                accAttention === "error" ? "Cài đặt – có tài khoản cần đăng nhập lại"
+                : accAttention === "warn" ? "Cài đặt – có tài khoản cần chú ý"
+                : "Cài đặt"
+              }
+              aria-expanded={settingsOpen}
+              aria-haspopup="dialog"
+              title={
+                accAttention === "error" ? "Cài đặt – có tài khoản cần đăng nhập lại"
+                : accAttention === "warn" ? "Cài đặt – có tài khoản cần chú ý"
+                : "Cài đặt"
+              }
+              onClick={() => {
+                if (settingsOpen) { setSettingsOpen(false); return; }
+                setSettingsTab(accAttention !== "ok" ? "accounts" : "general");
+                setSettingsOpen(true);
+              }}
+            >
+              <IconSettings size={16} />
+              {accAttention !== "ok" && (
+                <span className={`set-att ${accAttention}`} aria-hidden="true" />
+              )}
+            </button>
+          </div>
         }
       />
       {alert && <div className="alert">{alert}</div>}
@@ -1002,15 +1076,6 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
             <div className="grow ell">{cfg.userName} <span className="lv">· {cfg.role === "host" ? "Trạm chủ" : "Thành viên"}</span></div>
-            <SettingsPanel
-              base={base}
-              gmail={gmail}
-              onGmailChange={setGmail}
-              muted={notifyMuted}
-              onToggleMuted={toggleNotifyMuted}
-              onError={(m) => flash(m)}
-              onOk={(m) => flash(m, true)}
-            />
             <button className="link" onClick={onReset}>Đổi</button>
           </div>
         </aside>
@@ -1126,6 +1191,32 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           onJumpError={(id) => { setFocusError(id); setView("errors"); }}
           onJumpMeeting={(id) => { setFocusMeeting(id); setView("meetings"); }}
           onClose={() => setSearchOpen(false)}
+        />
+      )}
+      {settingsOpen && (
+        <SettingsPanel
+          open={settingsOpen}
+          tab={settingsTab}
+          onTabChange={setSettingsTab}
+          onClose={() => setSettingsOpen(false)}
+          base={base}
+          rows={accRows}
+          attentionLevel={accAttention}
+          gmail={gmail}
+          google={google}
+          online={link === "online"}
+          checkingAll={checkingAccounts}
+          onOpenAccounts={() => { void runCheckAccounts(false); }}
+          onCheckAll={() => runCheckAccounts(true)}
+          onGmailChange={(acc) => { setGmail(acc); setAccTick((t) => t + 1); }}
+          onGoogleChange={(g) => { setGoogle(g); setAccTick((t) => t + 1); }}
+          onGoogleConfig={saveGoogleConfig}
+          onGoogleConnect={connectGoogle}
+          onGoogleDisconnect={disconnectGoogle}
+          muted={notifyMuted}
+          onToggleMuted={toggleNotifyMuted}
+          onError={(m) => flash(m)}
+          onOk={(m) => flash(m, true)}
         />
       )}
       {toast && <div className={`toast ${toast.ok ? "ok" : ""}`}>{toast.m}</div>}
