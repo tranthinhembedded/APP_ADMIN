@@ -1167,6 +1167,46 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .imp-msg.err { color: #ffb3b5; }
 .imp-msg.warn { color: #fde6a8; }
 
+/* ---- cây tài liệu 3 cấp ---- */
+.dtree-node { display: flex; flex-direction: column; }
+.ditem.dtree-row { display: flex; flex-direction: row; align-items: center; gap: 6px; padding-top: 7px; padding-bottom: 7px; padding-right: 6px; }
+.dtree-chev { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; color: var(--muted); flex: none; }
+.dtree-chev:hover { background: rgba(255, 255, 255, 0.08); color: var(--ink); }
+.dtree-spacer { width: 18px; flex: none; }
+.dtree-ico { color: var(--muted); flex: none; }
+.dtree-ico.folder { color: var(--tech); }
+.dtree-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dtree-add { width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); opacity: 0; flex: none; transition: opacity var(--t-fast) var(--ease), background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.dtree-row:hover .dtree-add, .dtree-row.on .dtree-add, .dtree-add:focus-visible { opacity: 1; }
+.dtree-add:hover { background: var(--acc-soft); color: #ffffff; }
+.dtree-new { padding: 4px 6px 6px 0; }
+.dtree-new .inp { width: 100%; padding: 6px 8px; font-size: 12.5px; }
+.dtree-kids { display: flex; flex-direction: column; gap: 2px; }
+.doc-meta-row { gap: 10px; flex-wrap: wrap; }
+.doc-parent-pick { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---- popup thông báo góc dưới phải (kiểu Windows / Claude) ---- */
+.npop-stack { position: fixed; right: 16px; bottom: 42px; z-index: 120; display: flex; flex-direction: column-reverse; gap: 10px; width: 344px; max-width: calc(100vw - 32px); pointer-events: none; }
+.npop { pointer-events: auto; background: rgba(15, 28, 46, 0.96); border: 1px solid var(--line-glow); border-radius: 12px; padding: 11px 13px 12px; box-shadow: 0 12px 32px rgba(2, 6, 23, 0.65); display: flex; flex-direction: column; gap: 5px; animation: toastIn var(--t-fast) var(--ease); transition: border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.npop:hover { border-color: var(--acc); transform: translateY(-1px); }
+.npop-hd { display: flex; align-items: center; gap: 7px; }
+.npop-logo { width: 18px; height: 18px; border-radius: 5px; background: var(--acc); color: #ffffff; font-size: 11px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.npop-app { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.npop-x { width: 22px; height: 22px; }
+.npop-title { font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.3; }
+.npop-body { font-size: 12.5px; color: var(--muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+
+/* ---- chế độ Đồ thị nhánh kiểu SourceTree trong Mã nguồn ---- */
+.code-graph-layout { display: flex; flex-direction: column; flex: none; min-height: 0; }
+.code-graph-layout.full { flex: 1; flex-direction: row; gap: 10px; min-height: 0; }
+.code-ref-side { width: 210px; flex: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 6px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.code-ref-sec { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--subtle); padding: 8px 8px 4px; }
+.code-ref-sec:first-child { padding-top: 2px; }
+.code-ref-it { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; padding: 6px 8px; border-radius: 7px; font-size: 12.5px; color: var(--muted); transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.code-ref-it:hover { background: rgba(255, 255, 255, 0.05); color: var(--ink); }
+.code-ref-it.on { background: var(--acc-soft); color: #ffffff; box-shadow: inset 0 0 0 1px rgba(88, 101, 242, 0.42); }
+.code-hist.full { flex: 1; height: auto !important; min-height: 0; max-height: none; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

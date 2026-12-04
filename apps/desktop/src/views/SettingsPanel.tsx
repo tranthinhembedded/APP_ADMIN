@@ -28,6 +28,9 @@ export function SettingsPanel({
   onGoogleDisconnect,
   muted,
   onToggleMuted,
+  popupOn,
+  onTogglePopup,
+  onTestNotify,
   onError,
   onOk,
 }: {
@@ -51,6 +54,9 @@ export function SettingsPanel({
   onGoogleDisconnect: () => Promise<boolean>;
   muted: boolean;
   onToggleMuted: (muted: boolean) => void;
+  popupOn: boolean;
+  onTogglePopup: (on: boolean) => void;
+  onTestNotify: () => void;
   onError: (msg: string) => void;
   onOk: (msg: string) => void;
 }) {
@@ -186,6 +192,28 @@ export function SettingsPanel({
                     >
                       <span className="sw-thumb" />
                     </button>
+                  </div>
+
+                  <div className="set-row">
+                    <div className="set-lbl">
+                      <span>Popup thông báo (góc màn hình & Windows)</span>
+                      <span className="set-sub">Hiện thẻ nổi khi có tin nhắn, nhắc tên hoặc giao việc mới</span>
+                    </div>
+                    <div className="row" style={{ gap: 10 }}>
+                      <button type="button" className="btn2 chat-smbtn" onClick={onTestNotify}>
+                        Thử thông báo
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={popupOn}
+                        aria-label="Popup thông báo"
+                        className={`sw ${popupOn ? "on" : ""}`}
+                        onClick={() => onTogglePopup(!popupOn)}
+                      >
+                        <span className="sw-thumb" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

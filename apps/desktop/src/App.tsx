@@ -157,7 +157,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [selIssue, setSelIssue] = useState<number | null>(null);
   const selIssueRef = useRef<number | null>(selIssue);
   selIssueRef.current = selIssue;
-  // Thông báo cá nhân + tắt tiếng (lưu localStorage)
+  // Thông báo cá nhân + tắt tiếng + popup góc màn hình (lưu localStorage)
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [ringSeq, setRingSeq] = useState(0);
@@ -167,6 +167,31 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const toggleNotifyMuted = useCallback((muted: boolean) => {
     setNotifyMuted(muted);
     saveNotifyMuted(muted);
+  }, []);
+  const [notifyPopup, setNotifyPopup] = useState<boolean>(() => localStorage.getItem("app-admin.notify-popup") !== "0");
+  const notifyPopupRef = useRef(notifyPopup);
+  notifyPopupRef.current = notifyPopup;
+  const toggleNotifyPopup = useCallback((on: boolean) => {
+    setNotifyPopup(on);
+    localStorage.setItem("app-admin.notify-popup", on ? "1" : "0");
+  }, []);
+  const [popupQueue, setPopupQueue] = useState<AppNotification[]>([]);
+  const popupTimers = useRef<Map<number, number>>(new Map());
+  const dismissPopup = useCallback((id: number) => {
+    const t = popupTimers.current.get(id);
+    if (t) { window.clearTimeout(t); popupTimers.current.delete(id); }
+    setPopupQueue((q) => q.filter((x) => x.id !== id));
+  }, []);
+  const pushPopup = useCallback((n: AppNotification) => {
+    const oldT = popupTimers.current.get(n.id);
+    if (oldT) window.clearTimeout(oldT);
+    setPopupQueue((q) => [n, ...q.filter((x) => x.id !== n.id)].slice(0, 3));
+    const timerId = window.setTimeout(() => dismissPopup(n.id), 7000);
+    popupTimers.current.set(n.id, timerId);
+  }, [dismissPopup]);
+  useEffect(() => () => {
+    popupTimers.current.forEach((t) => window.clearTimeout(t));
+    popupTimers.current.clear();
   }, []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [myOnly, setMyOnly] = useState(false);
@@ -573,7 +598,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         if (!n.read) {
           setRingSeq((s) => s + 1);
           if (!notifyMutedRef.current) playNotifySound();
-          if (isBg) void osNotify(n.title, n.body);
+          if (notifyPopupRef.current) {
+            pushPopup(n);
+            void osNotify(n.title, n.body);
+          }
         }
       }
     }
@@ -593,7 +621,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       void loadMembers();
       void loadNotifications();
     }
-  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead]);
+  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead, pushPopup]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
   useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
@@ -751,8 +779,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     flash(`Đã tạo dự án ${pr.key}`, true);
     return true;
   };
-  const createDoc = async (title: string, body: string) => {
-    const d = active ? await call<Doc>(`/api/projects/${active}/docs`, "POST", { title, body }) : null;
+  const createDoc = async (title: string, body: string, parentId: number | null = null) => {
+    const d = active ? await call<Doc>(`/api/projects/${active}/docs`, "POST", { title, body, parentId }) : null;
     if (d) setDocs((l) => upsert(l, d));
     return d;
   };
@@ -761,7 +789,19 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (d) setDocs((l) => upsert(l, d));
     return !!d;
   };
-  const deleteDoc = async (id: number) => { if (await call(`/api/docs/${id}`, "DELETE")) setDocs((l) => l.filter((x) => x.id !== id)); };
+  const deleteDoc = async (id: number) => {
+    if (await call(`/api/docs/${id}`, "DELETE")) {
+      setDocs((l) => {
+        const drop = new Set<number>([id]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const d of l) if (d.parentId != null && drop.has(d.parentId) && !drop.has(d.id)) { drop.add(d.id); grew = true; }
+        }
+        return l.filter((x) => !drop.has(x.id));
+      });
+    }
+  };
   const deleteFile = async (id: number) => { if (await call(`/api/files/${id}`, "DELETE")) setFiles((l) => l.filter((x) => x.id !== id)); };
   const createMeeting = async (m: NewMeeting) => {
     const r = active ? await call<MeetingResult>(`/api/projects/${active}/meetings`, "POST", m) : null;
@@ -1333,9 +1373,59 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           onGoogleDisconnect={disconnectGoogle}
           muted={notifyMuted}
           onToggleMuted={toggleNotifyMuted}
+          popupOn={notifyPopup}
+          onTogglePopup={toggleNotifyPopup}
+          onTestNotify={() => {
+            if (!notifyMuted) playNotifySound();
+            const nowIso = new Date().toISOString();
+            pushPopup({
+              id: -Date.now(),
+              kind: "chat",
+              title: "APP ADMIN · Thông báo thử",
+              body: "Popup thông báo góc màn hình đã hoạt động. Bấm vào để mở nhanh nội dung.",
+              actor: meName,
+              link: {},
+              count: 1,
+              read: false,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+            void osNotify("APP ADMIN", "Popup thông báo Windows đang hoạt động!");
+          }}
           onError={(m) => flash(m)}
           onOk={(m) => flash(m, true)}
         />
+      )}
+      {popupQueue.length > 0 && (
+        <div className="npop-stack" aria-live="polite">
+          {popupQueue.map((n) => (
+            <div
+              key={n.id}
+              className="npop click"
+              role="status"
+              onClick={() => {
+                dismissPopup(n.id);
+                if (n.id > 0) openNotification(n);
+              }}
+            >
+              <div className="npop-hd">
+                <span className="npop-logo">A</span>
+                <span className="npop-app">APP ADMIN</span>
+                <div className="grow" />
+                <button
+                  type="button"
+                  className="xbtn npop-x"
+                  aria-label="Đóng thông báo"
+                  onClick={(e) => { e.stopPropagation(); dismissPopup(n.id); }}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+              <div className="npop-title ell">{n.title}</div>
+              <div className="npop-body">{n.body}</div>
+            </div>
+          ))}
+        </div>
       )}
       {toast && <div className={`toast ${toast.ok ? "ok" : ""}`}>{toast.m}</div>}
     </div>

@@ -49,17 +49,19 @@ export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "
 export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,5}$/;
 export interface NewProject { key: string; name: string }
 
-// ---- Tài liệu dự án (kiểu Confluence, viết Markdown) ----
+// ---- Tài liệu dự án (kiểu Confluence, viết Markdown, tối đa 3 cấp) ----
+export const DOC_MAX_DEPTH = 3;
 export interface Doc {
   id: number;
   projectId: number;
+  parentId: number | null;
   title: string;
   body: string; // Markdown
   updatedBy: string;
   updatedAt: string;
   createdAt: string;
 }
-export type DocPatch = Partial<Pick<Doc, "title" | "body">>;
+export type DocPatch = Partial<Pick<Doc, "title" | "body" | "parentId">>;
 
 // ---- File: lưu ở thư mục Google Drive của trạm chủ ----
 export interface FileInfo {

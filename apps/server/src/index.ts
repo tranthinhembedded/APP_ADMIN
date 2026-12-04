@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_MAX_LEN, CHAT_PAGE, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  CHAT_MAX_LEN, CHAT_PAGE, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
@@ -16,7 +16,7 @@ import {
 import { createIssue, createProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
 import {
   addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
-  listMeetings, projectId, setMeetingUrl, updateDoc, updateMeeting,
+  listMeetings, listProjectDocsById, projectId, setMeetingUrl, updateDoc, updateMeeting,
 } from "./content.js";
 import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
@@ -337,10 +337,47 @@ app.delete<{ Params: { id: string } }>("/api/checklist/:id", async (req, reply) 
 // ---- tài liệu ----
 app.get<{ Params: { key: string } }>("/api/projects/:key/docs", async (req) => listDocs(db, req.params.key));
 
-app.post<{ Params: { key: string }; Body: { title?: string; body?: string } }>("/api/projects/:key/docs", async (req, reply) => {
+/** Kiểm tra độ sâu cây tài liệu (tối đa 3 cấp) và tránh vòng lặp cha-con. */
+async function validateDocParent(projectIdNum: number, docId: number | null, parentId: number | null): Promise<string | null> {
+  if (parentId == null) return null;
+  if (docId != null && parentId === docId) return "Không thể chọn chính trang này làm mục cha";
+  const all = await listProjectDocsById(db, projectIdNum);
+  const byId = new Map(all.map((d) => [d.id, d]));
+  if (!byId.has(parentId)) return "Mục cha không thuộc dự án này";
+
+  let depth = 0;
+  let cur: number | null = parentId;
+  const seen = new Set<number>();
+  while (cur != null) {
+    if (docId != null && cur === docId) return "Không thể chuyển mục vào bên trong trang con của chính nó";
+    if (seen.has(cur)) return "Cây tài liệu bị vòng lặp";
+    seen.add(cur);
+    depth++;
+    cur = byId.get(cur)?.parentId ?? null;
+  }
+
+  const heightOf = (id: number, visited = new Set<number>()): number => {
+    if (visited.has(id)) return 1;
+    visited.add(id);
+    let maxChild = 0;
+    for (const d of all) if (d.parentId === id) maxChild = Math.max(maxChild, heightOf(d.id, visited));
+    return 1 + maxChild;
+  };
+  const subtreeH = docId != null ? heightOf(docId) : 1;
+  if (depth + subtreeH > DOC_MAX_DEPTH) return `Tài liệu tối đa ${DOC_MAX_DEPTH} cấp`;
+  return null;
+}
+
+app.post<{ Params: { key: string }; Body: { title?: string; body?: string; parentId?: number | null } }>("/api/projects/:key/docs", async (req, reply) => {
   const title = String(req.body?.title ?? "").trim();
   if (!title) return reply.code(400).send({ error: "Thiếu tiêu đề tài liệu" });
-  const doc = await createDoc(db, req.params.key, title, String(req.body?.body ?? ""), actorOf(req));
+  const pid = await projectId(db, req.params.key);
+  if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
+  const parentId = req.body?.parentId == null ? null : Number(req.body.parentId);
+  if (parentId != null && (!Number.isInteger(parentId) || parentId <= 0)) return reply.code(400).send({ error: "Mục cha không hợp lệ" });
+  const parentErr = await validateDocParent(pid, null, parentId);
+  if (parentErr) return reply.code(400).send({ error: parentErr });
+  const doc = await createDoc(db, req.params.key, title, String(req.body?.body ?? ""), actorOf(req), parentId);
   if (!doc) return reply.code(404).send({ error: "Không có dự án" });
   changed();
   broadcast({ type: "doc.upserted", doc });
@@ -353,23 +390,30 @@ app.patch<{ Params: { id: string }; Body: DocPatch }>("/api/docs/:id", async (re
   if (p.title !== undefined && !String(p.title).trim()) return reply.code(400).send({ error: "Tiêu đề trống" });
   const before = await getDoc(db, Number(req.params.id));
   if (!before) return reply.code(404).send({ error: "Không có tài liệu này" });
-  const doc = await updateDoc(db, before.id, { title: p.title?.trim(), body: p.body }, actorOf(req));
+  let nextParent: number | null | undefined = undefined;
+  if (p.parentId !== undefined) {
+    nextParent = p.parentId == null ? null : Number(p.parentId);
+    if (nextParent != null && (!Number.isInteger(nextParent) || nextParent <= 0)) return reply.code(400).send({ error: "Mục cha không hợp lệ" });
+    const parentErr = await validateDocParent(before.projectId, before.id, nextParent);
+    if (parentErr) return reply.code(400).send({ error: parentErr });
+  }
+  const doc = await updateDoc(db, before.id, { title: p.title?.trim(), body: p.body, parentId: nextParent }, actorOf(req));
   if (!doc) return reply.code(404).send({ error: "Không có tài liệu này" });
   changed();
   broadcast({ type: "doc.upserted", doc });
   // Gõ liên tục sẽ lưu nhiều lần: cùng người sửa trong 10 phút chỉ ghi nhật ký một lần.
   const quiet = before.updatedBy === doc.updatedBy && Date.now() - new Date(before.updatedAt).getTime() < 10 * 60_000;
-  if (!quiet || p.title !== undefined) await log(doc.projectId, actorOf(req), "doc.updated", null, { title: doc.title });
+  if (!quiet || p.title !== undefined || p.parentId !== undefined) await log(doc.projectId, actorOf(req), "doc.updated", null, { title: doc.title });
   return doc;
 });
 
 app.delete<{ Params: { id: string } }>("/api/docs/:id", async (req, reply) => {
-  const doc = await deleteDoc(db, Number(req.params.id));
-  if (!doc) return reply.code(404).send({ error: "Không có tài liệu này" });
+  const res = await deleteDoc(db, Number(req.params.id));
+  if (!res) return reply.code(404).send({ error: "Không có tài liệu này" });
   changed();
-  broadcast({ type: "doc.deleted", id: doc.id, projectId: doc.projectId });
-  await log(doc.projectId, actorOf(req), "doc.deleted", null, { title: doc.title });
-  return doc;
+  for (const id of res.deletedIds) broadcast({ type: "doc.deleted", id, projectId: res.doc.projectId });
+  await log(res.doc.projectId, actorOf(req), "doc.deleted", null, { title: res.doc.title });
+  return res.doc;
 });
 
 // ---- bảng trắng: trang, ảnh dán vào trang ----

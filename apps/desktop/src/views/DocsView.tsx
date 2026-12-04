@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import type { Doc, DocPatch, Project } from "@app/shared";
-import { IconDownload, IconPlus, IconTrash } from "../icons";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { DOC_MAX_DEPTH, type Doc, type DocPatch, type Project } from "@app/shared";
+import { IconChevron, IconDownload, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconTrash } from "../icons";
 import { Markdown, toggleTaskLine } from "../markdown";
 import { fmtDateTime } from "../ui";
 
@@ -42,63 +42,298 @@ const TEMPLATE = `# Mục đích
 - [ ] Bước 2
 `;
 
+function depthOf(docId: number, byId: Map<number, Doc>): number {
+  let d = 0;
+  let cur: number | null = docId;
+  const seen = new Set<number>();
+  while (cur != null && !seen.has(cur)) {
+    seen.add(cur);
+    d++;
+    cur = byId.get(cur)?.parentId ?? null;
+  }
+  return d;
+}
+
+function subtreeHeight(docId: number, childrenMap: Map<number | null, Doc[]>): number {
+  const kids = childrenMap.get(docId) ?? [];
+  if (!kids.length) return 1;
+  return 1 + Math.max(...kids.map((k) => subtreeHeight(k.id, childrenMap)));
+}
+
+function descendantsOf(docId: number, childrenMap: Map<number | null, Doc[]>): Set<number> {
+  const out = new Set<number>();
+  const stack = [...(childrenMap.get(docId) ?? [])];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (out.has(cur.id)) continue;
+    out.add(cur.id);
+    for (const k of childrenMap.get(cur.id) ?? []) stack.push(k);
+  }
+  return out;
+}
+
+function pathOf(docId: number, byId: Map<number, Doc>): Doc[] {
+  const chain: Doc[] = [];
+  let cur: number | null = docId;
+  const seen = new Set<number>();
+  while (cur != null && !seen.has(cur)) {
+    seen.add(cur);
+    const d = byId.get(cur);
+    if (!d) break;
+    chain.unshift(d);
+    cur = d.parentId ?? null;
+  }
+  return chain;
+}
+
 export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDelete, onLink, onFlash }: {
   project: Project; docs: Doc[]; me: string; focusId?: number | null;
-  onCreate: (title: string, body: string) => Promise<Doc | null>;
+  onCreate: (title: string, body: string, parentId?: number | null) => Promise<Doc | null>;
   onPatch: (id: number, p: DocPatch) => Promise<boolean>;
   onDelete: (id: number) => void;
   onLink: (url: string) => void;
   onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [selId, setSelId] = useState<number | null>(focusId ?? docs[0]?.id ?? null);
-  const [newTitle, setNewTitle] = useState<string | null>(null);
+  // Tạo mới ở gốc (parentId = null) hoặc tạo trang con dưới một mục cha cụ thể
+  const [creating, setCreating] = useState<{ parentId: number | null; title: string } | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
   const [q, setQ] = useState("");
-  const [createdId, setCreatedId] = useState<number | null>(null); // trang vừa tạo thì mở thẳng chế độ Sửa
+  const [createdId, setCreatedId] = useState<number | null>(null);
+
+  const byId = useMemo(() => new Map(docs.map((d) => [d.id, d])), [docs]);
+  const childrenMap = useMemo(() => {
+    const m = new Map<number | null, Doc[]>();
+    for (const d of docs) {
+      const pid = d.parentId != null && byId.has(d.parentId) ? d.parentId : null;
+      const arr = m.get(pid);
+      if (arr) arr.push(d);
+      else m.set(pid, [d]);
+    }
+    for (const arr of m.values()) arr.sort((a, b) => a.title.localeCompare(b.title, "vi") || a.id - b.id);
+    return m;
+  }, [docs, byId]);
+
   const sel = docs.find((d) => d.id === selId) ?? null;
   useEffect(() => { if (focusId != null) setSelId(focusId); }, [focusId]);
-  useEffect(() => { if (selId == null && docs.length) setSelId(docs[0].id); }, [docs, selId]);
-  const list = docs.filter((d) => !q.trim() || (d.title + " " + d.body).toLowerCase().includes(q.trim().toLowerCase()));
+  useEffect(() => {
+    if (selId == null && docs.length) setSelId(docs[0].id);
+    else if (selId != null && !byId.has(selId)) setSelId(docs[0]?.id ?? null);
+  }, [docs, selId, byId]);
+
+  // Lọc theo từ khóa: giữ lại các trang khớp VÀ toàn bộ đường dẫn cha của nó.
+  const query = q.trim().toLowerCase();
+  const visibleIds = useMemo(() => {
+    if (!query) return null;
+    const keep = new Set<number>();
+    for (const d of docs) {
+      if ((d.title + " " + d.body).toLowerCase().includes(query)) {
+        for (const anc of pathOf(d.id, byId)) keep.add(anc.id);
+      }
+    }
+    return keep;
+  }, [docs, query, byId]);
 
   const create = async () => {
-    const t = newTitle?.trim();
-    if (!t) return;
-    const d = await onCreate(t, TEMPLATE);
-    if (d) { setNewTitle(null); setCreatedId(d.id); setSelId(d.id); }
+    const t = creating?.title.trim();
+    if (!t || !creating) return;
+    const pid = creating.parentId;
+    const d = await onCreate(t, TEMPLATE, pid);
+    if (d) {
+      setCreating(null);
+      setCreatedId(d.id);
+      setSelId(d.id);
+      if (pid != null) setCollapsed((c) => ({ ...c, [pid]: false }));
+    }
   };
+
+  const openCreateChild = (parentId: number | null) => {
+    if (parentId != null) setCollapsed((c) => ({ ...c, [parentId]: false }));
+    setCreating({ parentId, title: "" });
+  };
+
+  const renderTree = (parentId: number | null, level: number) => {
+    const items = (childrenMap.get(parentId) ?? []).filter((d) => !visibleIds || visibleIds.has(d.id));
+    return (
+      <>
+        {items.map((d) => {
+          const kids = (childrenMap.get(d.id) ?? []).filter((k) => !visibleIds || visibleIds.has(k.id));
+          const hasKids = (childrenMap.get(d.id)?.length ?? 0) > 0;
+          const isOpen = query ? true : !collapsed[d.id];
+          const canAddChild = level < DOC_MAX_DEPTH;
+          const isSel = d.id === selId;
+          return (
+            <div key={d.id} className="dtree-node">
+              <div
+                className={`ditem dtree-row click ${isSel ? "on" : ""}`}
+                style={{ paddingLeft: 8 + (level - 1) * 16 }}
+                onClick={() => setSelId(d.id)}
+              >
+                {hasKids ? (
+                  <button
+                    type="button"
+                    className={`chev dtree-chev ${isOpen ? "open" : ""}`}
+                    aria-label={isOpen ? "Thu gọn" : "Mở rộng"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCollapsed((c) => ({ ...c, [d.id]: !c[d.id] }));
+                    }}
+                  >
+                    <IconChevron size={11} />
+                  </button>
+                ) : (
+                  <span className="dtree-spacer" />
+                )}
+                {hasKids ? (
+                  isOpen ? <IconFolderOpen size={14} className="dtree-ico folder" /> : <IconFolder size={14} className="dtree-ico folder" />
+                ) : (
+                  <IconFileText size={13} className="dtree-ico" />
+                )}
+                <div className="dtree-meta grow">
+                  <div className="ell" style={{ fontWeight: isSel ? 600 : 500 }} title={d.title}>{d.title}</div>
+                  {level === 1 && <div className="muted sm num">{d.updatedBy} · {fmtDateTime(d.updatedAt)}</div>}
+                </div>
+                {canAddChild && (
+                  <button
+                    type="button"
+                    className="dtree-add"
+                    title={`Thêm trang con cấp ${level + 1} trong "${d.title}"`}
+                    aria-label={`Thêm trang con trong ${d.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openCreateChild(d.id);
+                    }}
+                  >
+                    <IconPlus size={12} />
+                  </button>
+                )}
+              </div>
+
+              {creating && creating.parentId === d.id && (
+                <div className="dtree-new" style={{ paddingLeft: 12 + level * 16 }}>
+                  <input
+                    className="inp"
+                    autoFocus
+                    value={creating.title}
+                    placeholder={`Tên trang con cấp ${level + 1}…`}
+                    onChange={(e) => setCreating({ ...creating, title: e.target.value })}
+                    onBlur={() => !creating.title.trim() && setCreating(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void create();
+                      if (e.key === "Escape") setCreating(null);
+                    }}
+                  />
+                </div>
+              )}
+
+              {kids.length > 0 && isOpen && (
+                <div className="dtree-kids">{renderTree(d.id, level + 1)}</div>
+              )}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  const selPath = sel ? pathOf(sel.id, byId) : [];
+  const selDescCount = sel ? descendantsOf(sel.id, childrenMap).size : 0;
+  // Danh sách mục cha hợp lệ cho trang đang chọn (không tạo vòng lặp và tổng độ sâu <= 3)
+  const parentOptions = useMemo(() => {
+    if (!sel) return [];
+    const desc = descendantsOf(sel.id, childrenMap);
+    const myHeight = subtreeHeight(sel.id, childrenMap);
+    const opts: Array<{ id: number; label: string }> = [];
+    const walk = (pid: number | null, prefix: string) => {
+      for (const d of childrenMap.get(pid) ?? []) {
+        if (d.id === sel.id || desc.has(d.id)) continue;
+        const dep = depthOf(d.id, byId);
+        if (dep + myHeight <= DOC_MAX_DEPTH) {
+          opts.push({ id: d.id, label: prefix ? `${prefix} / ${d.title}` : d.title });
+        }
+        walk(d.id, prefix ? `${prefix} / ${d.title}` : d.title);
+      }
+    };
+    walk(null, "");
+    return opts;
+  }, [sel, childrenMap, byId]);
 
   return (
     <>
-      <div className="crumb"><span>{project.name}</span><span>/</span><b>Tài liệu</b></div>
+      <div className="crumb">
+        <span>{project.name}</span><span>/</span><b>Tài liệu</b>
+        {selPath.map((node, idx) => (
+          <Fragment key={node.id}>
+            <span>/</span>
+            {idx < selPath.length - 1 ? (
+              <button className="link" style={{ padding: 0, fontSize: 12.5 }} onClick={() => setSelId(node.id)}>
+                {node.title}
+              </button>
+            ) : (
+              <b>{node.title}</b>
+            )}
+          </Fragment>
+        ))}
+      </div>
       <div className="split">
         <aside className="doclist">
           <div className="row" style={{ gap: 8 }}>
             <input className="inp grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Lọc tài liệu…" />
-            <button className="btnp" onClick={() => setNewTitle("")}><IconPlus size={15} />Mới</button>
+            <button className="btnp" onClick={() => openCreateChild(null)} title="Tạo mục tài liệu cấp 1">
+              <IconPlus size={15} />Mới
+            </button>
           </div>
-          {newTitle !== null && (
-            <input className="inp" autoFocus value={newTitle} placeholder="VD: Hướng dẫn lắp đặt"
-              onChange={(e) => setNewTitle(e.target.value)} onBlur={() => !newTitle.trim() && setNewTitle(null)}
-              onKeyDown={(e) => { if (e.key === "Enter") void create(); if (e.key === "Escape") setNewTitle(null); }} />
+          {creating && creating.parentId === null && (
+            <input
+              className="inp"
+              autoFocus
+              value={creating.title}
+              placeholder="VD: Cấu hình, Hướng dẫn lắp đặt…"
+              onChange={(e) => setCreating({ ...creating, title: e.target.value })}
+              onBlur={() => !creating.title.trim() && setCreating(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void create();
+                if (e.key === "Escape") setCreating(null);
+              }}
+            />
           )}
           <div className="dlist">
-            {list.map((d) => (
-              <div key={d.id} className={`ditem click ${d.id === selId ? "on" : ""}`} onClick={() => setSelId(d.id)}>
-                <div className="wrap" style={{ fontWeight: d.id === selId ? 600 : 500 }}>{d.title}</div>
-                <div className="muted sm num">{d.updatedBy} · {fmtDateTime(d.updatedAt)}</div>
-              </div>
-            ))}
-            {!docs.length && newTitle === null && <div className="empty-row">Chưa có tài liệu</div>}
+            {renderTree(null, 1)}
+            {!docs.length && creating === null && <div className="empty-row">Chưa có tài liệu</div>}
+            {docs.length > 0 && visibleIds && visibleIds.size === 0 && <div className="empty-row">Không thấy tài liệu phù hợp</div>}
           </div>
         </aside>
-        {sel ? <DocEditor key={sel.id} doc={sel} me={me} fresh={sel.id === createdId} onPatch={(p) => onPatch(sel.id, p)} onDelete={() => { onDelete(sel.id); setSelId(null); }} onLink={onLink} onFlash={onFlash} />
-          : <div className="docpane"><div className="empty">Chọn hoặc tạo một tài liệu</div></div>}
+        {sel ? (
+          <DocEditor
+            key={sel.id}
+            doc={sel}
+            level={depthOf(sel.id, byId)}
+            descCount={selDescCount}
+            parentOptions={parentOptions}
+            me={me}
+            fresh={sel.id === createdId}
+            onPatch={(p) => onPatch(sel.id, p)}
+            onDelete={() => { onDelete(sel.id); setSelId(null); }}
+            onAddChild={depthOf(sel.id, byId) < DOC_MAX_DEPTH ? () => openCreateChild(sel.id) : undefined}
+            onLink={onLink}
+            onFlash={onFlash}
+          />
+        ) : (
+          <div className="docpane"><div className="empty">Chọn hoặc tạo một tài liệu</div></div>
+        )}
       </div>
     </>
   );
 }
 
-function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink, onFlash }: {
-  doc: Doc; me: string; fresh: boolean; onPatch: (p: DocPatch) => Promise<boolean>; onDelete: () => void; onLink: (url: string) => void;
+function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, onDelete, onAddChild, onLink, onFlash }: {
+  doc: Doc; level: number; descCount: number;
+  parentOptions: Array<{ id: number; label: string }>;
+  me: string; fresh: boolean;
+  onPatch: (p: DocPatch) => Promise<boolean>;
+  onDelete: () => void;
+  onAddChild?: () => void;
+  onLink: (url: string) => void;
   onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [mode, setMode] = useState<"view" | "edit">(fresh || !doc.body.trim() ? "edit" : "view");
@@ -122,13 +357,13 @@ function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink, onFlash }: {
   const change = (v: string) => {
     setBody(v); setState("dirty");
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void save({ body: v }), 1200); // gõ xong 1,2 s thì tự lưu
+    timer.current = window.setTimeout(() => void save({ body: v }), 1200);
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   return (
     <div className="docpane">
-      <div className="row" style={{ gap: 10 }}>
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         <input className="dtitle grow" value={title} onChange={(e) => setTitle(e.target.value)}
           onBlur={() => title.trim() && title.trim() !== doc.title && void save({ title: title.trim() })}
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />
@@ -136,6 +371,11 @@ function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink, onFlash }: {
           <div className={`click ${mode === "view" ? "on" : ""}`} onClick={() => { if (state === "dirty") void save({ body }); setMode("view"); }}>Xem</div>
           <div className={`click ${mode === "edit" ? "on" : ""}`} onClick={() => setMode("edit")}>Sửa</div>
         </div>
+        {onAddChild && (
+          <button className="btn2" onClick={onAddChild} title={`Tạo trang con cấp ${level + 1} trong mục này`}>
+            <IconPlus size={14} />Trang con
+          </button>
+        )}
         <button
           className="btn2"
           title="Xuất tài liệu ra file Markdown (.md)"
@@ -147,12 +387,39 @@ function DocEditor({ doc, me, fresh, onPatch, onDelete, onLink, onFlash }: {
           <IconDownload size={14} />Xuất .md
         </button>
         {confirmDel
-          ? <><button className="btnbad" onClick={onDelete}>Xác nhận xóa</button><button className="btn2" onClick={() => setConfirmDel(false)}>Hủy</button></>
+          ? (
+            <>
+              <button className="btnbad" onClick={onDelete}>
+                {descCount > 0 ? `Xóa (+${descCount} trang con)` : "Xác nhận xóa"}
+              </button>
+              <button className="btn2" onClick={() => setConfirmDel(false)}>Hủy</button>
+            </>
+          )
           : <button className="btn2" onClick={() => setConfirmDel(true)}><IconTrash size={14} />Xóa</button>}
       </div>
-      <div className="muted sm num">
-        {state === "saving" ? "Đang lưu…" : state === "dirty" ? "Chưa lưu" : `Đã lưu · ${doc.updatedBy} sửa lúc ${fmtDateTime(doc.updatedAt)}`}
-        {otherEdited && <b style={{ color: "var(--warn)" }}> · {doc.updatedBy} vừa sửa trang này, bản của bạn sẽ ghi đè khi lưu</b>}
+      <div className="row doc-meta-row">
+        <span className="tag">Cấp {level}/{DOC_MAX_DEPTH}</span>
+        <label className="doc-parent-pick">
+          <span className="muted sm">Mục cha:</span>
+          <select
+            className="code-sel"
+            value={doc.parentId ?? ""}
+            aria-label="Chọn mục cha"
+            onChange={(e) => {
+              const v = e.target.value ? Number(e.target.value) : null;
+              if (v !== doc.parentId) void save({ parentId: v });
+            }}
+          >
+            <option value="">Cấp 1 (gốc)</option>
+            {parentOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>{opt.label}</option>
+            ))}
+          </select>
+        </label>
+        <div className="muted sm num grow" style={{ textAlign: "right" }}>
+          {state === "saving" ? "Đang lưu…" : state === "dirty" ? "Chưa lưu" : `Đã lưu · ${doc.updatedBy} sửa lúc ${fmtDateTime(doc.updatedAt)}`}
+          {otherEdited && <b style={{ color: "var(--warn)" }}> · {doc.updatedBy} vừa sửa trang này</b>}
+        </div>
       </div>
       {mode === "edit" ? (
         <textarea className="inp mdedit" value={body} onChange={(e) => change(e.target.value)} onBlur={() => state === "dirty" && void save({ body })}
