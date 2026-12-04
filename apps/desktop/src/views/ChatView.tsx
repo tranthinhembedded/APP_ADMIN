@@ -1,7 +1,7 @@
 // Chat kênh chung của dự án — bố cục kiểu Zalo (người khác trái, mình phải) trong hệ màu Obsidian Violet Neon.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CHAT_MAX_LEN, STATUS_LABEL, type ChatMessage, type Issue, type Project } from "@app/shared";
-import { IconChat, IconClose, IconReply, IconSend, IconTrash } from "../icons";
+import { CHAT_MAX_LEN, STATUS_LABEL, type ChatMessage, type Issue, type Member, type Project } from "@app/shared";
+import { IconChat, IconClose, IconReply, IconSend, IconTrash, IconUserPlus, IconUsers } from "../icons";
 import { STATUS_PILL, avatarStyle, dayLabel, fmtTime, initials } from "../ui";
 
 /** Kiểu tin tối thiểu dùng chung giữa chat dự án và trò chuyện nhóm/cá nhân. */
@@ -193,17 +193,63 @@ export function ChatThread({ messages, hasMore, me, placeholder, showSender = tr
   );
 }
 
-export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, onSend, onDelete, onOpenIssue }: {
+export function ChatView({
+  project, messages, hasMore, me, issues, allMembers, onlineUsers,
+  onLoadMore, onSend, onDelete, onOpenIssue, onAddMember, onCreateGroup, onStartDirect,
+}: {
   project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; issues: Issue[];
+  allMembers: Member[]; onlineUsers: Set<string>;
   onLoadMore: () => Promise<void>; onSend: (body: string, replyToId: number | null) => Promise<boolean>;
   onDelete: (id: number) => void; onOpenIssue: (id: number) => void;
+  onAddMember: (name: string) => Promise<string | null>;
+  onCreateGroup: () => void;
+  onStartDirect: (person: string) => Promise<void>;
 }) {
-  // Thành viên trong kênh và các việc được nhắc gần đây (từ dữ liệu đang có).
+  const [adding, setAdding] = useState(false);
+  const [memberDraft, setMemberDraft] = useState("");
+  const [addBusy, setAddBusy] = useState(false);
+  const [addErr, setAddErr] = useState<string | null>(null);
+  const addInputRef = useRef<HTMLInputElement>(null);
+
+  // Thành viên trong kênh: gộp toàn bộ thành viên trạm chủ + người đã nhắn + chính mình, ưu tiên người đang online.
   const members = useMemo(() => {
     const seen = new Set<string>([me]);
-    for (let i = messages.length - 1; i >= 0; i--) seen.add(messages[i].sender);
-    return Array.from(seen).filter(Boolean);
-  }, [messages, me]);
+    for (const m of allMembers) if (m.name) seen.add(m.name);
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].sender) seen.add(messages[i].sender);
+    return Array.from(seen).filter(Boolean).sort((a, b) => {
+      if (a === me) return -1;
+      if (b === me) return 1;
+      const ao = onlineUsers.has(a) ? 1 : 0;
+      const bo = onlineUsers.has(b) ? 1 : 0;
+      return bo - ao || a.toLowerCase().localeCompare(b.toLowerCase());
+    });
+  }, [allMembers, messages, me, onlineUsers]);
+
+  const onlineCount = useMemo(
+    () => members.filter((n) => n === me || onlineUsers.has(n)).length,
+    [members, me, onlineUsers],
+  );
+
+  const openAdd = () => {
+    setAddErr(null);
+    setAdding(true);
+    window.setTimeout(() => addInputRef.current?.focus(), 20);
+  };
+
+  const submitAdd = async () => {
+    const name = memberDraft.trim().replace(/\s+/g, " ");
+    if (!name || addBusy) return;
+    setAddBusy(true);
+    setAddErr(null);
+    const e = await onAddMember(name);
+    setAddBusy(false);
+    if (e) {
+      setAddErr(e);
+    } else {
+      setMemberDraft("");
+      setAdding(false);
+    }
+  };
 
   const mentionedIssues = useMemo(() => {
     const re = new RegExp(`\\b(${project.key}-\\d+)\\b`, "g");
@@ -218,7 +264,19 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
     <>
       <div className="crumb"><span>{project.name}</span><span>/</span><b>Chat</b></div>
       <div className="ph">
-        <div><h2>Chat</h2><div className="muted num">{messages.length}{hasMore ? "+" : ""} tin nhắn</div></div>
+        <div>
+          <h2>Chat</h2>
+          <div className="muted num">
+            {messages.length}{hasMore ? "+" : ""} tin nhắn · {members.length} thành viên ({onlineCount} đang online)
+          </div>
+        </div>
+        <div className="grow" />
+        <button className="btn2" onClick={openAdd}>
+          <IconUserPlus size={14} />Thêm thành viên
+        </button>
+        <button className="btnp" onClick={onCreateGroup}>
+          <IconUsers size={14} />Tạo nhóm mới
+        </button>
       </div>
       <div className="chat-grid">
         <div className="chat">
@@ -238,14 +296,62 @@ export function ChatView({ project, messages, hasMore, me, issues, onLoadMore, o
 
         <aside className="chat-aside">
           <div className="dcard">
-            <h4>Thành viên nhóm</h4>
-            <div className="chat-members">
-              {members.map((name) => (
-                <div key={name} className="chat-mem">
-                  <span className="av sm" style={avatarStyle(name)}>{initials(name)}</span>
-                  <span className="ell grow">{name}{name === me ? " (bạn)" : ""}</span>
+            <div className="row">
+              <h4 className="grow">Thành viên nhóm ({members.length})</h4>
+              <button className="link sm" onClick={() => (adding ? setAdding(false) : openAdd())}>
+                <IconUserPlus size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                {adding ? "Đóng" : "Thêm"}
+              </button>
+            </div>
+
+            {adding && (
+              <div className="grp-picker">
+                <input
+                  ref={addInputRef}
+                  className="inp"
+                  value={memberDraft}
+                  maxLength={60}
+                  placeholder="Nhập tên thành viên…"
+                  onChange={(e) => { setMemberDraft(e.target.value); setAddErr(null); }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void submitAdd();
+                    if (e.key === "Escape") { setAdding(false); setAddErr(null); }
+                  }}
+                />
+                {addErr && <div className="gerr">{addErr}</div>}
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btnp chat-smbtn grow" disabled={addBusy || !memberDraft.trim()} onClick={() => void submitAdd()}>
+                    {addBusy ? "Đang thêm…" : "Thêm thành viên"}
+                  </button>
+                  <button className="btn2 chat-smbtn" disabled={addBusy} onClick={() => { setAdding(false); setAddErr(null); }}>Hủy</button>
                 </div>
-              ))}
+              </div>
+            )}
+
+            <div className="chat-members">
+              {members.map((name) => {
+                const isMe = name === me;
+                const isOn = isMe || onlineUsers.has(name);
+                return (
+                  <div key={name} className="chat-mem">
+                    <span className="chat-avwrap">
+                      <span className="av sm" style={avatarStyle(name)}>{initials(name)}</span>
+                      <i className={`chat-presence ${isOn ? "on" : ""}`} />
+                    </span>
+                    <span className="ell grow">{name}{isMe ? " (bạn)" : ""}</span>
+                    {!isMe && (
+                      <button
+                        type="button"
+                        className="link sm chat-dm-btn"
+                        title={`Nhắn riêng với ${name}`}
+                        onClick={() => void onStartDirect(name)}
+                      >
+                        Nhắn
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
           {mentionedIssues.length > 0 && (

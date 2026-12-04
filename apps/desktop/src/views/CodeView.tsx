@@ -454,6 +454,7 @@ export function CodeView({
   const [commitsMore, setCommitsMore] = useState(false);
   const [allBranches, setAllBranches] = useState(true);
   const [filterByFile, setFilterByFile] = useState(false);
+  const [codeMode, setCodeMode] = useState<"files" | "graph">(() => (focus?.commitSha ? "graph" : "files"));
   const [histExpanded, setHistExpanded] = useState(() => Boolean(focus?.commitSha));
   const [selectedSha, setSelectedSha] = useState<string | null>(() => focus?.commitSha ?? null);
   const [commitDetail, setCommitDetail] = useState<CommitDetail | null>(null);
@@ -923,6 +924,17 @@ export function CodeView({
 
         <div className="grow" />
 
+        {!activeRepo.empty && (
+          <div className="seg" style={{ fontSize: 12, padding: 2 }}>
+            <div className={`click ${codeMode === "files" ? "on" : ""}`} style={{ padding: "3px 10px" }} onClick={() => setCodeMode("files")}>
+              <IconFolder size={13} />Tệp
+            </div>
+            <div className={`click ${codeMode === "graph" ? "on" : ""}`} style={{ padding: "3px 10px" }} onClick={() => { setCodeMode("graph"); setAllBranches(true); setFilterByFile(false); }}>
+              <IconGitBranch size={13} />Đồ thị nhánh
+            </div>
+          </div>
+        )}
+
         <button className="btn2 chat-smbtn" disabled={!canEditNow} onClick={() => setCreateOpen(true)}>
           <IconPlus size={13} />Repo mới
         </button>
@@ -987,8 +999,9 @@ export function CodeView({
           </div>
         </div>
       ) : (
-        /* Bố cục kiểu IDE: Trên = Cây file + Xem file; Dưới = Ô Lịch sử commit luôn thấy */
-        <div className="code-shell">
+        /* Bố cục kiểu IDE (Tệp) hoặc kiểu SourceTree (Đồ thị nhánh toàn màn hình) */
+        <div className={`code-shell ${codeMode === "graph" ? "graph-mode" : ""}`}>
+          {codeMode === "files" && (
           <div className={`code-top ${histExpanded ? "compact" : ""}`}>
             {/* Cây thư mục bên trái */}
             <aside className="code-tree">
@@ -1118,9 +1131,60 @@ export function CodeView({
               </div>
             </section>
           </div>
+          )}
+
+          {/* Chế độ Đồ thị nhánh (SourceTree): cột trái Nhánh/Tag + đồ thị commit toàn chiều cao */}
+          <div className={`code-graph-layout ${codeMode === "graph" ? "full" : ""}`}>
+            {codeMode === "graph" && (
+              <aside className="code-ref-side">
+                <div className="code-ref-sec">LỊCH SỬ</div>
+                <button
+                  type="button"
+                  className={`code-ref-it ${allBranches ? "on" : ""}`}
+                  onClick={() => { setAllBranches(true); setFilterByFile(false); }}
+                >
+                  <IconHistory size={13} />
+                  <span className="ell grow">Tất cả nhánh</span>
+                  <span className="muted sm num">{branches.length}</span>
+                </button>
+
+                <div className="code-ref-sec">NHÁNH ({branches.length})</div>
+                {branches.map((b) => (
+                  <button
+                    key={b.name}
+                    type="button"
+                    className={`code-ref-it ${!allBranches && currentRef === b.name ? "on" : ""}`}
+                    onClick={() => { setActiveRef(b.name); setAllBranches(false); setFilterByFile(false); }}
+                    title={`${b.name} · ${b.subject}`}
+                  >
+                    <IconGitBranch size={13} style={{ color: b.isDefault ? "var(--tech)" : "var(--lav)" }} />
+                    <span className="ell grow">{b.name}</span>
+                    {b.isDefault && <span className="tag" style={{ fontSize: 10 }}>mặc định</span>}
+                  </button>
+                ))}
+
+                {tags.length > 0 && (
+                  <>
+                    <div className="code-ref-sec">TAG ({tags.length})</div>
+                    {tags.map((t) => (
+                      <button
+                        key={t.name}
+                        type="button"
+                        className={`code-ref-it ${!allBranches && currentRef === t.name ? "on" : ""}`}
+                        onClick={() => { setActiveRef(t.name); setAllBranches(false); setFilterByFile(false); }}
+                        title={t.subject}
+                      >
+                        <IconTag size={12} style={{ color: "var(--warn)" }} />
+                        <span className="ell grow">{t.name}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </aside>
+            )}
 
           {/* Ô Lịch sử commit luôn thấy được */}
-          <section className={`code-hist ${selectedSha ? "has-det" : ""} ${histExpanded ? "expanded" : ""}`}>
+          <section className={`code-hist ${selectedSha ? "has-det" : ""} ${histExpanded ? "expanded" : ""} ${codeMode === "graph" ? "full" : ""}`}>
             <div className="code-hist-hd">
               <b><IconHistory size={14} style={{ color: "var(--tech)" }} />Lịch sử commit</b>
               <span className="muted sm num">{commits.length}{commitsMore ? "+" : ""}</span>
@@ -1234,6 +1298,7 @@ export function CodeView({
               )}
             </div>
           </section>
+          </div>
         </div>
       )}
 

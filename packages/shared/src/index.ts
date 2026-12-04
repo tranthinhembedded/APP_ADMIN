@@ -49,17 +49,19 @@ export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "
 export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,5}$/;
 export interface NewProject { key: string; name: string }
 
-// ---- Tài liệu dự án (kiểu Confluence, viết Markdown) ----
+// ---- Tài liệu dự án (kiểu Confluence, viết Markdown, tối đa 3 cấp) ----
+export const DOC_MAX_DEPTH = 3;
 export interface Doc {
   id: number;
   projectId: number;
+  parentId: number | null;
   title: string;
   body: string; // Markdown
   updatedBy: string;
   updatedAt: string;
   createdAt: string;
 }
-export type DocPatch = Partial<Pick<Doc, "title" | "body">>;
+export type DocPatch = Partial<Pick<Doc, "title" | "body" | "parentId">>;
 
 // ---- File: lưu ở thư mục Google Drive của trạm chủ ----
 export interface FileInfo {
@@ -506,6 +508,25 @@ export interface BackupInfo {
   error: string | null; // lỗi lần gần nhất, null = ổn
 }
 
+export const UPDATE_VERSION_HEADER = "x-update-version";
+export const UPDATE_NOTES_HEADER = "x-update-notes";
+export const MAX_UPDATE_MB = 250;
+
+/** Thông tin gói cài đặt bản mới được nạp trên máy trạm chủ để đẩy cập nhật từ xa. */
+export interface AppUpdateInfo {
+  version: string;
+  fileName: string;
+  size: number;
+  sha256: string;
+  notes: string;
+  publishedAt: string;
+}
+
+export interface UpdateStatus {
+  update: AppUpdateInfo | null;
+  hostVersion: string;
+}
+
 export interface HealthInfo {
   ok: true;
   version: string;
@@ -524,6 +545,7 @@ export type ServerEvent =
   | { type: "presence"; online: number; users?: string[] } // users: tên những người đang online
   | { type: "member.added"; member: Member }
   | { type: "google"; google: GoogleStatus }
+  | { type: "update.available"; update: AppUpdateInfo; force?: boolean }
   | { type: "issue.upserted"; issue: Issue }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
   | { type: "project.created"; project: Project }

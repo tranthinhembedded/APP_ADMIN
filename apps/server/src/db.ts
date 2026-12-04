@@ -234,6 +234,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX mails_author ON mails(project_id, author, updated_at DESC);
   `,
+  // 12: cây tài liệu 3 cấp (parent_id trỏ lên mục cha; xóa cha thì xóa theo các trang con)
+  `
+  ALTER TABLE docs ADD COLUMN parent_id INT REFERENCES docs(id) ON DELETE CASCADE;
+  CREATE INDEX docs_parent ON docs(project_id, parent_id);
+  `,
 ];
 
 export type Db = PGlite;

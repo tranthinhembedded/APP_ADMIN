@@ -3,21 +3,21 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type AppNotification, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
+  type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, hostServerExitCode, inTauri, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import { accountRows, attention, checkAccounts } from "./accounts";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
   IconActivity, IconBoard, IconChat, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMail, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUpload, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
@@ -36,6 +36,8 @@ import { NewConversationDialog } from "./views/NewConversation";
 import { NotificationBell } from "./views/NotificationBell";
 import { ReportView, sortMails } from "./views/ReportView";
 import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
+import { ImportKanbanModal } from "./views/ImportKanbanModal";
+import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
@@ -61,6 +63,22 @@ const VIEW_ICON: Record<View, ReactNode> = {
 /** Cập nhật danh sách theo id: có thì thay, chưa có thì thêm. */
 const upsert = <T extends { id: number }>(list: T[], x: T, front = false) =>
   list.some((y) => y.id === x.id) ? list.map((y) => (y.id === x.id ? x : y)) : front ? [x, ...list] : [...list, x];
+
+function parseSemver(v: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(v.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function isNewerVersion(remote: string, mine: string): boolean {
+  const r = parseSemver(remote);
+  const m = parseSemver(mine);
+  if (!r) return false;
+  if (!m) return true;
+  for (let i = 0; i < 3; i++) {
+    if (r[i] !== m[i]) return r[i] > m[i];
+  }
+  return false;
+}
 
 export default function App() {
   const [cfg, setCfg] = useState<MachineConfig | null>(loadConfig);
@@ -155,7 +173,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [selIssue, setSelIssue] = useState<number | null>(null);
   const selIssueRef = useRef<number | null>(selIssue);
   selIssueRef.current = selIssue;
-  // Thông báo cá nhân + tắt tiếng (lưu localStorage)
+  // Thông báo cá nhân + tắt tiếng + popup góc màn hình (lưu localStorage)
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [ringSeq, setRingSeq] = useState(0);
@@ -165,6 +183,31 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const toggleNotifyMuted = useCallback((muted: boolean) => {
     setNotifyMuted(muted);
     saveNotifyMuted(muted);
+  }, []);
+  const [notifyPopup, setNotifyPopup] = useState<boolean>(() => localStorage.getItem("app-admin.notify-popup") !== "0");
+  const notifyPopupRef = useRef(notifyPopup);
+  notifyPopupRef.current = notifyPopup;
+  const toggleNotifyPopup = useCallback((on: boolean) => {
+    setNotifyPopup(on);
+    localStorage.setItem("app-admin.notify-popup", on ? "1" : "0");
+  }, []);
+  const [popupQueue, setPopupQueue] = useState<AppNotification[]>([]);
+  const popupTimers = useRef<Map<number, number>>(new Map());
+  const dismissPopup = useCallback((id: number) => {
+    const t = popupTimers.current.get(id);
+    if (t) { window.clearTimeout(t); popupTimers.current.delete(id); }
+    setPopupQueue((q) => q.filter((x) => x.id !== id));
+  }, []);
+  const pushPopup = useCallback((n: AppNotification) => {
+    const oldT = popupTimers.current.get(n.id);
+    if (oldT) window.clearTimeout(oldT);
+    setPopupQueue((q) => [n, ...q.filter((x) => x.id !== n.id)].slice(0, 3));
+    const timerId = window.setTimeout(() => dismissPopup(n.id), 7000);
+    popupTimers.current.set(n.id, timerId);
+  }, [dismissPopup]);
+  useEffect(() => () => {
+    popupTimers.current.forEach((t) => window.clearTimeout(t));
+    popupTimers.current.clear();
   }, []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [myOnly, setMyOnly] = useState(false);
@@ -201,16 +244,19 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const activeConvIdRef = useRef<number | null>(null);
   activeConvIdRef.current = activeConvId;
-  const userNameRef = useRef(cfg.userName);
-  userNameRef.current = cfg.userName;
+  const meName = cfg.userName.trim();
+  const userNameRef = useRef(meName);
+  userNameRef.current = meName;
   const [convMessages, setConvMessages] = useState<ConversationMessage[]>([]);
   const [convMore, setConvMore] = useState(false);
-  const [newConvOpen, setNewConvOpen] = useState(false);
+  const [newConvMode, setNewConvMode] = useState<"direct" | "group" | null>(null);
   const convReqRef = useRef(0);
   const [filesDir, setFilesDir] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [addSignal, setAddSignal] = useState(0);
-  useEffect(() => setApiUser(cfg.userName), [cfg]);
+  setApiUser(meName);
+  useEffect(() => setApiUser(meName), [meName]);
   const project = projects.find((p) => p.key === active);
   // Sự kiện realtime chỉ nhận khi đúng dự án đang mở.
   const projectId = useRef<number | null>(null);
@@ -226,6 +272,23 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const [checkingAccounts, setCheckingAccounts] = useState(false);
   // Thành viên phải cùng phiên bản với trạm chủ, khác thì chỉ xem, không sửa.
   const [versionGap, setVersionGap] = useState<{ mine: string; host: string } | null>(null);
+  // Cập nhật từ xa qua trạm chủ.
+  const [myVersion, setMyVersion] = useState<string>(() => {
+    if (inTauri) return "";
+    try { return localStorage.getItem("app-admin.testVersion") || "dev"; } catch { return "dev"; }
+  });
+  const myVersionRef = useRef(myVersion);
+  myVersionRef.current = myVersion;
+  const [remoteUpdate, setRemoteUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateDismissedVer, setUpdateDismissedVer] = useState<string | null>(null);
+  const [updatingApp, setUpdatingApp] = useState(false);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    let cancelled = false;
+    void getVersion().then((v) => { if (!cancelled) setMyVersion(v); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -283,6 +346,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         if (next) setGoogle(next);
         setAccTick((t) => t + 1);
       });
+    }).catch(() => {});
+    getLatestUpdate(base).then((u) => {
+      if (!cancelled) setRemoteUpdate(u.update);
     }).catch(() => {});
     if (cfg.role !== "member" || !inTauri) return () => { cancelled = true; };
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
@@ -395,6 +461,33 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     }
     if (ev.type === "hello" || ev.type === "backup") setBackup(ev.backup);
     if (ev.type === "google") setGoogle(ev.google);
+    if (ev.type === "update.available") {
+      setRemoteUpdate(ev.update);
+      if (ev.force) {
+        setUpdateDismissedVer(null);
+        const cur = myVersionRef.current;
+        const need = cur === "dev" ? cfg.role === "member" : isNewerVersion(ev.update.version, cur);
+        if (need) {
+          if (!notifyMutedRef.current) playNotifySound();
+          const nowIso = new Date().toISOString();
+          if (notifyPopupRef.current) {
+            pushPopup({
+              id: -100001,
+              kind: "chat",
+              title: `Có bản cập nhật mới v${ev.update.version}`,
+              body: ev.update.notes || "Trạm chủ vừa phát lệnh cập nhật. Bấm Cập nhật ngay ở thanh trên để tự cài bản mới.",
+              actor: "Trạm chủ",
+              link: {},
+              count: 1,
+              read: false,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+          void osNotify(`APP ADMIN · Bản mới v${ev.update.version}`, ev.update.notes || "Mở app và bấm Cập nhật ngay.");
+        }
+      }
+    }
     if (ev.type === "issue.upserted") {
       setIssues((list) => {
         if (ev.issue.projectId !== projectId.current) return list;
@@ -436,6 +529,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
     }
     if (ev.type === "conversation.upserted") {
+      const existed = conversationsRef.current.some((c) => c.id === ev.conversation.id);
       setConversations((list) => {
         const prev = list.find((c) => c.id === ev.conversation.id);
         const merged: Conversation = {
@@ -443,20 +537,34 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           lastReadId: prev?.lastReadId ?? 0,
           unread: prev?.unread ?? 0,
         };
-        return sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        const next = sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        conversationsRef.current = next;
+        return next;
       });
+      if (!existed) {
+        setChatOpen(true);
+        if (activeRef.current) setCollapsed((c) => (c[activeRef.current!] ? { ...c, [activeRef.current!]: false } : c));
+      }
     }
     if (ev.type === "conversation.removed") {
-      setConversations((list) => list.filter((c) => c.id !== ev.id));
+      setConversations((list) => {
+        const next = list.filter((c) => c.id !== ev.id);
+        conversationsRef.current = next;
+        return next;
+      });
       if (activeConvIdRef.current === ev.id) {
         setActiveConvId(null);
         setConvMessages([]);
       }
     }
     if (ev.type === "conversation.read") {
-      setConversations((list) => list.map((c) => (
-        c.id === ev.id ? { ...c, lastReadId: Math.max(c.lastReadId, ev.lastReadId), unread: 0 } : c
-      )));
+      setConversations((list) => {
+        const next = list.map((c) => (
+          c.id === ev.id ? { ...c, lastReadId: Math.max(c.lastReadId, ev.lastReadId), unread: 0 } : c
+        ));
+        conversationsRef.current = next;
+        return next;
+      });
     }
     if (ev.type === "dm.added") {
       const m = ev.message;
@@ -466,19 +574,47 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         setConvMessages((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
         if (!isMine) markConvRead(m.conversationId, m.id);
       }
+      if (!isMine) {
+        setChatOpen(true);
+        if (activeRef.current) setCollapsed((c) => (c[activeRef.current!] ? { ...c, [activeRef.current!]: false } : c));
+      }
       if (!conversationsRef.current.some((c) => c.id === m.conversationId)) {
+        // Hiện ngay ở mục Cá nhân khi nhận tin lần đầu (trước cả khi tải xong /api/conversations).
+        if (!isMine) {
+          const tempConv: Conversation = {
+            id: m.conversationId,
+            kind: "direct",
+            name: "",
+            members: [userNameRef.current, m.sender],
+            createdBy: m.sender,
+            createdAt: m.createdAt,
+            lastMessage: { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt },
+            lastReadId: isOpen ? m.id : 0,
+            unread: isOpen ? 0 : 1,
+          };
+          setConversations((list) => {
+            if (list.some((c) => c.id === m.conversationId)) return list;
+            const next = sortConversations([tempConv, ...list]);
+            conversationsRef.current = next;
+            return next;
+          });
+        }
         void loadConversations();
       } else {
-        setConversations((list) => sortConversations(list.map((c) => {
-          if (c.id !== m.conversationId) return c;
-          const isNewer = m.id > (c.lastMessage?.id ?? 0);
-          const lastMessage = isNewer
-            ? { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }
-            : c.lastMessage;
-          const unread = isOpen || isMine ? 0 : (isNewer ? c.unread + 1 : c.unread);
-          const lastReadId = isOpen || isMine ? Math.max(c.lastReadId, m.id) : c.lastReadId;
-          return { ...c, lastMessage, unread, lastReadId };
-        })));
+        setConversations((list) => {
+          const next = sortConversations(list.map((c) => {
+            if (c.id !== m.conversationId) return c;
+            const isNewer = m.id > (c.lastMessage?.id ?? 0);
+            const lastMessage = isNewer
+              ? { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }
+              : c.lastMessage;
+            const unread = isOpen || isMine ? 0 : (isNewer ? c.unread + 1 : c.unread);
+            const lastReadId = isOpen || isMine ? Math.max(c.lastReadId, m.id) : c.lastReadId;
+            return { ...c, lastMessage, unread, lastReadId };
+          }));
+          conversationsRef.current = next;
+          return next;
+        });
       }
     }
     if (ev.type === "dm.deleted") {
@@ -525,7 +661,10 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         if (!n.read) {
           setRingSeq((s) => s + 1);
           if (!notifyMutedRef.current) playNotifySound();
-          if (isBg) void osNotify(n.title, n.body);
+          if (notifyPopupRef.current) {
+            pushPopup(n);
+            void osNotify(n.title, n.body);
+          }
         }
       }
     }
@@ -545,7 +684,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       void loadMembers();
       void loadNotifications();
     }
-  }), [base, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead]);
+  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead, pushPopup]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
   useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
@@ -609,6 +748,35 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       flash(`Không tạo được việc: ${(e as Error).message}`);
       return null;
     }
+  };
+  const importKanbanRows = async (
+    rows: ParsedKanbanRow[],
+    onProgress: (done: number, total: number) => void,
+  ): Promise<{ created: number; subtasks: number; failed: number }> => {
+    if (!active || !canEdit()) return { created: 0, subtasks: 0, failed: rows.length };
+    let created = 0;
+    let subtasks = 0;
+    let failed = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      try {
+        const it = await api<Issue>(base, `/api/projects/${active}/issues`, { method: "POST", body: r.issue });
+        let latest = it;
+        for (const text of r.subtasks) {
+          try {
+            await api<ChecklistItem>(base, `/api/issues/${it.id}/checklist`, { method: "POST", body: { text } });
+            subtasks++;
+            latest = { ...latest, checkTotal: latest.checkTotal + 1 };
+          } catch { /* bỏ qua việc con lỗi, giữ nguyên việc chính */ }
+        }
+        setIssues((l) => upsert(l, latest));
+        created++;
+      } catch {
+        failed++;
+      }
+      onProgress(i + 1, rows.length);
+    }
+    return { created, subtasks, failed };
   };
 
   // Mở chi tiết việc thì tải checklist; nối lại mạng thì tải lại cho chắc.
@@ -674,8 +842,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     flash(`Đã tạo dự án ${pr.key}`, true);
     return true;
   };
-  const createDoc = async (title: string, body: string) => {
-    const d = active ? await call<Doc>(`/api/projects/${active}/docs`, "POST", { title, body }) : null;
+  const createDoc = async (title: string, body: string, parentId: number | null = null) => {
+    const d = active ? await call<Doc>(`/api/projects/${active}/docs`, "POST", { title, body, parentId }) : null;
     if (d) setDocs((l) => upsert(l, d));
     return d;
   };
@@ -684,7 +852,19 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     if (d) setDocs((l) => upsert(l, d));
     return !!d;
   };
-  const deleteDoc = async (id: number) => { if (await call(`/api/docs/${id}`, "DELETE")) setDocs((l) => l.filter((x) => x.id !== id)); };
+  const deleteDoc = async (id: number) => {
+    if (await call(`/api/docs/${id}`, "DELETE")) {
+      setDocs((l) => {
+        const drop = new Set<number>([id]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const d of l) if (d.parentId != null && drop.has(d.parentId) && !drop.has(d.id)) { drop.add(d.id); grew = true; }
+        }
+        return l.filter((x) => !drop.has(x.id));
+      });
+    }
+  };
   const deleteFile = async (id: number) => { if (await call(`/api/files/${id}`, "DELETE")) setFiles((l) => l.filter((x) => x.id !== id)); };
   const createMeeting = async (m: NewMeeting) => {
     const r = active ? await call<MeetingResult>(`/api/projects/${active}/meetings`, "POST", m) : null;
@@ -744,6 +924,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setMessages((l) => l.filter((x) => x.id !== id).map((x) => (x.replyToId === id ? { ...x, replyToId: null, reply: null } : x)));
     }
   };
+  const addMember = async (name: string): Promise<string | null> => {
+    if (!canEdit()) return "Đang mất kết nối trạm chủ";
+    try {
+      const member = await api<Member>(base, "/api/members", { method: "POST", body: { name } });
+      setMembers((list) => {
+        const next = list.some((m) => m.name === member.name)
+          ? list.map((m) => (m.name === member.name ? member : m))
+          : [...list, member];
+        return next.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+      });
+      flash(`Đã thêm thành viên ${member.name}`, true);
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
   const createConversation = async (input: NewConversation): Promise<string | null> => {
     if (!canEdit()) return "Đang mất kết nối trạm chủ";
     try {
@@ -751,16 +947,26 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setConversations((list) => {
         const prev = list.find((c) => c.id === conv.id);
         const merged: Conversation = { ...conv, lastReadId: prev?.lastReadId ?? 0, unread: prev?.unread ?? 0 };
-        return sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        const next = sortConversations(prev ? list.map((c) => (c.id === merged.id ? merged : c)) : [merged, ...list]);
+        conversationsRef.current = next;
+        return next;
       });
       setChatOpen(true);
       setActiveConvId(conv.id);
       setView("chat");
-      setNewConvOpen(false);
+      setNewConvMode(null);
       return null;
     } catch (e) {
       return (e as Error).message;
     }
+  };
+  const startDirect = async (person: string) => {
+    if (!members.some((m) => m.name === person)) {
+      const addErr = await addMember(person);
+      if (addErr) { flash(addErr); return; }
+    }
+    const err = await createConversation({ kind: "direct", members: [person] });
+    if (err) flash(err);
   };
   const patchConversation = async (id: number, patch: ConversationPatch): Promise<string | null> => {
     if (!canEdit()) return "Đang mất kết nối trạm chủ";
@@ -896,6 +1102,29 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     ? `Chat · ${convTitle(activeConv, cfg.userName)}`
     : project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined;
 
+  const updateAvailable = Boolean(
+    remoteUpdate && myVersion && (myVersion === "dev" ? cfg.role === "member" : isNewerVersion(remoteUpdate.version, myVersion)),
+  );
+  const showUpdateBanner = Boolean(remoteUpdate && updateAvailable && updateDismissedVer !== remoteUpdate.version);
+
+  const triggerRemoteUpdate = async () => {
+    if (!remoteUpdate || updatingApp) return;
+    setUpdatingApp(true);
+    flash(`Đang tải v${remoteUpdate.version} từ trạm chủ và kiểm tra SHA-256…`, true);
+    try {
+      await installRemoteUpdate(base, remoteUpdate);
+      if (inTauri) {
+        flash("Đã xác thực bộ cài – app sẽ tự đóng, cài đặt và mở lại sau vài giây…", true);
+      } else {
+        flash(`Đã tải bộ cài ${remoteUpdate.fileName}`, true);
+        setUpdatingApp(false);
+      }
+    } catch (e) {
+      flash(`Cập nhật thất bại: ${(e as Error).message}`);
+      setUpdatingApp(false);
+    }
+  };
+
   return (
     <div className="frame">
       <TitleBar
@@ -944,8 +1173,33 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       />
       {alert && <div className="alert">{alert}</div>}
       {!alert && versionGap && (
-        <div className="alert warn">
-          Khác phiên bản trạm chủ: máy này {versionGap.mine} – trạm chủ {versionGap.host}. Cài bản mới nhất, trong lúc này chỉ xem.
+        <div className="alert warn upd-row">
+          <span>
+            Khác phiên bản trạm chủ: máy này {versionGap.mine} – trạm chủ {versionGap.host}. Cài bản mới nhất, trong lúc này chỉ xem.
+          </span>
+          {remoteUpdate && (remoteUpdate.version === versionGap.host || isNewerVersion(remoteUpdate.version, versionGap.mine)) && (
+            <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>
+              {updatingApp ? "Đang tải & cài đặt…" : `Cập nhật ngay lên v${remoteUpdate.version}`}
+            </button>
+          )}
+        </div>
+      )}
+      {!alert && !versionGap && showUpdateBanner && remoteUpdate && (
+        <div className="upd-bar" role="status">
+          <span className="upd-badge">Cập nhật mới</span>
+          <span className="upd-text ell">
+            <b>v{remoteUpdate.version}</b>
+            {remoteUpdate.notes ? ` — ${remoteUpdate.notes}` : " đã sẵn sàng trên trạm chủ (tự tải, kiểm SHA-256 và cài đặt)."}
+          </span>
+          <div className="grow" />
+          <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>
+            {updatingApp ? "Đang tải & cài đặt…" : "Cập nhật ngay"}
+          </button>
+          {!updatingApp && (
+            <button type="button" className="btn2 upd-btn" onClick={() => setUpdateDismissedVer(remoteUpdate.version)}>
+              Để sau
+            </button>
+          )}
         </div>
       )}
       <div className="body">
@@ -1042,7 +1296,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                                   <>
                                     <div className="chat-subsec">CÁ NHÂN</div>
                                     {directConvs.map((c) => {
-                                      const other = otherMember(c, cfg.userName);
+                                      const other = otherMember(c, meName);
                                       const isOn = onlineUsers.has(other);
                                       return (
                                         <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
@@ -1059,7 +1313,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                                   </>
                                 )}
 
-                                <button className="chat-newbtn" onClick={() => canEdit() && setNewConvOpen(true)}>
+                                <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
                                   <IconPlus size={12} />Cuộc trò chuyện mới
                                 </button>
                               </div>
@@ -1097,16 +1351,20 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           ) : project ? (
             view === "timeline" ? <TimelineView project={project} issues={visibleIssues} selected={selIssue} onSelect={setSelIssue}
                 onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} />
-            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={cfg.userName} issues={issues}
+            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} issues={issues}
+                allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
-                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }} />
+                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
+                onAddMember={addMember}
+                onCreateGroup={() => canEdit() && setNewConvMode("group")}
+                onStartDirect={startDirect} />
             : view === "code" ? <CodeView project={project} repos={repos} base={base} gitVersion={gitVersion}
                 isHost={cfg.role === "host"} lanIp={ip} tsIp={tsIp} issues={issues}
                 canEditNow={link === "online" && !versionGap} repoRev={repoRev} focus={focusCode}
                 onRepoCreated={(r) => setRepos((l) => upsert(l, r).sort((a, b) => a.name.localeCompare(b.name)))}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
                 onOpenExternal={open} onFlash={flash} />
-            : view === "docs" ? <DocsView project={project} docs={docs} me={cfg.userName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} />
+            : view === "docs" ? <DocsView project={project} docs={docs} me={meName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} onFlash={flash} />
             : view === "whiteboard" ? (
               <Suspense fallback={<div className="empty">Đang tải bảng trắng…</div>}>
                 <WhiteboardView
@@ -1142,7 +1400,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               />
             )
             : view === "activity" ? <ActivityView project={project} activity={activity} />
-            : <Board project={project} issues={visibleIssues} onMove={move} onCreate={create} selected={selIssue} onSelect={setSelIssue}
+            : <Board project={project} issues={visibleIssues} onMove={move} onCreate={create} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />
           ) : (
             <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => setNewProject(true)}><IconPlus size={17} />Thêm dự án đầu tiên</button> : "Đang kết nối trạm chủ…"}</div>
@@ -1171,14 +1429,25 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         <span>{online} máy đang mở</span>
       </div>
       {newProject && <NewProjectDialog taken={projects.map((p) => p.key)} onSubmit={createProject} onCancel={() => setNewProject(false)} />}
-      {newConvOpen && (
+      {importOpen && project && (
+        <ImportKanbanModal
+          project={project}
+          existingIssues={issues}
+          onImportRows={importKanbanRows}
+          onFlash={flash}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
+      {newConvMode && (
         <NewConversationDialog
           members={members}
           onlineUsers={onlineUsers}
-          me={cfg.userName}
+          me={meName}
+          initialMode={newConvMode}
           onRefreshMembers={loadMembers}
+          onAddMember={addMember}
           onSubmit={createConversation}
-          onCancel={() => setNewConvOpen(false)}
+          onCancel={() => setNewConvMode(null)}
         />
       )}
       {searchOpen && (
@@ -1213,11 +1482,68 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           onGoogleConfig={saveGoogleConfig}
           onGoogleConnect={connectGoogle}
           onGoogleDisconnect={disconnectGoogle}
+          isHost={cfg.role === "host"}
+          myVersion={myVersion}
+          remoteUpdate={remoteUpdate}
+          updateAvailable={updateAvailable}
+          updatingApp={updatingApp}
+          onInstallUpdate={triggerRemoteUpdate}
+          onRemoteUpdateChange={setRemoteUpdate}
           muted={notifyMuted}
           onToggleMuted={toggleNotifyMuted}
+          popupOn={notifyPopup}
+          onTogglePopup={toggleNotifyPopup}
+          onTestNotify={() => {
+            if (!notifyMuted) playNotifySound();
+            const nowIso = new Date().toISOString();
+            pushPopup({
+              id: -Date.now(),
+              kind: "chat",
+              title: "APP ADMIN · Thông báo thử",
+              body: "Popup thông báo góc màn hình đã hoạt động. Bấm vào để mở nhanh nội dung.",
+              actor: meName,
+              link: {},
+              count: 1,
+              read: false,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+            void osNotify("APP ADMIN", "Popup thông báo Windows đang hoạt động!");
+          }}
           onError={(m) => flash(m)}
           onOk={(m) => flash(m, true)}
         />
+      )}
+      {popupQueue.length > 0 && (
+        <div className="npop-stack" aria-live="polite">
+          {popupQueue.map((n) => (
+            <div
+              key={n.id}
+              className="npop click"
+              role="status"
+              onClick={() => {
+                dismissPopup(n.id);
+                if (n.id > 0) openNotification(n);
+              }}
+            >
+              <div className="npop-hd">
+                <span className="npop-logo">A</span>
+                <span className="npop-app">APP ADMIN</span>
+                <div className="grow" />
+                <button
+                  type="button"
+                  className="xbtn npop-x"
+                  aria-label="Đóng thông báo"
+                  onClick={(e) => { e.stopPropagation(); dismissPopup(n.id); }}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+              <div className="npop-title ell">{n.title}</div>
+              <div className="npop-body">{n.body}</div>
+            </div>
+          ))}
+        </div>
       )}
       {toast && <div className={`toast ${toast.ok ? "ok" : ""}`}>{toast.m}</div>}
     </div>
@@ -1226,9 +1552,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
 // ================= board =================
 
-function Board({ project, issues, onMove, onCreate, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
+function Board({ project, issues, onMove, onCreate, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
   project: Project; issues: Issue[];
-  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void;
+  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void; onImport: () => void;
   selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode; addSignal: number;
 }) {
   const [adding, setAdding] = useState(false);
@@ -1247,6 +1573,7 @@ function Board({ project, issues, onMove, onCreate, selected, onSelect, detail, 
         </div>
         <div className="grow" />
         {viewSwitch}
+        <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
         <button className="btnp" onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
       </div>
       <div className="split">
