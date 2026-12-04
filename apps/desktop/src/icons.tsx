@@ -165,3 +165,82 @@ export const IconSettings = (p: P) => (
 export const IconAt = (p: P) => (
   <Svg {...p}><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" /></Svg>
 );
+export const IconWhiteboard = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="13" rx="2" />
+    <path d="M8 21h8" />
+    <path d="M12 17v4" />
+    <path d="M7.5 12.5c1.5-2.5 3-2.5 4.5 0s3 2.5 4.5-1.5" />
+  </Svg>
+);
+export const IconStickyNote = (p: P) => (
+  <Svg {...p}>
+    <path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10l6-6V5a2 2 0 0 0-2-2z" />
+    <path d="M15 21v-6h6" />
+  </Svg>
+);
+export const IconShapes = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="3" width="8" height="8" rx="1.5" />
+    <circle cx="17" cy="7" r="4" />
+    <path d="M7 14l4.5 7h-9L7 14z" />
+    <path d="M17 14l4 3.5-4 3.5-4-3.5 4-3.5z" />
+  </Svg>
+);
+export const IconTaskArrow = (p: P) => (
+  <Svg {...p}>
+    <path d="M5 12h14" />
+    <path d="m13 6 6 6-6 6" />
+  </Svg>
+);
+export const IconMail = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m4 7 8 6 8-6" />
+  </Svg>
+);
+export const IconBold = (p: P) => (
+  <Svg {...p} strokeWidth={2.2}>
+    <path d="M7 5h6a3.5 3.5 0 0 1 0 7H7z" />
+    <path d="M7 12h7a3.5 3.5 0 0 1 0 7H7z" />
+  </Svg>
+);
+export const IconItalic = (p: P) => (
+  <Svg {...p} strokeWidth={2}>
+    <path d="M10 5h8" />
+    <path d="M6 19h8" />
+    <path d="M14 5 10 19" />
+  </Svg>
+);
+export const IconList = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 6h11" />
+    <path d="M9 12h11" />
+    <path d="M9 18h11" />
+    <circle cx="4.5" cy="6" r="1" fill="currentColor" stroke="none" />
+    <circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none" />
+    <circle cx="4.5" cy="18" r="1" fill="currentColor" stroke="none" />
+  </Svg>
+);
+export const IconTable = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M3 10h18" />
+    <path d="M3 15h18" />
+    <path d="M9 4v16" />
+  </Svg>
+);
+export const IconRefresh = (p: P) => (
+  <Svg {...p}>
+    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+    <path d="M21 3v6h-6" />
+  </Svg>
+);
+export const IconKey = (p: P) => (
+  <Svg {...p}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="m11 12 9-9" />
+    <path d="m17 6 3 3" />
+    <path d="m14 9 2 2" />
+  </Svg>
+);

@@ -103,6 +103,9 @@ export interface GoogleStatus {
   connected: boolean; // đã đăng nhập Google, có token
   email: string | null; // tài khoản đã kết nối
   error: string | null; // lỗi gần nhất khi gọi Google, null = ổn
+  connectedAt: string | null; // lúc kết nối (ISO); token cũ chưa ghi thì null
+  expiresAt: string | null; // Google báo hạn refresh token (app Google ở chế độ Testing: 7 ngày); null = không hết hạn
+  checkedAt: string | null; // lần cuối thử làm mới token với Google
 }
 /** OAuth client loại Desktop app tạo trong Google Cloud Console. */
 export interface GoogleClientConfig { clientId: string; clientSecret: string }
@@ -336,6 +339,140 @@ export interface AppNotification {
 }
 export interface NotificationList { items: AppNotification[]; unread: number }
 
+// ---- Bảng trắng: mỗi dự án có nhiều trang, mỗi trang là một cảnh Excalidraw ----
+export const BOARD_TITLE_MAX = 120;
+export const BOARD_MAX_ELEMENTS = 20000; // quá số này server từ chối thêm hình mới
+export const BOARD_IMAGE_MAX_MB = 10; // ảnh dán vào bảng
+/** Gửi cập nhật hình / con trỏ không dày hơn mức này (ms). */
+export const BOARD_SYNC_MS = 50;
+
+/**
+ * Một hình trên bảng: phần tử Excalidraw giữ nguyên. Server chỉ đọc id, version, versionNonce, isDeleted
+ * để chọn bản mới hơn khi hai người cùng sửa (version lớn hơn thắng; bằng nhau thì versionNonce nhỏ hơn thắng).
+ */
+export interface BoardElement {
+  id: string;
+  version: number;
+  versionNonce: number;
+  isDeleted?: boolean;
+  fileId?: string | null; // hình ảnh: id ảnh đã tải lên
+  [k: string]: unknown;
+}
+/** Thông tin một trang (không kèm hình), dùng cho cột danh sách trang. */
+export interface BoardInfo {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  title: string;
+  position: number; // thứ tự trong cột trang, nhỏ ở trên
+  elementCount: number; // số hình còn hiện (bỏ hình đã xóa)
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+/** Cả trang: thêm toàn bộ hình (kể cả hình đã xóa để đồng bộ) và id các ảnh đã có trên server. */
+export interface Board extends BoardInfo {
+  elements: BoardElement[];
+  files: string[];
+}
+export interface NewBoard { title: string }
+export interface BoardPatch { title?: string; position?: number }
+
+/** Máy gửi lên server qua WebSocket (cùng kết nối /ws). */
+export type ClientEvent =
+  | { type: "board.view"; boardId: number | null } // đang mở trang nào (null = rời bảng trắng)
+  | { type: "board.elements"; boardId: number; elements: BoardElement[] } // hình vừa đổi
+  | { type: "board.pointer"; boardId: number; x: number; y: number; button: "down" | "up" }; // con trỏ, tọa độ trên bảng
+
+// ---- Báo cáo dự án: app tự phân loại việc và lỗi theo kỳ, người soạn tự viết lời rồi gửi bằng Gmail của mình ----
+/** Một việc trong bảng báo cáo. */
+export interface ReportIssue {
+  key: string;
+  title: string;
+  status: IssueStatus;
+  assignee: string | null;
+  dueDate: string | null; // YYYY-MM-DD
+  doneAt: string | null; // lúc chuyển sang XONG (ISO), chỉ có ở nhóm done
+  overdue: boolean; // chưa xong mà đã qua hạn
+  checkDone: number;
+  checkTotal: number;
+}
+export interface ReportError {
+  key: string;
+  title: string;
+  severity: ErrorSeverity;
+  status: ErrorStatus;
+  issueKey: string | null;
+  reporter: string;
+  createdAt: string;
+  fixedAt: string | null;
+}
+/** Kết quả nút TỔNG HỢP: from/to là ngày (YYYY-MM-DD) theo giờ trạm chủ, tính cả hai đầu. */
+export interface ProjectReport {
+  projectKey: string;
+  projectName: string;
+  from: string;
+  to: string;
+  generatedAt: string;
+  done: ReportIssue[]; // chuyển sang XONG trong kỳ
+  doing: ReportIssue[]; // đang ở ĐANG LÀM hoặc CHỜ DUYỆT
+  todo: ReportIssue[]; // đang ở CẦN LÀM
+  errorsOpen: ReportError[]; // lỗi chưa xử lý (mọi thời điểm)
+  errorsFixed: ReportError[]; // lỗi xử lý xong trong kỳ
+}
+
+export const MAIL_SUBJECT_MAX = 200;
+export const MAIL_RECIPIENTS_MAX = 20;
+export const MAIL_BODY_MAX_KB = 512;
+export type MailStatus = "draft" | "sent";
+/** Thư báo cáo. Mỗi người chỉ thấy thư của mình (author = tên trong app). */
+export interface Mail {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  author: string;
+  status: MailStatus;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyHtml: string;
+  periodFrom: string | null;
+  periodTo: string | null;
+  fromEmail: string | null; // địa chỉ Gmail đã gửi (lúc gửi mới có)
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export type MailSummary = Omit<Mail, "bodyHtml">;
+export type MailPatch = Partial<Pick<Mail, "to" | "cc" | "subject" | "bodyHtml" | "periodFrom" | "periodTo">>;
+
+/**
+ * Gmail của từng người: token nằm trên máy người đó. Trạm chủ giữ OAuth client nên chỉ làm trung gian đổi mã
+ * và gửi thư, không lưu token.
+ */
+export interface GmailAccount {
+  email: string;
+  refreshToken: string;
+  connectedAt?: string; // ISO, server ghi lúc đổi mã
+  expiresAt?: string | null; // Google báo hạn refresh token (chế độ Testing: 7 ngày); null = không hết hạn
+}
+/**
+ * Kết quả thử làm mới token với Google (Cài đặt → Tài khoản → Kiểm tra).
+ * ok = token còn dùng được; reconnect = phải đăng nhập lại; ok=false, reconnect=false là lỗi mạng/cấu hình, chưa rõ.
+ */
+export interface AccountCheck {
+  ok: boolean;
+  reconnect: boolean;
+  email: string | null;
+  checkedAt: string;
+  expiresAt: string | null;
+  error: string | null;
+}
+/** Bước 1: app mở cổng nhận mã trên máy mình (redirect = http://127.0.0.1:<cổng>/) rồi xin link đăng nhập. */
+export interface GmailAuthStart { url: string; state: string }
+export interface MailSend { refreshToken: string }
+
 // ---- Nhật ký hoạt động: server tự ghi, không sửa được ----
 export type ActivityAction =
   | "issue.created" | "issue.moved" | "issue.updated"
@@ -343,7 +480,9 @@ export type ActivityAction =
   | "check.added" | "check.done" | "check.undone" | "check.removed"
   | "project.created" | "doc.created" | "doc.updated" | "doc.deleted"
   | "file.uploaded" | "file.deleted" | "meeting.created" | "meeting.updated" | "meeting.deleted"
-  | "repo.created" | "repo.pushed";
+  | "repo.created" | "repo.pushed"
+  | "board.created" | "board.renamed" | "board.deleted" | "board.edited"
+  | "report.sent";
 
 export interface Activity {
   id: number;
@@ -407,4 +546,14 @@ export type ServerEvent =
   | { type: "repo.upserted"; repo: Repo } // tạo, sửa mô tả, hoặc vừa có push
   // chỉ gửi tới người nhận: thông báo mới hoặc vừa gộp thêm (play âm thanh khi isNew/count tăng)
   | { type: "notification.upserted"; notification: AppNotification; unread: number }
-  | { type: "notification.read"; ids: number[] | "all"; unread: number }; // đã đọc trên máy này hoặc máy khác
+  | { type: "notification.read"; ids: number[] | "all"; unread: number } // đã đọc trên máy này hoặc máy khác
+  // Bảng trắng: danh sách trang gửi mọi máy; hình, con trỏ, người đang xem chỉ gửi tới máy đang mở trang đó.
+  | { type: "board.upserted"; board: BoardInfo } // tạo, đổi tên, đổi thứ tự
+  | { type: "board.deleted"; id: number; projectId: number }
+  | { type: "board.elements"; boardId: number; elements: BoardElement[]; by: string } // không gửi lại máy vừa gửi
+  | { type: "board.pointer"; boardId: number; user: string; x: number; y: number; button: "down" | "up" }
+  | { type: "board.viewers"; boardId: number; users: string[] } // ai đang mở trang này
+  | { type: "board.rejected"; boardId: number; reason: string } // VD quá số hình: máy gửi tải lại trang
+  // Thư báo cáo: chỉ gửi tới máy của người soạn.
+  | { type: "mail.upserted"; mail: MailSummary }
+  | { type: "mail.deleted"; id: number; projectId: number };

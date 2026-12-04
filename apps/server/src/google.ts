@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { GoogleClientConfig, GoogleStatus } from "@app/shared";
+import { refreshExpiry } from "./gmail.js";
 
 // Đổi được qua biến môi trường để chạy thử với server Google giả.
 const AUTH_URL = process.env.APP_GOOGLE_AUTH_URL ?? "https://accounts.google.com/o/oauth2/v2/auth";
@@ -17,14 +18,17 @@ const MEET_SCOPE = "https://www.googleapis.com/auth/meetings.space.created";
 const SCOPES = `openid email ${MEET_SCOPE}`;
 const TIMEOUT = 15_000;
 
-interface Token { refreshToken: string; accessToken: string; expiresAt: number; email: string | null }
+interface Token {
+  refreshToken: string; accessToken: string; expiresAt: number; email: string | null;
+  connectedAt?: string; refreshExpiresAt?: string | null; checkedAt?: string; // token cũ (trước v0.9) không có
+}
 
 const b64url = (b: Buffer) => b.toString("base64url");
 
 export class GoogleError extends Error {}
 
 export class Google {
-  status: GoogleStatus = { configured: false, connected: false, email: null, error: null };
+  status: GoogleStatus = { configured: false, connected: false, email: null, error: null, connectedAt: null, expiresAt: null, checkedAt: null };
   private token: Token | null = null;
   private pending = new Map<string, { verifier: string; redirect: string; at: number }>();
 
@@ -52,6 +56,8 @@ export class Google {
     }
     return null;
   }
+  /** OAuth client cho phần Gmail của từng người (chỉ dùng trong server, không trả ra app). */
+  clientConfig(): GoogleClientConfig | null { return this.client(); }
   saveClient(c: GoogleClientConfig) {
     const old = this.client();
     this.writeJson("config.json", c);
@@ -63,7 +69,11 @@ export class Google {
   /** Trạng thái đọc lại từ đĩa (người dùng có thể tự bỏ/xóa file client_secret trong thư mục). */
   current(): GoogleStatus { this.refreshStatus(); return this.status; }
   private refreshStatus() {
-    this.status = { ...this.status, configured: !!this.client(), connected: !!this.token, email: this.token?.email ?? null };
+    const t = this.token;
+    this.status = {
+      ...this.status, configured: !!this.client(), connected: !!t, email: t?.email ?? null,
+      connectedAt: t?.connectedAt ?? null, expiresAt: t?.refreshExpiresAt ?? null, checkedAt: t?.checkedAt ?? null,
+    };
   }
   private setError(error: string | null) {
     this.refreshStatus();
@@ -113,7 +123,7 @@ export class Google {
     }
     this.token = {
       refreshToken: t.refresh_token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000,
-      email: emailOf(t.id_token),
+      email: emailOf(t.id_token), connectedAt: new Date().toISOString(), refreshExpiresAt: refreshExpiry(t),
     };
     this.writeJson("token.json", this.token);
     this.setError(null);
@@ -144,6 +154,7 @@ export class Google {
     } catch { throw new GoogleError("Không kết nối được Google – kiểm tra mạng trạm chủ"); }
     const j = await r.json().catch(() => ({})) as {
       access_token?: string; expires_in?: number; refresh_token?: string; id_token?: string; scope?: string; error?: string; error_description?: string;
+      refresh_token_expires_in?: number;
     };
     if (!r.ok || !j.access_token) {
       if (j.error === "invalid_grant" && form.grant_type === "refresh_token") {
@@ -153,7 +164,7 @@ export class Google {
       if (j.error === "invalid_client") throw new GoogleError("Client ID hoặc Client secret không đúng");
       throw new GoogleError(`Google từ chối đăng nhập: ${j.error_description ?? j.error ?? `HTTP ${r.status}`}`);
     }
-    return j as { access_token: string; expires_in: number; refresh_token?: string; id_token?: string; scope?: string };
+    return j as { access_token: string; expires_in: number; refresh_token?: string; id_token?: string; scope?: string; refresh_token_expires_in?: number };
   }
 
   private async accessToken(): Promise<string> {
@@ -164,9 +175,33 @@ export class Google {
     const t = await this.tokenCall({
       client_id: c.clientId, client_secret: c.clientSecret, refresh_token: this.token.refreshToken, grant_type: "refresh_token",
     });
-    this.token = { ...this.token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000 };
+    this.token = {
+      ...this.token, accessToken: t.access_token, expiresAt: Date.now() + t.expires_in * 1000,
+      refreshExpiresAt: refreshExpiry(t) ?? this.token.refreshExpiresAt ?? null,
+    };
     this.writeJson("token.json", this.token);
     return this.token.accessToken;
+  }
+
+  private lastCheck = 0;
+  /**
+   * Thử làm mới token thật với Google (Cài đặt → Tài khoản → Kiểm tra) để biết còn dùng được không.
+   * Token bị thu hồi/hết hạn thì tokenCall đã xóa token: status.connected = false, error ghi lý do.
+   */
+  async check(): Promise<GoogleStatus> {
+    if (!this.token) return this.current();
+    if (Date.now() - this.lastCheck < 10_000) return this.current(); // không dồn gọi Google
+    this.lastCheck = Date.now();
+    try {
+      this.token = { ...this.token, expiresAt: 0 }; // buộc làm mới
+      await this.accessToken();
+      if (this.token) { this.token = { ...this.token, checkedAt: new Date().toISOString() }; this.writeJson("token.json", this.token); }
+      this.setError(null);
+    } catch (e) {
+      if (this.token) { this.token = { ...this.token, checkedAt: new Date().toISOString() }; this.writeJson("token.json", this.token); }
+      this.setError(e instanceof GoogleError ? e.message : `Lỗi gọi Google: ${(e as Error).message}`);
+    }
+    return this.status;
   }
 
   // ---------------- Meet API ----------------

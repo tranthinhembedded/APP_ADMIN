@@ -1,5 +1,7 @@
 import {
   DEFAULT_PORT, NOTIFICATION_PAGE, USER_HEADER, type NotificationList, type ServerEvent,
+  type Board, type BoardInfo, type BoardPatch, type ClientEvent,
+  type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
@@ -57,6 +59,21 @@ export async function api<T>(base: string, path: string, init?: { method: string
 // ---- WebSocket tự nối lại ----
 export type LinkState = "connecting" | "online" | "offline";
 
+// Kết nối đang mở (để gửi lên) và các nơi khác cần nghe sự kiện ngoài App (VD bảng trắng).
+let liveWs: WebSocket | null = null;
+const listeners = new Set<(e: ServerEvent) => void>();
+/** Nghe mọi sự kiện server đẩy về; trả về hàm hủy. Sự kiện "hello" nghĩa là vừa nối (lại). */
+export function subscribeEvents(fn: (e: ServerEvent) => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+/** Gửi lên server qua WebSocket. Đang mất kết nối thì trả false (không xếp hàng). */
+export function sendEvent(ev: ClientEvent): boolean {
+  if (liveWs?.readyState !== WebSocket.OPEN) return false;
+  liveWs.send(JSON.stringify(ev));
+  return true;
+}
+
 export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, onState: (s: LinkState) => void) {
   let ws: WebSocket | null = null;
   let timer: number | undefined;
@@ -65,9 +82,15 @@ export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, o
     onState("connecting");
     // Gửi kèm tên để server biết ai đang online và chỉ đẩy tin trò chuyện riêng tới đúng người.
     ws = new WebSocket(base.replace(/^http/, "ws") + "/ws?user=" + encodeURIComponent(apiUser));
-    ws.onopen = () => onState("online");
-    ws.onmessage = (m) => onEvent(JSON.parse(m.data));
+    const me = ws;
+    ws.onopen = () => { liveWs = me; onState("online"); };
+    ws.onmessage = (m) => {
+      const e = JSON.parse(m.data) as ServerEvent;
+      onEvent(e);
+      listeners.forEach((fn) => { try { fn(e); } catch (err) { console.error(err); } });
+    };
     ws.onclose = () => {
+      if (liveWs === me) liveWs = null;
       if (stopped) return;
       onState("offline");
       timer = window.setTimeout(open, 2000);
@@ -76,6 +99,45 @@ export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, o
   open();
   return () => { stopped = true; clearTimeout(timer); ws?.close(); };
 }
+
+// ---- bảng trắng (đồng bộ hình: xem board-sync.ts) ----
+export const listBoards = (base: string, key: string) => api<BoardInfo[]>(base, `/api/projects/${key}/boards`);
+export const getBoard = (base: string, id: number) => api<Board>(base, `/api/boards/${id}`);
+export const createBoard = (base: string, key: string, title: string) =>
+  api<BoardInfo>(base, `/api/projects/${key}/boards`, { method: "POST", body: { title } });
+export const patchBoard = (base: string, id: number, p: BoardPatch) =>
+  api<BoardInfo>(base, `/api/boards/${id}`, { method: "PATCH", body: p });
+export const deleteBoard = (base: string, id: number) => api<BoardInfo>(base, `/api/boards/${id}`, { method: "DELETE" });
+
+// ---- báo cáo dự án và thư (xem thêm gmail.ts) ----
+export const getReport = (base: string, key: string, from: string, to: string) =>
+  api<ProjectReport>(base, `/api/projects/${key}/report?from=${from}&to=${to}`);
+export const listMails = (base: string, key: string) => api<MailSummary[]>(base, `/api/projects/${key}/mails`);
+export const getMail = (base: string, id: number) => api<Mail>(base, `/api/mails/${id}`);
+export const createMail = (base: string, key: string, p: MailPatch = {}) =>
+  api<Mail>(base, `/api/projects/${key}/mails`, { method: "POST", body: p });
+export const saveMail = (base: string, id: number, p: MailPatch) => api<Mail>(base, `/api/mails/${id}`, { method: "PATCH", body: p });
+export const deleteMail = (base: string, id: number) => api<Mail>(base, `/api/mails/${id}`, { method: "DELETE" });
+/** Lỗi có reconnect = true: token Gmail trên máy hỏng, cần Kết nối Gmail lại. */
+export class ApiError extends Error { constructor(message: string, readonly status: number, readonly reconnect: boolean) { super(message); } }
+export async function apiPost<T>(base: string, path: string, body: unknown): Promise<T> {
+  const r = await fetch(base + path, {
+    method: "POST", headers: { [USER_HEADER]: encodeURIComponent(apiUser), "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new ApiError(j?.error ?? `HTTP ${r.status}`, r.status, !!j?.reconnect);
+  return j as T;
+}
+export const gmailAuth = (base: string, redirect: string, loginHint?: string) =>
+  apiPost<GmailAuthStart>(base, "/api/gmail/auth", { redirect, loginHint });
+export const gmailToken = (base: string, code: string, state: string) => apiPost<GmailAccount>(base, "/api/gmail/token", { code, state });
+export const gmailRevoke = (base: string, refreshToken: string) => apiPost<{ ok: true }>(base, "/api/gmail/revoke", { refreshToken });
+export const sendMail = (base: string, id: number, refreshToken: string) => apiPost<Mail>(base, `/api/mails/${id}/send`, { refreshToken });
+/** Thử token Gmail của máy này với Google (không gửi thư). */
+export const gmailCheck = (base: string, refreshToken: string) => apiPost<AccountCheck>(base, "/api/gmail/check", { refreshToken });
+/** Trạng thái Google của trạm chủ (Meet); check = thử làm mới token thật. */
+export const googleStatus = (base: string) => api<GoogleStatus>(base, "/api/google/status");
+export const googleCheck = (base: string) => apiPost<GoogleStatus>(base, "/api/google/check", {});
 
 // ---- thông báo ----
 export const listNotifications = (base: string, limit = NOTIFICATION_PAGE) =>
