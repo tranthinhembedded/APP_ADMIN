@@ -52,6 +52,8 @@ export class Google {
     }
     return null;
   }
+  /** OAuth client cho phần Gmail của từng người (chỉ dùng trong server, không trả ra app). */
+  clientConfig(): GoogleClientConfig | null { return this.client(); }
   saveClient(c: GoogleClientConfig) {
     const old = this.client();
     this.writeJson("config.json", c);

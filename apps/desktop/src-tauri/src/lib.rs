@@ -1,5 +1,6 @@
 use std::fs::{self, File};
-use std::net::UdpSocket;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -149,6 +150,70 @@ fn tailscale_ip() -> Option<String> {
     None
 }
 
+/// Cổng tạm nhận mã đăng nhập Google (Gmail của từng người) ngay trên máy này: OAuth loopback.
+struct OAuthListener(Mutex<Option<TcpListener>>);
+
+/// Mở cổng ngẫu nhiên trên 127.0.0.1, trả số cổng để làm địa chỉ chuyển hướng http://127.0.0.1:<cổng>/
+#[tauri::command]
+fn oauth_listen(state: tauri::State<OAuthListener>) -> Result<u16, String> {
+    let l = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Không mở được cổng nhận mã: {e}"))?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    *state.0.lock().map_err(|e| e.to_string())? = Some(l);
+    Ok(port)
+}
+
+/// Chờ trình duyệt quay về cổng đã mở, trả phần query (code=…&state=… hoặc error=…). Quá hạn thì báo lỗi.
+#[tauri::command]
+async fn oauth_wait(state: tauri::State<'_, OAuthListener>, timeout_secs: u64) -> Result<String, String> {
+    let l = state.0.lock().map_err(|e| e.to_string())?.take().ok_or("Chưa mở cổng nhận mã")?;
+    let secs = timeout_secs.clamp(10, 900);
+    tauri::async_runtime::spawn_blocking(move || accept_redirect(l, Duration::from_secs(secs)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn accept_redirect(l: TcpListener, timeout: Duration) -> Result<String, String> {
+    l.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match l.accept() {
+            Ok((mut s, _)) => {
+                let _ = s.set_nonblocking(false);
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut line = String::new();
+                if BufReader::new(&s).read_line(&mut line).is_err() {
+                    continue;
+                }
+                // "GET /?code=…&state=… HTTP/1.1"; trình duyệt có thể hỏi thêm /favicon.ico: bỏ qua.
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                let Some(query) = path.strip_prefix("/?") else {
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                };
+                let ok = !query.contains("error=");
+                let body = format!(
+                    concat!(
+                        "<!doctype html><html><head><meta charset=\"utf-8\"><title>APP ADMIN</title></head>",
+                        "<body style=\"font-family:sans-serif;background:#1e1f22;color:#e7eef2;display:grid;place-items:center;height:90vh\">",
+                        "<div style=\"text-align:center\"><h2>{}</h2><p>Có thể đóng tab này và quay lại APP ADMIN.</p></div></body></html>"
+                    ),
+                    if ok { "Đã kết nối Gmail" } else { "Chưa kết nối Gmail" }
+                );
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body.as_bytes());
+                return Ok(query.to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Quá thời gian chờ đăng nhập Google – bấm Kết nối Gmail lại".into())
+}
+
 /// Tắt server gọn: đóng stdin để server sao lưu lần cuối và đóng DB, quá 15 s thì buộc tắt.
 fn stop_server(app: &tauri::AppHandle) {
     let state = app.state::<ServerProc>();
@@ -185,7 +250,8 @@ pub fn run() {
             Ok(())
         })
         .manage(ServerProc(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external])
+        .manage(OAuthListener(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external, oauth_listen, oauth_wait])
         .build(tauri::generate_context!())
         .expect("lỗi khởi động app")
         .run(|app, event| {

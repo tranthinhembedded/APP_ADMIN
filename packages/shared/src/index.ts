@@ -382,6 +382,77 @@ export type ClientEvent =
   | { type: "board.elements"; boardId: number; elements: BoardElement[] } // hình vừa đổi
   | { type: "board.pointer"; boardId: number; x: number; y: number; button: "down" | "up" }; // con trỏ, tọa độ trên bảng
 
+// ---- Báo cáo dự án: app tự phân loại việc và lỗi theo kỳ, người soạn tự viết lời rồi gửi bằng Gmail của mình ----
+/** Một việc trong bảng báo cáo. */
+export interface ReportIssue {
+  key: string;
+  title: string;
+  status: IssueStatus;
+  assignee: string | null;
+  dueDate: string | null; // YYYY-MM-DD
+  doneAt: string | null; // lúc chuyển sang XONG (ISO), chỉ có ở nhóm done
+  overdue: boolean; // chưa xong mà đã qua hạn
+  checkDone: number;
+  checkTotal: number;
+}
+export interface ReportError {
+  key: string;
+  title: string;
+  severity: ErrorSeverity;
+  status: ErrorStatus;
+  issueKey: string | null;
+  reporter: string;
+  createdAt: string;
+  fixedAt: string | null;
+}
+/** Kết quả nút TỔNG HỢP: from/to là ngày (YYYY-MM-DD) theo giờ trạm chủ, tính cả hai đầu. */
+export interface ProjectReport {
+  projectKey: string;
+  projectName: string;
+  from: string;
+  to: string;
+  generatedAt: string;
+  done: ReportIssue[]; // chuyển sang XONG trong kỳ
+  doing: ReportIssue[]; // đang ở ĐANG LÀM hoặc CHỜ DUYỆT
+  todo: ReportIssue[]; // đang ở CẦN LÀM
+  errorsOpen: ReportError[]; // lỗi chưa xử lý (mọi thời điểm)
+  errorsFixed: ReportError[]; // lỗi xử lý xong trong kỳ
+}
+
+export const MAIL_SUBJECT_MAX = 200;
+export const MAIL_RECIPIENTS_MAX = 20;
+export const MAIL_BODY_MAX_KB = 512;
+export type MailStatus = "draft" | "sent";
+/** Thư báo cáo. Mỗi người chỉ thấy thư của mình (author = tên trong app). */
+export interface Mail {
+  id: number;
+  projectId: number;
+  projectKey: string;
+  author: string;
+  status: MailStatus;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyHtml: string;
+  periodFrom: string | null;
+  periodTo: string | null;
+  fromEmail: string | null; // địa chỉ Gmail đã gửi (lúc gửi mới có)
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export type MailSummary = Omit<Mail, "bodyHtml">;
+export type MailPatch = Partial<Pick<Mail, "to" | "cc" | "subject" | "bodyHtml" | "periodFrom" | "periodTo">>;
+
+/**
+ * Gmail của từng người: token nằm trên máy người đó. Trạm chủ giữ OAuth client nên chỉ làm trung gian đổi mã
+ * và gửi thư, không lưu token.
+ */
+export interface GmailAccount { email: string; refreshToken: string }
+/** Bước 1: app mở cổng nhận mã trên máy mình (redirect = http://127.0.0.1:<cổng>/) rồi xin link đăng nhập. */
+export interface GmailAuthStart { url: string; state: string }
+export interface MailSend { refreshToken: string }
+
 // ---- Nhật ký hoạt động: server tự ghi, không sửa được ----
 export type ActivityAction =
   | "issue.created" | "issue.moved" | "issue.updated"
@@ -390,7 +461,8 @@ export type ActivityAction =
   | "project.created" | "doc.created" | "doc.updated" | "doc.deleted"
   | "file.uploaded" | "file.deleted" | "meeting.created" | "meeting.updated" | "meeting.deleted"
   | "repo.created" | "repo.pushed"
-  | "board.created" | "board.renamed" | "board.deleted" | "board.edited";
+  | "board.created" | "board.renamed" | "board.deleted" | "board.edited"
+  | "report.sent";
 
 export interface Activity {
   id: number;
@@ -461,4 +533,7 @@ export type ServerEvent =
   | { type: "board.elements"; boardId: number; elements: BoardElement[]; by: string } // không gửi lại máy vừa gửi
   | { type: "board.pointer"; boardId: number; user: string; x: number; y: number; button: "down" | "up" }
   | { type: "board.viewers"; boardId: number; users: string[] } // ai đang mở trang này
-  | { type: "board.rejected"; boardId: number; reason: string }; // VD quá số hình: máy gửi tải lại trang
+  | { type: "board.rejected"; boardId: number; reason: string } // VD quá số hình: máy gửi tải lại trang
+  // Thư báo cáo: chỉ gửi tới máy của người soạn.
+  | { type: "mail.upserted"; mail: MailSummary }
+  | { type: "mail.deleted"; id: number; projectId: number };

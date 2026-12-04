@@ -213,6 +213,27 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX boards_project ON boards(project_id, position, id);
   `,
+  // 11: thư báo cáo (nháp và đã gửi), mỗi thư thuộc một người soạn
+  `
+  CREATE TABLE mails (
+    id          SERIAL PRIMARY KEY,
+    project_id  INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    author      TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','sent')),
+    to_list     JSONB NOT NULL DEFAULT '[]',
+    cc_list     JSONB NOT NULL DEFAULT '[]',
+    subject     TEXT NOT NULL DEFAULT '',
+    body_html   TEXT NOT NULL DEFAULT '',
+    period_from DATE,
+    period_to   DATE,
+    from_email  TEXT,
+    gmail_id    TEXT,
+    sent_at     TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX mails_author ON mails(project_id, author, updated_at DESC);
+  `,
 ];
 
 export type Db = PGlite;
