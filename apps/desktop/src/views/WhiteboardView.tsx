@@ -16,6 +16,8 @@ import { saveBlobDownload } from "../downloads";
 import {
   IconDownload,
   IconEdit,
+  IconMaximize,
+  IconMinimize,
   IconPlus,
   IconShapes,
   IconStickyNote,
@@ -147,6 +149,36 @@ export default function WhiteboardView({
     () => ordered.find((b) => b.id === selId) ?? null,
     [ordered, selId],
   );
+
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!activeBoard && fullscreen) setFullscreen(false);
+  }, [activeBoard, fullscreen]);
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    const t = window.setTimeout(() => window.dispatchEvent(new Event("resize")), 80);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [fullscreen]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const el = document.activeElement as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || el?.isContentEditable) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [fullscreen]);
 
   const handleCreate = async () => {
     const t = newTitle?.trim();
@@ -404,7 +436,7 @@ export default function WhiteboardView({
         </div>
       </aside>
 
-      <section className="wb-stage">
+      <section className={`wb-stage ${fullscreen ? "full" : ""}`}>
         {activeBoard ? (
           <WhiteboardCanvas
             key={activeBoard.id}
@@ -414,6 +446,8 @@ export default function WhiteboardView({
             me={me}
             link={link}
             canEditNow={canEditNow}
+            fullscreen={fullscreen}
+            onToggleFullscreen={() => setFullscreen((v) => !v)}
             onLiveCount={handleLiveCount}
             onCreateIssue={onCreateIssue}
             onFlash={onFlash}
@@ -440,6 +474,8 @@ interface WhiteboardCanvasProps {
   me: string;
   link: LinkState;
   canEditNow: boolean;
+  fullscreen: boolean;
+  onToggleFullscreen: () => void;
   onLiveCount: (boardId: number, count: number) => void;
   onCreateIssue: (title: string) => Promise<Issue | null>;
   onFlash: (msg: string, ok?: boolean) => void;
@@ -453,6 +489,8 @@ function WhiteboardCanvas({
   me,
   link: _link,
   canEditNow,
+  fullscreen,
+  onToggleFullscreen,
   onLiveCount,
   onCreateIssue,
   onFlash,
@@ -774,6 +812,17 @@ function WhiteboardCanvas({
               <span>SVG</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            className={`wb-tbtn compact wb-fsbtn ${fullscreen ? "on" : ""}`}
+            aria-label={fullscreen ? "Thu nhỏ bảng trắng" : "Phóng to bảng trắng"}
+            title={fullscreen ? "Thu nhỏ (Esc)" : "Phóng to toàn màn hình"}
+            onClick={onToggleFullscreen}
+          >
+            {fullscreen ? <IconMinimize size={13} /> : <IconMaximize size={13} />}
+            <span>{fullscreen ? "Thu nhỏ" : "Phóng to"}</span>
+          </button>
 
           <div
             className="wb-viewers"
