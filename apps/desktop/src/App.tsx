@@ -1313,7 +1313,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <span className="upd-badge">Cập nhật mới</span>
           <span className="upd-text ell">
             <b>v{remoteUpdate.version}</b>
-            {remoteUpdate.notes ? ` — ${remoteUpdate.notes}` : " đã sẵn sàng trên trạm chủ (tự tải, kiểm SHA-256 và cài đặt)."}
+            {remoteUpdate.notes ? ` — ${remoteUpdate.notes}` : " đã sẵn sàng."}
           </span>
           <div className="grow" />
           <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>

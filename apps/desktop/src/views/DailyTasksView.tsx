@@ -192,9 +192,6 @@ export function DailyTasksView({
               </button>
             );
           })}
-          {pastDates.length === 0 && (
-            <div className="dt-hist-empty">Các ngày cũ sẽ tự lưu lại tại đây khi sang ngày mới.</div>
-          )}
         </div>
       </aside>
 
@@ -209,9 +206,7 @@ export function DailyTasksView({
           <div>
             <div className="row" style={{ gap: 10 }}>
               <h2>{isToday ? "Việc hôm nay" : "Nhật ký công việc"}</h2>
-              <span className={`dt-pill ${isToday ? "today" : "past"}`}>
-                {isToday ? "Hôm nay · tự làm mới 00:00" : "Đang xem ngày cũ"}
-              </span>
+              {!isToday && <span className="dt-pill past">Ngày cũ</span>}
             </div>
             <div className="muted dt-date-label">
               <IconMeetings size={13} />
@@ -298,7 +293,7 @@ export function DailyTasksView({
               className="inp grow"
               value={title}
               disabled={submitting}
-              placeholder={isToday ? "Ghi công việc hôm nay (Enter để thêm nhanh)…" : `Ghi bổ sung việc cho ngày ${fmtShortDate(selectedDate).dm}…`}
+              placeholder={isToday ? "Thêm công việc…" : `Thêm việc cho ngày ${fmtShortDate(selectedDate).dm}…`}
               onChange={(e) => setTitle(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submitNew(); } }}
             />
@@ -316,13 +311,13 @@ export function DailyTasksView({
               className="inp dt-note-inp"
               value={note}
               disabled={submitting}
-              placeholder="Ghi chú kết quả / chi tiết (tùy chọn)…"
+              placeholder="Ghi chú…"
               onChange={(e) => setNote(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void submitNew(); } }}
             />
             <label className="dt-done-chk">
               <input type="checkbox" checked={addAsDone} onChange={(e) => setAddAsDone(e.target.checked)} />
-              <span>Đánh dấu đã làm xong luôn</span>
+              <span>Đánh dấu làm xong</span>
             </label>
             {isToday && pickableIssues.length > 0 && (
               <div className="dt-pick-wrap">
@@ -354,14 +349,10 @@ export function DailyTasksView({
 
         <div className="dt-list">
           {loading && items.length === 0 ? (
-            <div className="dt-empty">Đang tải danh sách công việc…</div>
+            <div className="dt-empty">Đang tải…</div>
           ) : visible.length === 0 ? (
             <div className="dt-empty">
-              {items.length === 0
-                ? (isToday
-                  ? "Chưa có việc nào cho hôm nay. Nhập việc bên trên để ghi nhận — danh sách tự làm mới khi qua ngày mới."
-                  : `Ngày ${fmtShortDate(selectedDate).dm} không có công việc nào được ghi.`)
-                : "Không có việc nào khớp bộ lọc đang chọn."}
+              {items.length === 0 ? "Chưa có việc nào." : "Không có việc nào phù hợp."}
             </div>
           ) : (
             visible.map((it) => {
@@ -394,7 +385,7 @@ export function DailyTasksView({
                       <input
                         className="inp dt-edit-note"
                         value={editNote}
-                        placeholder="Ghi chú (tùy chọn)…"
+                        placeholder="Ghi chú…"
                         onChange={(e) => setEditNote(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") void saveEdit();
