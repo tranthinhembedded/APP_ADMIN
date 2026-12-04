@@ -354,7 +354,7 @@ export function AccountsView({
                       <div className="acc-use">{row.use}</div>
                     </td>
                     <td>
-                      {row.who ? <span className="acc-who">{row.who}</span> : <span className="acc-dash">–</span>}
+                      {row.who ? <span className="acc-who" title={row.who}>{row.who}</span> : <span className="acc-dash">–</span>}
                     </td>
                     <td>
                       <span className="acc-where">{row.where}</span>

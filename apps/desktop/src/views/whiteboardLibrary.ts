@@ -22,6 +22,12 @@ interface ShapeDef {
 
 const FONT = FONT_FAMILY.Nunito;
 
+// Màu ghi chú vàng bù sẵn cho bộ lọc dark mode của Excalidraw (invert 93% + hue-rotate 180deg)
+// để khi hiện trên nền tối vẫn là vàng ghi chú sáng, chữ đen dễ đọc (không biến thành nâu).
+const STICKY_BG = "#524600";
+const STICKY_STROKE = "#857000";
+const STICKY_TEXT = "#f8f9fa";
+
 const BASE_SHAPE = {
   roughness: 0,
   strokeWidth: 2,
@@ -87,11 +93,11 @@ const SHAPE_DEFS: ShapeDef[] = [
         ...BASE_SHAPE,
         type: "rectangle",
         x: 0, y: 0, width: 180, height: 140,
-        strokeColor: "#ffd43b",
-        backgroundColor: "#fab005",
+        strokeColor: STICKY_STROKE,
+        backgroundColor: STICKY_BG,
         strokeWidth: 2,
         roundness: { type: 3 },
-        label: { text: "Ghi chú", fontSize: 16, fontFamily: FONT, strokeColor: "#000000" },
+        label: { text: "Ghi chú", fontSize: 16, fontFamily: FONT, strokeColor: STICKY_TEXT },
       },
     ],
   },
@@ -399,7 +405,7 @@ function ensureBuilt() {
       category: def.category,
       item: {
         id: def.id,
-        status: "unpublished" as const,
+        status: "published" as const,
         created: now + idx,
         name: def.name,
         elements: grouped,
@@ -426,8 +432,8 @@ export function makeStickyNote(x: number, y: number, text = "Ghi chú mới") {
         y,
         width: 196,
         height: 148,
-        strokeColor: "#ffd43b",
-        backgroundColor: "#fab005",
+        strokeColor: STICKY_STROKE,
+        backgroundColor: STICKY_BG,
         fillStyle: "solid",
         roughness: 0,
         strokeWidth: 2,
@@ -436,7 +442,7 @@ export function makeStickyNote(x: number, y: number, text = "Ghi chú mới") {
           text,
           fontSize: 16,
           fontFamily: FONT_FAMILY.Nunito,
-          strokeColor: "#000000",
+          strokeColor: STICKY_TEXT,
           textAlign: "left",
           verticalAlign: "top",
         },
