@@ -1,7 +1,7 @@
 import {
   DEFAULT_PORT, NOTIFICATION_PAGE, USER_HEADER, type NotificationList, type ServerEvent,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
-  type GmailAccount, type GmailAuthStart, type Mail, type MailPatch, type MailSummary, type ProjectReport,
+  type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
@@ -133,6 +133,11 @@ export const gmailAuth = (base: string, redirect: string, loginHint?: string) =>
 export const gmailToken = (base: string, code: string, state: string) => apiPost<GmailAccount>(base, "/api/gmail/token", { code, state });
 export const gmailRevoke = (base: string, refreshToken: string) => apiPost<{ ok: true }>(base, "/api/gmail/revoke", { refreshToken });
 export const sendMail = (base: string, id: number, refreshToken: string) => apiPost<Mail>(base, `/api/mails/${id}/send`, { refreshToken });
+/** Thử token Gmail của máy này với Google (không gửi thư). */
+export const gmailCheck = (base: string, refreshToken: string) => apiPost<AccountCheck>(base, "/api/gmail/check", { refreshToken });
+/** Trạng thái Google của trạm chủ (Meet); check = thử làm mới token thật. */
+export const googleStatus = (base: string) => api<GoogleStatus>(base, "/api/google/status");
+export const googleCheck = (base: string) => apiPost<GoogleStatus>(base, "/api/google/check", {});
 
 // ---- thông báo ----
 export const listNotifications = (base: string, limit = NOTIFICATION_PAGE) =>
