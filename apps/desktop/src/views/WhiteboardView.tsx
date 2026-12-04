@@ -12,6 +12,7 @@ import type { ExcalidrawImperativeAPI, LibraryItems } from "@excalidraw/excalidr
 import { BOARD_TITLE_MAX, type BoardElement, type BoardInfo, type Issue, type Project } from "@app/shared";
 import { createBoard, deleteBoard, patchBoard, type LinkState } from "../api";
 import { BoardSync, userColor, type BoardFile } from "../board-sync";
+import { saveBlobDownload } from "../downloads";
 import {
   IconDownload,
   IconEdit,
@@ -54,14 +55,7 @@ const safeFileName = (title: string) =>
     .slice(0, 64);
 
 function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  void saveBlobDownload(blob, filename);
 }
 
 /** Rút chữ từ hình / ghi chú đang chọn để tạo việc nhanh. */

@@ -14,9 +14,13 @@ import {
   type HostInfo, type LinkState, type MachineConfig,
 } from "./api";
 import { accountRows, attention, checkAccounts } from "./accounts";
+import {
+  clearFinishedDownloads, dismissDownload, fmtDownloadBytes, openDownloadedFile, revealDownloadedFile, subscribeDownloads,
+  type DownloadItem,
+} from "./downloads";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconDocs, IconErrors, IconFiles, IconLaptop, IconMail, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconMail, IconMeetings,
   IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUpload, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -194,6 +198,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     localStorage.setItem("app-admin.notify-popup", on ? "1" : "0");
   }, []);
   const [popupQueue, setPopupQueue] = useState<AppNotification[]>([]);
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  useEffect(() => subscribeDownloads(setDownloads), []);
   const popupTimers = useRef<Map<number, number>>(new Map());
   const dismissPopup = useCallback((id: number) => {
     const t = popupTimers.current.get(id);
@@ -1653,8 +1659,101 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           onOk={(m) => flash(m, true)}
         />
       )}
-      {popupQueue.length > 0 && (
-        <div className="npop-stack" aria-live="polite">
+      {(popupQueue.length > 0 || downloads.length > 0) && (
+        <div className="corner-stack" aria-live="polite">
+          {downloads.length > 0 && (
+            <div className="dl-tray" role="region" aria-label="Tiến trình tải xuống">
+              <div className="dl-tray-hd">
+                <IconDownload size={13} />
+                <span>
+                  {downloads.some((d) => d.status === "downloading")
+                    ? `Đang tải xuống (${downloads.filter((d) => d.status === "downloading").length})`
+                    : `Tải xuống (${downloads.length})`}
+                </span>
+                <div className="grow" />
+                {downloads.length > 1 && downloads.some((d) => d.status !== "downloading") && (
+                  <button type="button" className="dl-clear" onClick={clearFinishedDownloads}>
+                    Xóa đã xong
+                  </button>
+                )}
+              </div>
+              {downloads.map((d) => (
+                <div key={d.id} className={`dl-item ${d.status}`}>
+                  <div className="dl-top">
+                    <span className={`dl-ico ${d.status}`}>
+                      {d.status === "done" ? <IconCheck size={12} /> : <IconDownload size={12} />}
+                    </span>
+                    <span className="dl-name ell grow" title={d.fileName}>{d.fileName}</span>
+                    <span className={`dl-st ${d.status}`}>
+                      {d.status === "downloading" ? `${d.pct}%` : d.status === "done" ? "Hoàn tất" : "Lỗi"}
+                    </span>
+                    <button
+                      type="button"
+                      className="xbtn dl-x"
+                      aria-label={`Đóng mục tải ${d.fileName}`}
+                      onClick={() => dismissDownload(d.id)}
+                    >
+                      <IconClose size={12} />
+                    </button>
+                  </div>
+                  <div className="dl-bar" role="progressbar" aria-valuenow={d.pct} aria-valuemin={0} aria-valuemax={100}>
+                    <i className={d.status} style={{ width: `${d.status === "error" ? 100 : Math.max(4, d.pct)}%` }} />
+                  </div>
+                  <div className="dl-meta">
+                    {d.status === "error" ? (
+                      <span className="dl-err">{d.error || "Tải xuống thất bại"}</span>
+                    ) : (
+                      <span className="num">
+                        {d.total > 0
+                          ? `${fmtDownloadBytes(d.loaded)} / ${fmtDownloadBytes(d.total)}`
+                          : d.loaded > 0 ? fmtDownloadBytes(d.loaded) : "Đang kết nối…"}
+                      </span>
+                    )}
+                  </div>
+                  {d.savedPath && (
+                    <div className="dl-path" title={d.savedPath}>
+                      <span className="dl-path-lbl">Lưu tại:</span>
+                      <span className="dl-path-val">{d.savedPath}</span>
+                    </div>
+                  )}
+                  {d.status === "done" && d.savedPath && (
+                    <div className="dl-acts">
+                      {inTauri && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn2 dl-btn"
+                            onClick={() => void revealDownloadedFile(d.savedPath!).catch((e) => flash((e as Error).message))}
+                          >
+                            <IconFiles size={12} />Mở thư mục
+                          </button>
+                          <button
+                            type="button"
+                            className="btn2 dl-btn"
+                            onClick={() => void openDownloadedFile(d.savedPath!).catch((e) => flash((e as Error).message))}
+                          >
+                            <IconExternal size={12} />Mở file
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="btn2 dl-btn"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(d.savedPath!).then(
+                            () => flash("Đã sao chép đường dẫn file", true),
+                            () => flash("Không sao chép được đường dẫn"),
+                          );
+                        }}
+                      >
+                        Chép đường dẫn
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {popupQueue.map((n) => (
             <div
               key={n.id}

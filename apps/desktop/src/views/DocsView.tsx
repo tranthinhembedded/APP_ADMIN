@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { DOC_MAX_DEPTH, type Doc, type DocPatch, type Project } from "@app/shared";
+import { saveBlobDownload } from "../downloads";
 import { IconChevron, IconDownload, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconTrash } from "../icons";
 import { Markdown, toggleTaskLine } from "../markdown";
 import { fmtDateTime } from "../ui";
@@ -19,14 +20,7 @@ function downloadMarkdown(title: string, body: string): string {
     : body;
   const filename = `${safeFileName(cleanTitle)}.md`;
   const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  void saveBlobDownload(blob, filename);
   return filename;
 }
 

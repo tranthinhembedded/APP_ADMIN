@@ -4,6 +4,7 @@ import {
   type CommitDetail, type CommitSummary, type FileChange, type FileChangeStatus, type GitRef, type Issue, type Project, type Repo, type RepoBlob, type TreeEntry,
 } from "@app/shared";
 import { code } from "../api";
+import { downloadFromUrl } from "../downloads";
 import {
   IconArrowLeft, IconCheck, IconChevron, IconChevronDown, IconChevronUp, IconClose, IconCode, IconCopy,
   IconDownload, IconFileText, IconFilter, IconFolder, IconFolderOpen, IconGitBranch, IconGitCommit, IconHistory,
@@ -1079,9 +1080,13 @@ export function CodeView({
                   </button>
                 )}
                 {selectedFile && (
-                  <a className="btn2 chat-smbtn" href={currentRawUrl} download={selectedFileName} target="_blank" rel="noreferrer">
+                  <button
+                    type="button"
+                    className="btn2 chat-smbtn"
+                    onClick={() => void downloadFromUrl(currentRawUrl, selectedFileName, blob?.size ?? 0)}
+                  >
                     <IconDownload size={12} />Tải về
-                  </a>
+                  </button>
                 )}
               </div>
 
@@ -1104,9 +1109,13 @@ export function CodeView({
                     <div className="sm num">
                       {blob.truncated ? "File lớn hơn 1 MB" : "File nhị phân"} · {fmtBytes(blob.size)}
                     </div>
-                    <a className="btnp" href={currentRawUrl} download={selectedFileName} target="_blank" rel="noreferrer">
+                    <button
+                      type="button"
+                      className="btnp"
+                      onClick={() => void downloadFromUrl(currentRawUrl, selectedFileName, blob?.size ?? 0)}
+                    >
                       <IconDownload size={14} />Tải về
-                    </a>
+                    </button>
                   </div>
                 ) : isMdFile && mdPretty ? (
                   <div className="code-md">

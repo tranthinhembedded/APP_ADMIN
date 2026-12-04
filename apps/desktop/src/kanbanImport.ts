@@ -1,5 +1,6 @@
 // Đọc file Excel (.xlsx/.xls) hoặc CSV (.csv) thành danh sách việc cho Kanban, và xuất form mẫu chuẩn.
 import type { IssueStatus, NewIssue } from "@app/shared";
+import { saveBlobDownload } from "./downloads";
 
 export interface ParsedKanbanRow {
   rowNum: number; // số dòng trong file gốc (1-based)
@@ -306,14 +307,7 @@ export async function parseKanbanFile(file: File, existingTitles: Set<string>): 
 }
 
 function triggerDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  void saveBlobDownload(blob, filename);
 }
 
 /** Tải form mẫu Excel (.xlsx) gồm 2 sheet: Danh sách việc + Hướng dẫn. */
