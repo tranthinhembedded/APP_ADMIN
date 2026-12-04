@@ -1119,7 +1119,7 @@ app.post<{ Params: { key: string }; Body: NewErrorLog }>("/api/projects/:key/err
   changed();
   broadcast({ type: "error.upserted", error });
   await log(error.projectId, actorOf(req), "error.created", error.key, { title: error.title, to: error.severity });
-  if (error.severity === "critical") await notifyCritical(error, actorOf(req));
+  if (error.severity === "critical") await notifyCritical(error, actorOf(req), "created");
   return reply.code(201).send(error);
 });
 
@@ -1137,14 +1137,26 @@ app.patch<{ Params: { id: string }; Body: ErrorPatch }>("/api/errors/:id", async
   if (before.status !== error.status) {
     await log(error.projectId, actorOf(req), error.status === "fixed" ? "error.fixed" : "error.reopened", error.key, { title: error.title });
   }
-  if (error.severity === "critical" && before.severity !== "critical" && error.status === "open") await notifyCritical(error, actorOf(req));
+  if (error.severity === "critical" && before.severity !== "critical" && error.status === "open") {
+    await notifyCritical(error, actorOf(req), "escalated");
+  }
   return error;
 });
 
-/** Lỗi nghiêm trọng: báo cho mọi thành viên. */
-async function notifyCritical(error: { id: number; key: string; title: string; projectId: number }, actor: string) {
+/** Lỗi nghiêm trọng: báo cho mọi thành viên (gộp theo từng lỗi để đổi mức độ qua lại không spam lặp). */
+async function notifyCritical(
+  error: { id: number; key: string; title: string; projectId: number },
+  actor: string,
+  reason: "created" | "escalated",
+) {
+  const verb = reason === "created" ? "ghi lỗi nghiêm trọng" : "đổi mức độ lên nghiêm trọng";
   await notify(await memberNames(), {
-    kind: "error.critical", title: actor, body: `ghi lỗi nghiêm trọng ${error.key}: ${error.title}`, actor, projectId: error.projectId,
+    kind: "error.critical",
+    title: actor,
+    body: `${verb} ${error.key}: ${error.title}`,
+    actor,
+    projectId: error.projectId,
+    groupKey: `error:${error.id}`,
     link: { projectKey: projectKeyOf(error.key), errorId: error.id, errorKey: error.key, view: "errors" },
   });
 }
