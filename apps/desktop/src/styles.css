@@ -1343,6 +1343,14 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .dt-del { opacity: 0; transition: opacity var(--t-fast) var(--ease); }
 .dt-item:hover .dt-act, .dt-item:hover .dt-del, .dt-item:focus-within .dt-act, .dt-item:focus-within .dt-del { opacity: 1; }
 
+/* ---- xóa dự án (chỉ trạm chủ) ---- */
+.proj-del { width: 22px; height: 22px; flex: none; opacity: 0; color: var(--muted); transition: opacity var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.it.proj:hover .proj-del, .it.proj:focus-within .proj-del { opacity: 1; }
+.proj-del:hover { color: #fca5a5; }
+.delp-dialog { width: 420px; max-width: calc(100vw - 32px); display: flex; flex-direction: column; gap: 10px; }
+.delp-desc { font-size: 13px; line-height: 1.5; margin: 0; }
+.delp-lbl { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

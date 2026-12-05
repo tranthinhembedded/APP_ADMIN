@@ -16,7 +16,7 @@ import {
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
 } from "@app/shared";
-import { createIssue, createProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
+import { createIssue, createProject, deleteProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
 import {
   addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
   listMeetings, listProjectDocsById, projectId, setMeetingUrl, updateDoc, updateMeeting,
@@ -26,7 +26,7 @@ import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
 import { addMessage, deleteMessage, getMessage, listMessages } from "./chat.js";
 import {
-  addConversationMessage, addMembers, createGroup, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
+  addConversationMessage, addMembers, createGroup, deleteMember, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
   listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, touchMember, unknownMembers,
 } from "./conversations.js";
 import { Google, GoogleError, googleDirFor } from "./google.js";
@@ -270,6 +270,28 @@ app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
   broadcast({ type: "project.created", project });
   await log(project.id, actorOf(req), "project.created", project.key, { title: project.name });
   return reply.code(201).send(project);
+});
+
+app.delete<{ Params: { key: string } }>("/api/projects/:key", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return reply.code(403).send({ error: blocked });
+  const key = String(req.params.key ?? "").trim().toUpperCase();
+  if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án không hợp lệ" });
+  const projBoards = await boards.list(key);
+  await boards.flush();
+  for (const b of projBoards) {
+    await boards.remove(b.id);
+    for (const [ws, bid] of boardOf) {
+      if (bid === b.id) boardOf.delete(ws);
+    }
+  }
+  const deleted = await deleteProject(db, key);
+  if (!deleted) return reply.code(404).send({ error: "Không có dự án này" });
+  try { rmSync(join(FILES_DIR, deleted.key), { recursive: true, force: true }); } catch {}
+  try { rmSync(join(REPOS_DIR, deleted.key), { recursive: true, force: true }); } catch {}
+  changed();
+  broadcast({ type: "project.deleted", id: deleted.id, key: deleted.key });
+  return { ok: true, id: deleted.id, key: deleted.key };
 });
 
 app.get<{ Params: { key: string } }>("/api/projects/:key/issues", async (req) => listIssues(db, req.params.key));
@@ -982,6 +1004,29 @@ app.post<{ Body: { name?: string } }>("/api/members", async (req, reply) => {
     broadcast({ type: "member.added", member });
   }
   return reply.code(added ? 201 : 200).send(member);
+});
+
+app.delete<{ Params: { name: string } }>("/api/members/:name", async (req, reply) => {
+  let target = "";
+  try { target = decodeURIComponent(String(req.params.name ?? "")).trim(); } catch { target = String(req.params.name ?? "").trim(); }
+  if (!target) return reply.code(400).send({ error: "Tên thành viên không hợp lệ" });
+  const me = actorOf(req);
+  if (target.toLowerCase() === me.toLowerCase()) {
+    return reply.code(400).send({ error: "Không thể tự xóa chính mình" });
+  }
+  const { deleted, affectedConversationIds } = await deleteMember(db, target);
+  if (!deleted) return reply.code(404).send({ error: "Không thấy thành viên này" });
+  for (const cid of affectedConversationIds) {
+    const empty = await dropIfEmpty(db, cid);
+    sendTo([deleted], { type: "conversation.removed", id: cid });
+    if (!empty) {
+      const updated = await getConversation(db, cid);
+      if (updated) sendTo(updated.members, { type: "conversation.upserted", conversation: updated });
+    }
+  }
+  changed();
+  broadcast({ type: "member.removed", name: deleted });
+  return { ok: true, name: deleted };
 });
 
 app.get("/api/conversations", async (req) => listConversations(db, actorOf(req)));

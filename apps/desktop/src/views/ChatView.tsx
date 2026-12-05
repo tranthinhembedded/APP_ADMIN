@@ -195,13 +195,14 @@ export function ChatThread({ messages, hasMore, me, placeholder, showSender = tr
 
 export function ChatView({
   project, messages, hasMore, me, issues, allMembers, onlineUsers,
-  onLoadMore, onSend, onDelete, onOpenIssue, onAddMember, onCreateGroup, onStartDirect,
+  onLoadMore, onSend, onDelete, onOpenIssue, onAddMember, onRemoveMember, onCreateGroup, onStartDirect,
 }: {
   project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; issues: Issue[];
   allMembers: Member[]; onlineUsers: Set<string>;
   onLoadMore: () => Promise<void>; onSend: (body: string, replyToId: number | null) => Promise<boolean>;
   onDelete: (id: number) => void; onOpenIssue: (id: number) => void;
   onAddMember: (name: string) => Promise<string | null>;
+  onRemoveMember: (name: string) => Promise<string | null>;
   onCreateGroup: () => void;
   onStartDirect: (person: string) => Promise<void>;
 }) {
@@ -209,13 +210,14 @@ export function ChatView({
   const [memberDraft, setMemberDraft] = useState("");
   const [addBusy, setAddBusy] = useState(false);
   const [addErr, setAddErr] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [rmBusy, setRmBusy] = useState(false);
   const addInputRef = useRef<HTMLInputElement>(null);
 
-  // Thành viên trong kênh: gộp toàn bộ thành viên trạm chủ + người đã nhắn + chính mình, ưu tiên người đang online.
+  // Thành viên trong kênh: lấy từ danh sách thành viên trạm chủ + chính mình, ưu tiên người đang online.
   const members = useMemo(() => {
     const seen = new Set<string>([me]);
     for (const m of allMembers) if (m.name) seen.add(m.name);
-    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].sender) seen.add(messages[i].sender);
     return Array.from(seen).filter(Boolean).sort((a, b) => {
       if (a === me) return -1;
       if (b === me) return 1;
@@ -223,7 +225,7 @@ export function ChatView({
       const bo = onlineUsers.has(b) ? 1 : 0;
       return bo - ao || a.toLowerCase().localeCompare(b.toLowerCase());
     });
-  }, [allMembers, messages, me, onlineUsers]);
+  }, [allMembers, me, onlineUsers]);
 
   const onlineCount = useMemo(
     () => members.filter((n) => n === me || onlineUsers.has(n)).length,
@@ -332,6 +334,7 @@ export function ChatView({
               {members.map((name) => {
                 const isMe = name === me;
                 const isOn = isMe || onlineUsers.has(name);
+                const confirming = confirmRemove === name;
                 return (
                   <div key={name} className="chat-mem">
                     <span className="chat-avwrap">
@@ -339,16 +342,47 @@ export function ChatView({
                       <i className={`chat-presence ${isOn ? "on" : ""}`} />
                     </span>
                     <span className="ell grow">{name}{isMe ? " (bạn)" : ""}</span>
-                    {!isMe && (
-                      <button
-                        type="button"
-                        className="link sm chat-dm-btn"
-                        title={`Nhắn riêng với ${name}`}
-                        onClick={() => void onStartDirect(name)}
-                      >
-                        Nhắn
-                      </button>
-                    )}
+                    {!isMe && (confirming ? (
+                      <span className="row" style={{ gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btnbad chat-xsbtn"
+                          disabled={rmBusy}
+                          onClick={async () => {
+                            setRmBusy(true);
+                            const err = await onRemoveMember(name);
+                            setRmBusy(false);
+                            if (err) setAddErr(err);
+                            else setConfirmRemove(null);
+                          }}
+                        >
+                          Xóa
+                        </button>
+                        <button type="button" className="btn2 chat-xsbtn" disabled={rmBusy} onClick={() => setConfirmRemove(null)}>
+                          Hủy
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="row" style={{ gap: 4 }}>
+                        <button
+                          type="button"
+                          className="link sm chat-dm-btn"
+                          title={`Nhắn riêng với ${name}`}
+                          onClick={() => void onStartDirect(name)}
+                        >
+                          Nhắn
+                        </button>
+                        <button
+                          type="button"
+                          className="xbtn chat-mem-rm"
+                          title={`Xóa ${name} khỏi nhóm`}
+                          aria-label={`Xóa thành viên ${name}`}
+                          onClick={() => { setConfirmRemove(name); setAddErr(null); }}
+                        >
+                          <IconClose size={12} />
+                        </button>
+                      </span>
+                    ))}
                   </div>
                 );
               })}

@@ -21,7 +21,7 @@ import {
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
   IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconMail, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconUpload, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
@@ -261,6 +261,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const convReqRef = useRef(0);
   const [filesDir, setFilesDir] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
+  const [delProject, setDelProject] = useState<Project | null>(null);
+  const [delConfirmKey, setDelConfirmKey] = useState("");
+  const [delBusy, setDelBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [addSignal, setAddSignal] = useState(0);
   setApiUser(meName);
@@ -522,6 +525,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         });
       }
     }
+    if (ev.type === "member.removed") {
+      setMembers((list) => list.filter((m) => m.name !== ev.name));
+    }
     if (ev.type === "hello" || ev.type === "backup") setBackup(ev.backup);
     if (ev.type === "google") setGoogle(ev.google);
     if (ev.type === "update.available") {
@@ -570,6 +576,14 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     }
     const mine = (pid: number) => pid === projectId.current;
     if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
+    if (ev.type === "project.deleted") {
+      setProjects((l) => {
+        const next = l.filter((p) => p.key !== ev.key);
+        setActive((cur) => (cur === ev.key ? (next[0]?.key ?? null) : cur));
+        return next;
+      });
+      setDelProject((cur) => (cur?.key === ev.key ? null : cur));
+    }
     if (ev.type === "doc.upserted" && mine(ev.doc.projectId)) setDocs((l) => upsert(l, ev.doc));
     if (ev.type === "doc.deleted" && mine(ev.projectId)) setDocs((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "board.upserted" && mine(ev.board.projectId)) {
@@ -1016,6 +1030,42 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       return (e as Error).message;
     }
   };
+  const removeMember = async (name: string): Promise<string | null> => {
+    if (!canEdit()) return "Đang mất kết nối trạm chủ";
+    try {
+      await api(base, `/api/members/${encodeURIComponent(name)}`, { method: "DELETE" });
+      setMembers((list) => list.filter((m) => m.name !== name));
+      void loadConversations();
+      flash(`Đã xóa thành viên ${name} khỏi nhóm`, true);
+      return null;
+    } catch (e) {
+      const msg = (e as Error).message;
+      flash(msg);
+      return msg;
+    }
+  };
+  const confirmDeleteProject = async () => {
+    if (!delProject || delBusy) return;
+    if (delConfirmKey.trim().toUpperCase() !== delProject.key) return;
+    setDelBusy(true);
+    try {
+      await api(base, `/api/projects/${encodeURIComponent(delProject.key)}`, { method: "DELETE" });
+      const goneKey = delProject.key;
+      const goneName = delProject.name;
+      setProjects((l) => {
+        const next = l.filter((p) => p.key !== goneKey);
+        setActive((cur) => (cur === goneKey ? (next[0]?.key ?? null) : cur));
+        return next;
+      });
+      setDelProject(null);
+      setDelConfirmKey("");
+      flash(`Đã xóa dự án ${goneName} (${goneKey})`, true);
+    } catch (e) {
+      flash(`Không xóa được dự án: ${(e as Error).message}`);
+    } finally {
+      setDelBusy(false);
+    }
+  };
   const createConversation = async (input: NewConversation): Promise<string | null> => {
     if (!canEdit()) return "Đang mất kết nối trạm chủ";
     try {
@@ -1368,7 +1418,23 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                     }
                   }}>
                     <span className={`chev ${openMenu ? "open" : ""}`}><IconChevron size={13} /></span>
-                    <span className="ell">{p.name}</span>
+                    <span className="ell grow">{p.name}</span>
+                    {cfg.role === "host" && (
+                      <button
+                        type="button"
+                        className="xbtn proj-del"
+                        aria-label={`Xóa dự án ${p.key}`}
+                        title={`Xóa dự án ${p.key}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!canEdit()) return;
+                          setDelProject(p);
+                          setDelConfirmKey("");
+                        }}
+                      >
+                        <IconTrash size={12} />
+                      </button>
+                    )}
                   </div>
                   {openMenu && (
                     <>
@@ -1502,6 +1568,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
                 onAddMember={addMember}
+                onRemoveMember={removeMember}
                 onCreateGroup={() => canEdit() && setNewConvMode("group")}
                 onStartDirect={startDirect} />
             : view === "code" ? <CodeView project={project} repos={repos} base={base} gitVersion={gitVersion}
@@ -1575,6 +1642,42 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         <span>{online} máy đang mở</span>
       </div>
       {newProject && <NewProjectDialog taken={projects.map((p) => p.key)} onSubmit={createProject} onCancel={() => setNewProject(false)} />}
+      {delProject && (
+        <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && !delBusy && setDelProject(null)}>
+          <div className="dialog delp-dialog" role="dialog" aria-modal="true" aria-label="Xóa dự án">
+            <h3>Xóa dự án {delProject.key}?</h3>
+            <p className="muted delp-desc">
+              Xóa dự án <b>{delProject.name}</b> sẽ xóa toàn bộ việc, tài liệu, bảng trắng, file, mã nguồn, lịch họp, lỗi và báo cáo thuộc dự án này. Không thể hoàn tác.
+            </p>
+            <label className="delp-lbl">
+              <span>Nhập mã dự án <b>{delProject.key}</b> để xác nhận</span>
+              <input
+                className="inp"
+                autoFocus
+                value={delConfirmKey}
+                disabled={delBusy}
+                placeholder={delProject.key}
+                onChange={(e) => setDelConfirmKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !delBusy) setDelProject(null);
+                  if (e.key === "Enter" && delConfirmKey.trim().toUpperCase() === delProject.key) void confirmDeleteProject();
+                }}
+              />
+            </label>
+            <div className="row" style={{ gap: 8, justifyContent: "flex-end", marginTop: 14 }}>
+              <button type="button" className="btn2" disabled={delBusy} onClick={() => setDelProject(null)}>Hủy</button>
+              <button
+                type="button"
+                className="btnbad"
+                disabled={delBusy || delConfirmKey.trim().toUpperCase() !== delProject.key}
+                onClick={() => void confirmDeleteProject()}
+              >
+                {delBusy ? "Đang xóa…" : "Xóa dự án"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {importOpen && project && (
         <ImportKanbanModal
           project={project}

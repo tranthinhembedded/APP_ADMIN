@@ -302,6 +302,12 @@ export async function createProject(db: Db, key: string, name: string): Promise<
   return r.rows[0] ?? null;
 }
 
+/** Xóa dự án cùng toàn bộ dữ liệu liên quan (ON DELETE CASCADE). null = không có dự án. */
+export async function deleteProject(db: Db, key: string): Promise<Project | null> {
+  const r = await db.query<Project>(`DELETE FROM projects WHERE key = $1 RETURNING id, key, name`, [key]);
+  return r.rows[0] ?? null;
+}
+
 export async function getIssue(db: Db, id: number): Promise<Issue | null> {
   const r = (await db.query<IssueRow>(`${ISSUE_SELECT} WHERE i.id = $1`, [id])).rows[0];
   return r ? toIssue(r) : null;
