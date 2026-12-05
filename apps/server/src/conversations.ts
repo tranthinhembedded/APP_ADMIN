@@ -28,6 +28,21 @@ export async function unknownMembers(db: Db, names: string[]): Promise<string[]>
   return names.filter((n) => !known.has(n));
 }
 
+/** Xóa thành viên khỏi bảng members và mọi cuộc trò chuyện đang tham gia. */
+export async function deleteMember(db: Db, name: string): Promise<{ deleted: string | null; affectedConversationIds: number[] }> {
+  return db.transaction(async (tx) => {
+    const convs = await tx.query<{ conversation_id: number }>(
+      `DELETE FROM conversation_members WHERE member = $1 RETURNING conversation_id`,
+      [name],
+    );
+    const del = await tx.query<{ name: string }>(`DELETE FROM members WHERE name = $1 RETURNING name`, [name]);
+    return {
+      deleted: del.rows[0]?.name ?? null,
+      affectedConversationIds: convs.rows.map((r) => r.conversation_id),
+    };
+  });
+}
+
 // ---------------- cuộc trò chuyện ----------------
 interface ConvRow {
   id: number; kind: ConversationKind; name: string; created_by: string; created_at: Date;

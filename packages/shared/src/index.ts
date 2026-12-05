@@ -544,11 +544,13 @@ export type ServerEvent =
   | { type: "backup"; backup: BackupInfo }
   | { type: "presence"; online: number; users?: string[] } // users: tên những người đang online
   | { type: "member.added"; member: Member }
+  | { type: "member.removed"; name: string }
   | { type: "google"; google: GoogleStatus }
   | { type: "update.available"; update: AppUpdateInfo; force?: boolean }
   | { type: "issue.upserted"; issue: Issue }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
   | { type: "project.created"; project: Project }
+  | { type: "project.deleted"; id: number; key: string }
   | { type: "doc.upserted"; doc: Doc }
   | { type: "doc.deleted"; id: number; projectId: number }
   | { type: "file.added"; file: FileInfo }
