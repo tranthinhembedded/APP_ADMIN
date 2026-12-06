@@ -595,7 +595,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       });
     }
     const mine = (pid: number) => pid === projectId.current;
-    if (ev.type === "project.created" || ev.type === "project.updated") setProjects((l) => upsert(l, ev.project));
+    if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
+    if (ev.type === "project.updated") {
+      setProjects((l) => upsert(l, ev.project));
+      if (ev.project.key === activeRef.current) {
+        api<ChatMessage[]>(base, `/api/projects/${ev.project.key}/messages`)
+          .then((cm) => { setMessages(cm); setChatMore(cm.length === CHAT_PAGE); })
+          .catch(() => { setMessages([]); setChatMore(false); });
+      }
+    }
     if (ev.type === "project.deleted") {
       setProjects((l) => {
         const next = l.filter((p) => p.key !== ev.key);
@@ -1719,7 +1727,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           ) : project ? (
             view === "timeline" ? <TimelineView project={project} issues={visibleIssues} selected={selIssue} onSelect={setSelIssue}
                 onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} />
-            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} base={base}
+            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} isHost={cfg.role === "host"} base={base}
                 issues={issues} meetings={meetings} docs={docs} errors={errors} boards={boards} files={files}
                 allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}

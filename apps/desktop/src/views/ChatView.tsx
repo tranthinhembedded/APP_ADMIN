@@ -84,8 +84,13 @@ const fileExt = (name: string) => {
   return name.slice(i + 1, i + 6).toUpperCase();
 };
 
-export const chatFileUrl = (base: string, id: string, download = false) =>
-  `${base}/api/chat/files/${encodeURIComponent(id)}${download ? "?download=1" : ""}`;
+export const chatFileUrl = (base: string, id: string, download = false, user = "") => {
+  const qs = new URLSearchParams();
+  if (download) qs.set("download", "1");
+  if (user) qs.set("user", user);
+  const q = qs.toString();
+  return `${base}/api/chat/files/${encodeURIComponent(id)}${q ? `?${q}` : ""}`;
+};
 
 async function uploadChatFile(base: string, file: File, userName: string): Promise<ChatAttachment> {
   if (file.size > CHAT_FILE_MAX_MB * 1024 * 1024) {
@@ -746,7 +751,7 @@ export function ChatThread({
                           onClick={() => setLightbox(img)}
                         >
                           <img
-                            src={chatFileUrl(base, img.id)}
+                            src={chatFileUrl(base, img.id, false, me)}
                             alt={img.name}
                             loading="lazy"
                             onLoad={() => { if (atBottom.current && box.current) box.current.scrollTop = box.current.scrollHeight; }}
@@ -769,7 +774,7 @@ export function ChatThread({
                             className="xbtn chat-file-dl"
                             title={`Tải ${f.name}`}
                             aria-label={`Tải ${f.name}`}
-                            onClick={() => void downloadFromUrl(chatFileUrl(base, f.id, true), f.name, f.size)}
+                            onClick={() => void downloadFromUrl(chatFileUrl(base, f.id, true, me), f.name, f.size)}
                           >
                             <IconDownload size={14} />
                           </button>
@@ -863,7 +868,7 @@ export function ChatThread({
             {staged.map((s) => (
               <div key={s.localId} className={`chat-st-item ${s.isImage ? "img" : "file"} ${s.uploading ? "busy" : ""}`}>
                 {s.isImage && (s.previewUrl || s.att) ? (
-                  <img src={s.previewUrl ?? chatFileUrl(base, s.att!.id)} alt={s.name} />
+                  <img src={s.previewUrl ?? chatFileUrl(base, s.att!.id, false, me)} alt={s.name} />
                 ) : (
                   <span className="chat-st-ico"><IconFileText size={15} /></span>
                 )}
@@ -979,7 +984,7 @@ export function ChatThread({
               <button
                 type="button"
                 className="btn2"
-                onClick={() => void downloadFromUrl(chatFileUrl(base, lightbox.id, true), lightbox.name, lightbox.size)}
+                onClick={() => void downloadFromUrl(chatFileUrl(base, lightbox.id, true, me), lightbox.name, lightbox.size)}
               >
                 <IconDownload size={14} />Tải về
               </button>
@@ -988,7 +993,7 @@ export function ChatThread({
               </button>
             </div>
             <div className="chat-lb-imgwrap">
-              <img src={chatFileUrl(base, lightbox.id)} alt={lightbox.name} />
+              <img src={chatFileUrl(base, lightbox.id, false, me)} alt={lightbox.name} />
             </div>
           </div>
         </div>
@@ -998,10 +1003,10 @@ export function ChatThread({
 }
 
 export function ChatView({
-  project, messages, hasMore, me, base, issues, meetings, docs, errors, boards, files, allMembers, onlineUsers,
+  project, messages, hasMore, me, isHost = false, base, issues, meetings, docs, errors, boards, files, allMembers, onlineUsers,
   onLoadMore, onSend, onDelete, onRef, onAddMember, onRemoveMember, onCreateGroup, onStartDirect, onFlash,
 }: {
-  project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; base: string;
+  project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; isHost?: boolean; base: string;
   issues: Issue[]; meetings: Meeting[]; docs: Doc[]; errors: ErrorLog[]; boards: BoardInfo[]; files: FileInfo[];
   allMembers: Member[]; onlineUsers: Set<string>;
   onLoadMore: () => Promise<void>;
@@ -1014,6 +1019,8 @@ export function ChatView({
   onStartDirect: (person: string) => Promise<void>;
   onFlash?: (msg: string, ok?: boolean) => void;
 }) {
+  const canViewChannel = !project.members?.length || project.members.some((n) => n.toLowerCase() === me.toLowerCase());
+  const canManageMembers = canViewChannel || isHost;
   const [adding, setAdding] = useState(false);
   const [memberDraft, setMemberDraft] = useState("");
   const [addBusy, setAddBusy] = useState(false);
@@ -1107,9 +1114,11 @@ export function ChatView({
           </div>
         </div>
         <div className="grow" />
-        <button className="btn2" onClick={openAdd}>
-          <IconUserPlus size={14} />Thêm thành viên
-        </button>
+        {canManageMembers && (
+          <button className="btn2" onClick={openAdd}>
+            <IconUserPlus size={14} />Thêm thành viên
+          </button>
+        )}
         <button className="btnp" onClick={onCreateGroup}>
           <IconUsers size={14} />Tạo nhóm mới
         </button>
@@ -1122,29 +1131,38 @@ export function ChatView({
             <div className="grow" />
             <span className="muted sm num">{members.length} thành viên</span>
           </div>
-          <ChatThread
-            messages={messages}
-            hasMore={hasMore}
-            me={me}
-            base={base}
-            placeholder={`Nhắn nhóm ${project.key}… (gõ @ nhắc người/lịch họp/tab, Ctrl+V dán ảnh)`}
-            sources={mentionSources}
-            onRef={onRef}
-            onLoadMore={onLoadMore}
-            onSend={onSend}
-            onDelete={onDelete}
-            onFlash={onFlash}
-          />
+          {canViewChannel ? (
+            <ChatThread
+              messages={messages}
+              hasMore={hasMore}
+              me={me}
+              base={base}
+              placeholder={`Nhắn nhóm ${project.key}… (gõ @ nhắc người/lịch họp/tab, Ctrl+V dán ảnh)`}
+              sources={mentionSources}
+              onRef={onRef}
+              onLoadMore={onLoadMore}
+              onSend={onSend}
+              onDelete={onDelete}
+              onFlash={onFlash}
+            />
+          ) : (
+            <div className="chat-locked" role="status">
+              <b>Bạn chưa thuộc danh sách thành viên của dự án {project.key}</b>
+              <p className="muted sm">Chỉ thành viên được thêm vào dự án mới xem và nhắn trong kênh này. Chat cá nhân và nhóm riêng của bạn vẫn hoạt động bình thường.</p>
+            </div>
+          )}
         </div>
 
         <aside className="chat-aside">
           <div className="dcard">
             <div className="row">
               <h4 className="grow">Thành viên nhóm ({members.length})</h4>
-              <button className="link sm" onClick={() => (adding ? setAdding(false) : openAdd())}>
-                <IconUserPlus size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-                {adding ? "Đóng" : "Thêm"}
-              </button>
+              {canManageMembers && (
+                <button className="link sm" onClick={() => (adding ? setAdding(false) : openAdd())}>
+                  <IconUserPlus size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                  {adding ? "Đóng" : "Thêm"}
+                </button>
+              )}
             </div>
 
             {adding && (

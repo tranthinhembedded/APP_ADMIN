@@ -26,8 +26,19 @@ export async function getChatUpload(db: Db, id: string): Promise<ChatUploadRow |
   return (await db.query<ChatUploadRow>(`SELECT * FROM chat_uploads WHERE id = $1`, [id])).rows[0] ?? null;
 }
 
-/** Chuẩn hóa danh sách đính kèm gửi kèm tin nhắn theo dữ liệu thật trong DB. */
-export async function resolveChatAttachments(db: Db, input?: ChatAttachment[] | null): Promise<ChatAttachment[]> {
+/** Tìm tin nhắn gắn với tệp chat để kiểm tra quyền truy cập theo cuộc trò chuyện hoặc dự án. */
+export async function findChatUploadScope(db: Db, id: string): Promise<{ projectId: number | null; conversationId: number | null } | null> {
+  const r = (await db.query<{ project_id: number | null; conversation_id: number | null }>(
+    `SELECT project_id, conversation_id FROM chat_messages
+     WHERE attachments @> jsonb_build_array(jsonb_build_object('id', $1::text))
+     ORDER BY id DESC LIMIT 1`,
+    [id],
+  )).rows[0];
+  return r ? { projectId: r.project_id, conversationId: r.conversation_id } : null;
+}
+
+/** Chuẩn hóa danh sách đính kèm gửi kèm tin nhắn theo dữ liệu thật trong DB (chỉ nhận tệp do chính người gửi tải lên). */
+export async function resolveChatAttachments(db: Db, input?: ChatAttachment[] | null, uploader?: string): Promise<ChatAttachment[]> {
   if (!Array.isArray(input) || !input.length) return [];
   const ids: string[] = [];
   const seen = new Set<string>();
@@ -40,7 +51,12 @@ export async function resolveChatAttachments(db: Db, input?: ChatAttachment[] | 
   }
   if (!ids.length) return [];
   const rows = (await db.query<ChatUploadRow>(`SELECT * FROM chat_uploads WHERE id = ANY($1::text[])`, [ids])).rows;
-  const byId = new Map(rows.map((r) => [r.id, toAttachment(r)]));
+  const owner = uploader?.trim().toLowerCase() ?? "";
+  const byId = new Map(
+    rows
+      .filter((r) => !owner || r.uploader.trim().toLowerCase() === owner)
+      .map((r) => [r.id, toAttachment(r)]),
+  );
   return ids.map((id) => byId.get(id)).filter((x): x is ChatAttachment => !!x);
 }
 

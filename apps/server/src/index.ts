@@ -16,7 +16,7 @@ import {
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
 } from "@app/shared";
-import { createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, listIssues, listProjects, listProjectSubtree, openDb, patchProjectMembers, seedIfEmpty, updateIssue } from "./db.js";
+import { createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, getProjectByKey, listIssues, listProjects, listProjectSubtree, openDb, patchProjectMembers, seedIfEmpty, updateIssue } from "./db.js";
 import {
   addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
   listMeetings, listProjectDocsById, projectId, setMeetingUrl, updateDoc, updateMeeting,
@@ -24,7 +24,7 @@ import {
 import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
-import { addChatUpload, addMessage, deleteMessage, getChatUpload, getMessage, isChatImageMime, listMessages, resolveChatAttachments } from "./chat.js";
+import { addChatUpload, addMessage, deleteMessage, findChatUploadScope, getChatUpload, getMessage, isChatImageMime, listMessages, resolveChatAttachments } from "./chat.js";
 import {
   addConversationMessage, addMembers, createGroup, deleteMember, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
   listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, touchMember, unknownMembers,
@@ -111,10 +111,17 @@ const clients = new Set<WebSocket>();
 const clientUser = new Map<WebSocket, string>(); // máy nào đang đăng nhập tên gì (từ /ws?user=)
 const send = (ws: WebSocket, ev: ServerEvent) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(ev));
 const broadcast = (ev: ServerEvent) => clients.forEach((ws) => send(ws, ev));
-/** Chỉ gửi tới máy của những người trong danh sách (sự kiện trò chuyện riêng). */
+const sameUser = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const hasUser = (list: Iterable<string>, user: string) => {
+  const u = user.trim().toLowerCase();
+  if (!u) return false;
+  for (const item of list) if (item.trim().toLowerCase() === u) return true;
+  return false;
+};
+/** Chỉ gửi tới máy của những người trong danh sách (sự kiện trò chuyện riêng & kênh dự án giới hạn thành viên). */
 const sendTo = (names: Iterable<string>, ev: ServerEvent) => {
-  const want = new Set(names);
-  clientUser.forEach((u, ws) => { if (want.has(u)) send(ws, ev); });
+  const want = new Set([...names].map((n) => n.trim().toLowerCase()).filter(Boolean));
+  clientUser.forEach((u, ws) => { if (want.has(u.trim().toLowerCase())) send(ws, ev); });
 };
 const onlineUsers = () => new Set(clientUser.values());
 const presence = (): ServerEvent => ({ type: "presence", online: clients.size, users: [...onlineUsers()].sort() });
@@ -139,10 +146,13 @@ const google = new Google(GOOGLE_DIR, (g) => broadcast({ type: "google", google:
 const gmail = new GmailRelay(() => google.clientConfig());
 
 // ---- ai thao tác: app gửi tên qua header; ghi nhật ký rồi đẩy realtime ----
-const actorOf = (req: FastifyRequest) => {
+const rawUserOf = (req: FastifyRequest) => {
   const h = req.headers[USER_HEADER];
-  try { return decodeURIComponent(String(h ?? "")).trim().slice(0, 60) || "Không rõ"; } catch { return "Không rõ"; }
+  try { return decodeURIComponent(String(h ?? "")).trim().slice(0, 60); } catch { return ""; }
 };
+const actorOf = (req: FastifyRequest) => rawUserOf(req) || "Không rõ";
+const canAccessProjectChat = (proj: { members: string[] }, user: string) =>
+  proj.members.length === 0 || (!!user && hasUser(proj.members, user));
 const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...infer R] ? R : never) => {
   const activity = await addActivity(db, ...args);
   broadcast({ type: "activity.added", activity });
@@ -308,6 +318,12 @@ app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
 app.patch<{ Params: { key: string }; Body: { add?: string[]; remove?: string[] } }>("/api/projects/:key/members", async (req, reply) => {
   const key = String(req.params.key ?? "").trim().toUpperCase();
   if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án không hợp lệ" });
+  const cur = await getProjectByKey(db, key);
+  if (!cur) return reply.code(404).send({ error: "Không có dự án này" });
+  const isHostReq = !hostOnly(req);
+  if (!isHostReq && !canAccessProjectChat(cur, rawUserOf(req))) {
+    return reply.code(403).send({ error: "Chỉ thành viên dự án hoặc trạm chủ mới đổi được thành viên dự án" });
+  }
   const add = cleanMemberList(req.body?.add);
   const remove = cleanMemberList(req.body?.remove);
   for (const m of add) {
@@ -1020,6 +1036,8 @@ app.post("/api/google/disconnect", async (req, reply) => {
 // ---- chat ----
 // Không ghi nhật ký hoạt động cho tin nhắn để nhật ký khỏi bị ngập.
 app.post("/api/chat/files", async (req, reply) => {
+  const uploader = rawUserOf(req);
+  if (!uploader) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
   let name = "";
   try { name = decodeURIComponent(String(req.headers[FILE_NAME_HEADER] ?? "")).trim(); } catch { /* tên hỏng */ }
   if (!name) name = `tep_${stamp()}`;
@@ -1044,17 +1062,35 @@ app.post("/api/chat/files", async (req, reply) => {
     const code = (e as NodeJS.ErrnoException).code;
     return reply.code(code ? 500 : 413).send({ error: code ? `Không ghi được vào ${FILES_DIR} (${code})` : (e as Error).message });
   }
-  const att = await addChatUpload(db, id, name.slice(0, 180), mime, size, rel, actorOf(req));
+  const att = await addChatUpload(db, id, name.slice(0, 180), mime, size, rel, uploader);
   changed();
   return reply.code(201).send(att);
 });
 
-app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/chat/files/:id", async (req, reply) => {
+app.get<{ Params: { id: string }; Querystring: { download?: string; user?: string } }>("/api/chat/files/:id", async (req, reply) => {
   const id = String(req.params.id ?? "").trim();
   if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) return reply.code(400).send({ error: "Mã tệp không hợp lệ" });
   const f = await getChatUpload(db, id);
   const full = f && join(FILES_DIR, f.stored);
   if (!f || !full || !existsSync(full)) return reply.code(404).send({ error: "Không thấy tệp trên trạm chủ" });
+  const requester = rawUserOf(req) || cleanName(req.query.user);
+  const scope = await findChatUploadScope(db, f.id);
+  if (scope?.conversationId != null) {
+    const conv = await getConversation(db, scope.conversationId);
+    if (!conv || !requester || !hasUser(conv.members, requester)) {
+      return reply.code(403).send({ error: "Bạn không có quyền xem tệp của cuộc trò chuyện này" });
+    }
+  } else if (scope?.projectId != null) {
+    const proj = await getProjectById(db, scope.projectId);
+    if (!proj || !canAccessProjectChat(proj, requester)) {
+      return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án mới xem được tệp này" });
+    }
+  } else {
+    // Tệp vừa tải lên chờ gửi tin: chỉ đúng người tải lên mới xem được.
+    if (!requester || !sameUser(f.uploader, requester)) {
+      return reply.code(403).send({ error: "Không có quyền truy cập tệp này" });
+    }
+  }
   const inline = isChatImageMime(f.mime) && req.query.download !== "1";
   reply.header("content-type", inline ? f.mime : "application/octet-stream");
   reply.header("content-length", statSync(full).size);
@@ -1063,30 +1099,42 @@ app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/ch
   return reply.send(createReadStream(full));
 });
 
-app.get<{ Params: { key: string }; Querystring: { before?: string; limit?: string } }>("/api/projects/:key/messages", async (req) => {
+app.get<{ Params: { key: string }; Querystring: { before?: string; limit?: string } }>("/api/projects/:key/messages", async (req, reply) => {
+  const proj = await getProjectByKey(db, req.params.key);
+  if (!proj) return reply.code(404).send({ error: "Không có dự án" });
+  if (!canAccessProjectChat(proj, rawUserOf(req))) {
+    return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án này mới xem được chat nhóm dự án" });
+  }
   const before = Number(req.query.before);
   return listMessages(db, req.params.key, Number.isInteger(before) && before > 0 ? before : null, Number(req.query.limit ?? CHAT_PAGE) || CHAT_PAGE);
 });
 
 app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/messages", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
   const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
   if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Tin nhắn quá ${CHAT_MAX_LEN} ký tự` });
-  const attachments = await resolveChatAttachments(db, req.body?.attachments);
+  const proj = await getProjectByKey(db, req.params.key);
+  if (!proj) return reply.code(404).send({ error: "Không có dự án" });
+  if (!canAccessProjectChat(proj, me)) {
+    return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án này mới gửi được tin trong chat nhóm dự án" });
+  }
+  const attachments = await resolveChatAttachments(db, req.body?.attachments, me);
   if (!body && !attachments.length) return reply.code(400).send({ error: "Tin nhắn trống" });
-  const pid = await projectId(db, req.params.key);
-  if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
   const replyToId = req.body?.replyToId == null ? null : Number(req.body.replyToId);
-  if (replyToId != null && (await getMessage(db, replyToId))?.projectId !== pid) {
+  if (replyToId != null && (await getMessage(db, replyToId))?.projectId !== proj.id) {
     return reply.code(400).send({ error: "Tin được trả lời không có hoặc đã bị xóa" });
   }
-  const message = await addMessage(db, pid, actorOf(req), body, replyToId, attachments);
+  const message = await addMessage(db, proj.id, me, body, replyToId, attachments);
   changed();
-  broadcast({ type: "chat.added", message });
-  const mentioned = body ? findMentions(body, await memberNames()) : [];
+  if (proj.members.length > 0) sendTo(proj.members, { type: "chat.added", message });
+  else broadcast({ type: "chat.added", message });
+  const pool = proj.members.length > 0 ? proj.members : await memberNames();
+  const mentioned = body ? findMentions(body, pool) : [];
   if (mentioned.length) {
     const preview = chatSnippet(body, attachments);
     await notify(mentioned, {
-      kind: "mention", title: message.sender, body: `nhắc bạn trong chat ${req.params.key}: ${preview}`, actor: message.sender, projectId: pid,
+      kind: "mention", title: message.sender, body: `nhắc bạn trong chat ${req.params.key}: ${preview}`, actor: message.sender, projectId: proj.id,
       link: { projectKey: req.params.key, messageId: message.id, view: "chat" },
     });
   }
@@ -1094,23 +1142,26 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
 });
 
 app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
   const m = await getMessage(db, Number(req.params.id));
   if (!m) {
     // tin trong cuộc trò chuyện nhóm/cá nhân
     const c = await getConversationMessage(db, Number(req.params.id));
     if (!c) return reply.code(404).send({ error: "Không có tin nhắn này" });
-    const me = actorOf(req);
-    if (c.sender !== me) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
+    if (!sameUser(c.sender, me)) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
     const conv = await getConversation(db, c.conversationId);
     await deleteMessage(db, c.id);
     changed();
     sendTo(conv?.members ?? [me], { type: "dm.deleted", id: c.id, conversationId: c.conversationId });
     return { ok: true };
   }
-  if (m.sender !== actorOf(req)) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
+  if (!sameUser(m.sender, me)) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
+  const proj = await getProjectById(db, m.projectId);
   await deleteMessage(db, m.id);
   changed();
-  broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
+  if (proj?.members.length) sendTo(proj.members, { type: "chat.deleted", id: m.id, projectId: m.projectId });
+  else broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
   return { ok: true };
 });
 
@@ -1153,7 +1204,11 @@ app.delete<{ Params: { name: string } }>("/api/members/:name", async (req, reply
   return { ok: true, name: deleted };
 });
 
-app.get("/api/conversations", async (req) => listConversations(db, actorOf(req)));
+app.get("/api/conversations", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
+  return listConversations(db, me);
+});
 
 /** Đọc danh sách tên từ body: bỏ trống, bỏ trùng, cắt 60 ký tự. */
 const nameList = (v: unknown): string[] | null =>
@@ -1190,9 +1245,11 @@ app.post<{ Body: NewConversation }>("/api/conversations", async (req, reply) => 
 /** Lấy cuộc trò chuyện và kiểm mình có trong đó. */
 type Mine = { ok: true; conv: ConversationInfo } | { ok: false; code: number; error: string };
 const myConversation = async (req: FastifyRequest<{ Params: { id: string } }>): Promise<Mine> => {
+  const me = rawUserOf(req);
+  if (!me) return { ok: false, code: 401, error: "Thiếu thông tin người dùng" };
   const conv = await getConversation(db, Number(req.params.id));
   if (!conv) return { ok: false, code: 404, error: "Không có cuộc trò chuyện này" };
-  if (!conv.members.includes(actorOf(req))) return { ok: false, code: 403, error: "Bạn không ở trong cuộc trò chuyện này" };
+  if (!hasUser(conv.members, me)) return { ok: false, code: 403, error: "Bạn không ở trong cuộc trò chuyện này" };
   return { ok: true, conv };
 };
 
@@ -1233,15 +1290,15 @@ app.get<{ Params: { id: string }; Querystring: { before?: string; limit?: string
 app.post<{ Params: { id: string }; Body: NewChatMessage }>("/api/conversations/:id/messages", async (req, reply) => {
   const r = await myConversation(req);
   if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const me = rawUserOf(req);
   const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
   if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Tin nhắn quá ${CHAT_MAX_LEN} ký tự` });
-  const attachments = await resolveChatAttachments(db, req.body?.attachments);
+  const attachments = await resolveChatAttachments(db, req.body?.attachments, me);
   if (!body && !attachments.length) return reply.code(400).send({ error: "Tin nhắn trống" });
   const replyToId = req.body?.replyToId == null ? null : Number(req.body.replyToId);
   if (replyToId != null && (await getConversationMessage(db, replyToId))?.conversationId !== r.conv.id) {
     return reply.code(400).send({ error: "Tin được trả lời không có hoặc đã bị xóa" });
   }
-  const me = actorOf(req);
   const message = await addConversationMessage(db, r.conv.id, me, body, replyToId, attachments);
   await markRead(db, r.conv.id, me, message.id); // tin mình gửi coi như đã đọc
   changed();
