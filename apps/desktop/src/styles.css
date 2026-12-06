@@ -416,7 +416,7 @@ input[type="date"], input[type="time"] { color-scheme: dark; }
 .md hr { border: none; border-top: 1px solid var(--line); margin: 14px 0; }
 
 /* ---- file ---- */
-.ftr { grid-template-columns: minmax(0, 1fr) 110px 32px 112px 186px; }
+.ftr { grid-template-columns: minmax(0, 1fr) 136px 94px 32px 104px 156px; }
 .drop { transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
 .drop.over { border-color: var(--acc); background: rgba(88, 101, 242, 0.1); box-shadow: inset 0 0 0 1px rgba(88, 101, 242, 0.4); }
 .grow2col { min-width: 0; }
@@ -1641,6 +1641,34 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .chat-pinned-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; color: #fde047; margin-bottom: 3px; }
 .chat-act .xbtn.pin-on { color: #fde047; }
 .chat-edit-box textarea { width: 100%; min-width: 220px; resize: vertical; font-size: 13px; }
+
+/* ---- Đợt 4: Thùng rác, Lịch sử & Xung đột tài liệu, Bộ lọc Error & File Drive, DailyTask ↔ Kanban ---- */
+.trash-modal { width: min(640px, 92vw); max-height: 80vh; gap: 6px; }
+.trash-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 56vh; padding-right: 2px; }
+.trash-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); }
+.trash-ico { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; background: rgba(99, 102, 241, 0.14); color: var(--acc); flex: none; }
+.trash-kind { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+.trash-kind.issue { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+.trash-kind.doc { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; }
+
+.doc-trash-btn { width: 100%; justify-content: center; height: 30px; font-size: 12.5px; }
+.doc-conflict { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: rgba(240, 178, 50, 0.14); border: 1px solid rgba(240, 178, 50, 0.45); color: #fde68a; font-size: 13px; }
+.doc-hist { padding: 10px 12px; border-radius: 10px; background: rgba(12, 20, 38, 0.72); border: 1px solid var(--line); max-height: 220px; overflow-y: auto; }
+.doc-hist-list { display: flex; flex-direction: column; gap: 6px; }
+.doc-hist-row { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 8px; background: rgba(255, 255, 255, 0.025); border: 1px solid var(--line2); }
+
+.dt-issue-tag { display: inline-flex; align-items: center; padding: 1px 6px; margin-right: 6px; border-radius: 5px; font-size: 11px; font-weight: 700; font-family: var(--mono); background: rgba(99, 102, 241, 0.2); color: #c7d2fe; border: 1px solid rgba(99, 102, 241, 0.38); vertical-align: middle; }
+
+.err-filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 12px; }
+.file-bar { display: flex; flex-direction: column; gap: 8px; margin: -4px 0 12px; }
+.file-folders { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ff-chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 12.5px; cursor: pointer; transition: all var(--t-fast) var(--ease); }
+.ff-chip:hover { color: var(--ink); border-color: var(--acc); }
+.ff-chip.on { background: var(--acc-soft); color: #e0e7ff; border-color: var(--acc); font-weight: 600; }
+.ff-chip.add { border-style: dashed; color: var(--tech); }
+.ff-new-inp { height: 28px; width: 170px; padding: 0 8px; font-size: 12.5px; }
+.ff-row-sel { width: 100%; height: 28px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line); background: rgba(15, 23, 42, 0.72); color: var(--ink); font-size: 12px; }
+.ff-row-sel:focus { outline: none; border-color: var(--acc); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }

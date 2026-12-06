@@ -7,10 +7,10 @@ import {
   type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
   type GoogleClientConfig, type GoogleStatus, type IssueComment, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type MyIssue, type NewConversation, type NewIssueComment, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
-  type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
+  type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo, type TrashItem,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
   setMySession, can,
 } from "./api";
@@ -29,8 +29,9 @@ import { IssueDetail } from "./views/IssueDetail";
 import { ErrorLogView } from "./views/ErrorLogView";
 import { ActivityView } from "./views/ActivityView";
 import { TimelineView } from "./views/TimelineView";
-import { DocsView } from "./views/DocsView";
+import { DocsView, type DocPatchResult } from "./views/DocsView";
 import { FilesView } from "./views/FilesView";
+import { TrashModal } from "./views/TrashModal";
 import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
@@ -376,6 +377,8 @@ function Shell({
   const [mails, setMails] = useState<MailSummary[]>([]);
   const [gmail, setGmail] = useState<GmailAccount | null>(loadGmail);
   const [files, setFiles] = useState<FileInfo[]>([]);
+  const [trash, setTrash] = useState<TrashItem[]>([]);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [gitVersion, setGitVersion] = useState<string | null | undefined>(undefined);
@@ -642,17 +645,19 @@ function Shell({
       api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
-    // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng/báo cáo: bỏ qua, các màn khác vẫn chạy.
-    const [cm, rs, bs, ml] = await Promise.all([
+    // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng/báo cáo/thùng rác: bỏ qua, các màn khác vẫn chạy.
+    const [cm, rs, bs, ml, tr] = await Promise.all([
       api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []),
       code.listRepos(base, key).catch(() => []),
       listBoards(base, key).catch(() => []),
       listMails(base, key).catch(() => []),
+      trashApi.list(base, key).catch(() => []),
     ]);
     setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
     setRepos(rs);
     setBoards(bs);
     setMails(sortMails(ml));
+    setTrash(tr);
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -758,6 +763,9 @@ function Shell({
         return i < 0 ? [ev.error, ...list] : list.map((x) => (x.id === ev.error.id ? ev.error : x));
       });
     }
+    if (ev.type === "error.deleted" && ev.projectId === projectId.current) {
+      setErrors((list) => list.filter((x) => x.id !== ev.id));
+    }
     const mine = (pid: number) => pid === projectId.current;
     if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
     if (ev.type === "project.updated") {
@@ -800,7 +808,11 @@ function Shell({
       void loadDaily(dailyDateRef.current);
     }
     if (ev.type === "file.added" && mine(ev.file.projectId)) setFiles((l) => upsert(l, ev.file, true));
+    if (ev.type === "file.updated" && mine(ev.file.projectId)) setFiles((l) => l.map((x) => (x.id === ev.file.id ? ev.file : x)));
     if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "trash.changed" && mine(ev.projectId) && activeRef.current) {
+      void trashApi.list(base, activeRef.current).then(setTrash).catch(() => {});
+    }
     if (ev.type === "meeting.upserted" && mine(ev.meeting.projectId)) setMeetings((l) => upsert(l, ev.meeting).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
     if (ev.type === "meeting.deleted" && mine(ev.projectId)) setMeetings((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "chat.added" && mine(ev.message.projectId)) {
@@ -1136,6 +1148,15 @@ function Shell({
     } catch (e) { flash(`Không lưu được: ${(e as Error).message}`); }
   };
 
+  const deleteError = async (id: number) => {
+    if (!canEdit()) return;
+    try {
+      await deleteErrorApi(base, id);
+      setErrors((l) => l.filter((x) => x.id !== id));
+      flash("Đã xóa lỗi", true);
+    } catch (e) { flash(`Không xóa được lỗi: ${(e as Error).message}`); }
+  };
+
   const openErrors = errors.filter((e) => e.status === "open").length;
   const myCount = myIssues.filter((i) => i.status !== "done").length;
   const visibleIssues = useMemo(
@@ -1165,7 +1186,8 @@ function Shell({
       return next;
     });
     setSelIssue((s) => (s === id ? null : s));
-    flash(cur ? `Đã xóa việc ${cur.key}` : "Đã xóa việc", true);
+    if (active) void trashApi.list(base, active).then(setTrash).catch(() => {});
+    flash(cur ? `Đã chuyển việc ${cur.key} vào thùng rác (giữ 7 ngày)` : "Đã chuyển việc vào thùng rác", true);
     return true;
   };
   const createProject = async (p: NewProject) => {
@@ -1186,10 +1208,19 @@ function Shell({
     if (d) setDocs((l) => upsert(l, d));
     return d;
   };
-  const patchDoc = async (id: number, p: DocPatch) => {
-    const d = await call<Doc>(`/api/docs/${id}`, "PATCH", p);
-    if (d) setDocs((l) => upsert(l, d));
-    return !!d;
+  const patchDoc = async (id: number, p: DocPatch): Promise<DocPatchResult> => {
+    if (!canEdit()) return { ok: false };
+    try {
+      const d = await api<Doc>(base, `/api/docs/${id}`, { method: "PATCH", body: p });
+      setDocs((l) => upsert(l, d));
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.raw?.conflict && e.raw?.current) {
+        return { ok: false, conflict: e.raw.current as Doc };
+      }
+      flash(`Không lưu được: ${(e as Error).message}`);
+      return { ok: false };
+    }
   };
   const deleteDoc = async (id: number) => {
     if (await call(`/api/docs/${id}`, "DELETE")) {
@@ -1202,9 +1233,41 @@ function Shell({
         }
         return l.filter((x) => !drop.has(x.id));
       });
+      if (active) void trashApi.list(base, active).then(setTrash).catch(() => {});
+      flash("Đã chuyển tài liệu vào thùng rác (giữ 7 ngày)", true);
     }
   };
   const deleteFile = async (id: number) => { if (await call(`/api/files/${id}`, "DELETE")) setFiles((l) => l.filter((x) => x.id !== id)); };
+  const changeFileFolder = async (id: number, folder: string) => {
+    if (!canEdit()) return;
+    try {
+      const updated = await updateFileFolder(base, id, folder);
+      setFiles((l) => l.map((x) => (x.id === updated.id ? updated : x)));
+      flash(folder ? `Đã chuyển vào thư mục "${folder}"` : "Đã bỏ phân loại thư mục", true);
+    } catch (e) { flash(`Không đổi được thư mục: ${(e as Error).message}`); }
+  };
+  const restoreTrash = async (id: number) => {
+    if (!canEdit()) return;
+    try {
+      const res = await trashApi.restore(base, id);
+      setTrash((l) => l.filter((x) => x.id !== id));
+      if (res.kind === "issue" && res.issue) {
+        setIssues((l) => upsert(l, res.issue!));
+        flash(`Đã khôi phục việc ${res.issue.key}`, true);
+      } else if (res.kind === "doc" && res.doc) {
+        setDocs((l) => upsert(l, res.doc!));
+        flash(`Đã khôi phục tài liệu "${res.doc.title}"`, true);
+      }
+    } catch (e) { flash(`Không khôi phục được: ${(e as Error).message}`); }
+  };
+  const removeTrash = async (id: number) => {
+    if (!canEdit()) return;
+    try {
+      await trashApi.remove(base, id);
+      setTrash((l) => l.filter((x) => x.id !== id));
+      flash("Đã xóa hẳn khỏi thùng rác", true);
+    } catch (e) { flash(`Không xóa được: ${(e as Error).message}`); }
+  };
   const createMeeting = async (m: NewMeeting) => {
     const r = active ? await call<MeetingResult>(`/api/projects/${active}/meetings`, "POST", m) : null;
     if (r) {
@@ -1572,10 +1635,10 @@ function Shell({
     [issues, meName],
   );
 
-  const addDailyTask = async (title: string, note: string, done: boolean) => {
+  const addDailyTask = async (title: string, note: string, done: boolean, issueId?: number | null) => {
     if (!canEdit()) return;
     try {
-      const created = await daily.create(base, { taskDate: dailyDate, title, note, done });
+      const created = await daily.create(base, { taskDate: dailyDate, title, note, done, issueId: issueId ?? null });
       setDailyItems((l) => upsert(l, created).sort((a, b) => a.position - b.position || a.id - b.id));
       void loadDaily(dailyDate);
     } catch (e) { flash((e as Error).message); }
@@ -2006,7 +2069,10 @@ function Shell({
                 onRepoCreated={(r) => setRepos((l) => upsert(l, r).sort((a, b) => a.name.localeCompare(b.name)))}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
                 onOpenExternal={open} onFlash={flash} />
-            : view === "docs" ? <DocsView project={project} docs={docs} me={meName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} onFlash={flash} />
+            : view === "docs" ? <DocsView project={project} docs={docs} me={meName} base={base} focusId={focusDoc}
+                trashCount={trash.length} onOpenTrash={() => setTrashOpen(true)}
+                onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc}
+                onRestored={(d) => setDocs((l) => upsert(l, d))} onLink={open} onFlash={flash} />
             : view === "whiteboard" ? (
               <Suspense fallback={<div className="empty">Đang tải bảng trắng…</div>}>
                 <WhiteboardView
@@ -2023,12 +2089,12 @@ function Shell({
               </Suspense>
             )
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
-                canEdit={canEdit} onDelete={deleteFile} onFlash={flash}
+                canEdit={canEdit} onDelete={deleteFile} onChangeFolder={changeFileFolder} onFlash={flash}
                 onOpenFolder={() => filesDir && open(files.length ? `${filesDir}${filesDir.includes("\\") ? "\\" : "/"}${project.key}` : filesDir)} />
             : view === "meetings" ? <MeetingsView project={project} meetings={meetings} me={cfg.userName} focusId={focusMeeting}
                 google={google} isHost={cfg.role === "host"} onCreate={createMeeting} onPatch={patchMeeting} onDelete={deleteMeeting}
                 onCreateMeetRoom={createMeetRoom} onGoogleConfig={saveGoogleConfig} onGoogleConnect={connectGoogle} onGoogleDisconnect={disconnectGoogle} onOpen={open} />
-            : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} focusId={focusError} onCreate={createError} onPatch={patchError} />
+            : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} members={teamNames} focusId={focusError} onCreate={createError} onPatch={patchError} onDelete={deleteError} />
             : view === "report" ? (
               <ReportView
                 project={project}
@@ -2050,7 +2116,9 @@ function Shell({
                 setSelIssue(null);
               }} issues={visibleIssues} members={teamNames} onMove={move} onCreate={create}
                 onAssign={(id, assignee) => void patchIssue(id, { assignee })}
-                onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
+                onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)}
+                trashCount={trash.length} onOpenTrash={() => setTrashOpen(true)}
+                selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />
           ) : (
             <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => openNewProject(null)}><IconPlus size={17} />Thêm dự án đầu tiên</button> : "Đang kết nối trạm chủ…"}</div>
@@ -2149,6 +2217,15 @@ function Shell({
           onAddMember={cfg.role === "host" ? addMember : undefined}
           onSubmit={createConversation}
           onCancel={() => setNewConvMode(null)}
+        />
+      )}
+      {trashOpen && project && (
+        <TrashModal
+          project={project}
+          items={trash}
+          onRestore={restoreTrash}
+          onDelete={removeTrash}
+          onClose={() => setTrashOpen(false)}
         />
       )}
       {searchOpen && (
@@ -2354,10 +2431,11 @@ function Shell({
 
 // ================= board =================
 
-function Board({ project, parentProject, onOpenParent, issues, members, onMove, onCreate, onAssign, onDelete, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
+function Board({ project, parentProject, onOpenParent, issues, members, onMove, onCreate, onAssign, onDelete, onImport, trashCount = 0, onOpenTrash, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
   project: Project; parentProject: Project | null; onOpenParent: () => void; issues: Issue[]; members: string[];
   onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string, assignee: string | null) => void;
   onAssign: (id: number, assignee: string | null) => void; onDelete: (id: number) => Promise<boolean>; onImport: () => void;
+  trashCount?: number; onOpenTrash?: () => void;
   selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode; addSignal: number;
 }) {
   const [adding, setAdding] = useState(false);
@@ -2434,6 +2512,11 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
         </div>
         <div className="grow" />
         {viewSwitch}
+        {onOpenTrash && (
+          <button className="btn2" onClick={onOpenTrash} title="Mở thùng rác dự án (giữ tạm 7 ngày)">
+            <IconTrash size={14} />Thùng rác{trashCount > 0 ? ` (${trashCount})` : ""}
+          </button>
+        )}
         <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
         <button className="btnp" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
       </div>

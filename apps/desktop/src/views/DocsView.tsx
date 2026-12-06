@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { DOC_MAX_DEPTH, type Doc, type DocPatch, type Project } from "@app/shared";
-import { can } from "../api";
+import { DOC_MAX_DEPTH, type Doc, type DocPatch, type DocVersion, type Project } from "@app/shared";
+import { can, docVersions } from "../api";
 import { saveBlobDownload } from "../downloads";
-import { IconChevron, IconDownload, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconTrash } from "../icons";
+import { IconActivity, IconChevron, IconClose, IconDownload, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconTrash } from "../icons";
 import { Markdown, toggleTaskLine } from "../markdown";
 import { fmtDateTime } from "../ui";
+
+export type DocPatchResult = { ok: true } | { ok: false; conflict?: Doc };
 
 function safeFileName(raw: string): string {
   return raw
@@ -81,11 +83,14 @@ function pathOf(docId: number, byId: Map<number, Doc>): Doc[] {
   return chain;
 }
 
-export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDelete, onLink, onFlash }: {
-  project: Project; docs: Doc[]; me: string; focusId?: number | null;
+export function DocsView({ project, docs, me, base, focusId, trashCount = 0, onOpenTrash, onCreate, onPatch, onDelete, onRestored, onLink, onFlash }: {
+  project: Project; docs: Doc[]; me: string; base?: string; focusId?: number | null;
+  trashCount?: number;
+  onOpenTrash?: () => void;
   onCreate: (title: string, body: string, parentId?: number | null) => Promise<Doc | null>;
-  onPatch: (id: number, p: DocPatch) => Promise<boolean>;
+  onPatch: (id: number, p: DocPatch) => Promise<DocPatchResult>;
   onDelete: (id: number) => void;
+  onRestored?: (doc: Doc) => void;
   onLink: (url: string) => void;
   onFlash?: (msg: string, ok?: boolean) => void;
 }) {
@@ -272,12 +277,17 @@ export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDele
       </div>
       <div className="split">
         <aside className="doclist">
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 6 }}>
             <input className="inp grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Lọc tài liệu…" />
             <button className="btnp" disabled={!can("doc.edit")} onClick={() => openCreateChild(null)} title="Tạo mục tài liệu cấp 1">
               <IconPlus size={15} />Mới
             </button>
           </div>
+          {onOpenTrash && (
+            <button type="button" className="btn2 doc-trash-btn" onClick={onOpenTrash}>
+              <IconTrash size={13} />Thùng rác{trashCount > 0 ? ` (${trashCount})` : ""}
+            </button>
+          )}
           {creating && creating.parentId === null && (
             <input
               className="inp"
@@ -302,6 +312,7 @@ export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDele
           <DocEditor
             key={sel.id}
             doc={sel}
+            base={base}
             level={depthOf(sel.id, byId)}
             descCount={selDescCount}
             parentOptions={parentOptions}
@@ -309,6 +320,7 @@ export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDele
             fresh={sel.id === createdId}
             onPatch={(p) => onPatch(sel.id, p)}
             onDelete={() => { onDelete(sel.id); setSelId(null); }}
+            onRestored={onRestored}
             onAddChild={depthOf(sel.id, byId) < DOC_MAX_DEPTH ? () => openCreateChild(sel.id) : undefined}
             onLink={onLink}
             onFlash={onFlash}
@@ -321,12 +333,13 @@ export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDele
   );
 }
 
-function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, onDelete, onAddChild, onLink, onFlash }: {
-  doc: Doc; level: number; descCount: number;
+function DocEditor({ doc, base, level, descCount, parentOptions, me, fresh, onPatch, onDelete, onRestored, onAddChild, onLink, onFlash }: {
+  doc: Doc; base?: string; level: number; descCount: number;
   parentOptions: Array<{ id: number; label: string }>;
   me: string; fresh: boolean;
-  onPatch: (p: DocPatch) => Promise<boolean>;
+  onPatch: (p: DocPatch) => Promise<DocPatchResult>;
   onDelete: () => void;
+  onRestored?: (doc: Doc) => void;
   onAddChild?: () => void;
   onLink: (url: string) => void;
   onFlash?: (msg: string, ok?: boolean) => void;
@@ -334,27 +347,94 @@ function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, o
   const [mode, setMode] = useState<"view" | "edit">(fresh || !doc.body.trim() ? "edit" : "view");
   const [title, setTitle] = useState(doc.title);
   const [body, setBody] = useState(doc.body);
-  const [state, setState] = useState<"saved" | "dirty" | "saving">("saved");
+  const [baseVer, setBaseVer] = useState<number>(doc.version ?? 1);
+  const [state, setState] = useState<"saved" | "dirty" | "saving" | "conflict">("saved");
+  const [conflictDoc, setConflictDoc] = useState<Doc | null>(null);
+  const [pendingPatch, setPendingPatch] = useState<DocPatch | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
+  const [histOpen, setHistOpen] = useState(false);
+  const [versions, setVersions] = useState<DocVersion[]>([]);
+  const [histLoading, setHistLoading] = useState(false);
+  const [restoringId, setRestoringId] = useState<number | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const editing = mode === "edit" && state !== "saved";
   useEffect(() => { if (fresh) setMode("edit"); }, [fresh]);
 
   // Người khác sửa: cập nhật ngay nếu mình không đang gõ dở.
-  useEffect(() => { if (!editing) { setBody(doc.body); setTitle(doc.title); } }, [doc.body, doc.title]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!editing && !conflictDoc) {
+      setBody(doc.body);
+      setTitle(doc.title);
+      setBaseVer(doc.version ?? 1);
+    }
+  }, [doc.body, doc.title, doc.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const otherEdited = editing && doc.updatedBy !== me && doc.body !== body;
 
-  const save = async (p: DocPatch) => {
+  const loadHistory = async () => {
+    if (!base) return;
+    setHistLoading(true);
+    try {
+      const list = await docVersions.list(base, doc.id);
+      setVersions(list);
+    } catch (e) {
+      onFlash?.(`Không tải được lịch sử: ${(e as Error).message}`);
+    } finally {
+      setHistLoading(false);
+    }
+  };
+
+  const toggleHistory = () => {
+    const next = !histOpen;
+    setHistOpen(next);
+    if (next) void loadHistory();
+  };
+
+  const save = async (p: DocPatch, force = false) => {
     window.clearTimeout(timer.current);
     setState("saving");
-    setState((await onPatch(p)) ? "saved" : "dirty");
+    const payload: DocPatch = force ? p : { ...p, expectedVersion: baseVer };
+    const res = await onPatch(payload);
+    if (res.ok) {
+      setConflictDoc(null);
+      setPendingPatch(null);
+      setBaseVer((v) => Math.max(v + 1, doc.version ?? 1));
+      setState("saved");
+      if (histOpen) void loadHistory();
+    } else if (res.conflict) {
+      setConflictDoc(res.conflict);
+      setPendingPatch(p);
+      setState("conflict");
+    } else {
+      setState("dirty");
+    }
   };
+
   const change = (v: string) => {
     setBody(v); setState("dirty");
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void save({ body: v }), 1200);
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const restoreVer = async (v: DocVersion) => {
+    if (!base) return;
+    setRestoringId(v.id);
+    try {
+      const restored = await docVersions.restore(base, doc.id, v.id);
+      setTitle(restored.title);
+      setBody(restored.body);
+      setBaseVer(restored.version ?? 1);
+      setConflictDoc(null);
+      setState("saved");
+      onRestored?.(restored);
+      onFlash?.(`Đã khôi phục tài liệu về phiên bản v${v.version}`, true);
+      void loadHistory();
+    } catch (e) {
+      onFlash?.(`Không khôi phục được: ${(e as Error).message}`);
+    } finally {
+      setRestoringId(null);
+    }
+  };
 
   return (
     <div className="docpane">
@@ -366,6 +446,11 @@ function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, o
           <div className={`click ${mode === "view" ? "on" : ""}`} onClick={() => { if (state === "dirty") void save({ body }); setMode("view"); }}>Xem</div>
           <div className={`click ${mode === "edit" ? "on" : ""}`} onClick={() => setMode("edit")}>Sửa</div>
         </div>
+        {base && (
+          <button type="button" className={`btn2 ${histOpen ? "on" : ""}`} onClick={toggleHistory} title="Xem và khôi phục các phiên bản đã lưu">
+            <IconActivity size={14} />Lịch sử
+          </button>
+        )}
         {onAddChild && (
           <button className="btn2" disabled={!can("doc.edit")} onClick={onAddChild} title={`Tạo trang con cấp ${level + 1} trong mục này`}>
             <IconPlus size={14} />Trang con
@@ -393,7 +478,7 @@ function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, o
           : <button className="btn2" disabled={!can("doc.delete")} onClick={() => setConfirmDel(true)}><IconTrash size={14} />Xóa</button>}
       </div>
       <div className="row doc-meta-row">
-        <span className="tag">Cấp {level}/{DOC_MAX_DEPTH}</span>
+        <span className="tag">Cấp {level}/{DOC_MAX_DEPTH} · v{doc.version ?? 1}</span>
         <label className="doc-parent-pick">
           <span className="muted sm">Mục cha:</span>
           <select
@@ -412,10 +497,91 @@ function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, o
           </select>
         </label>
         <div className="muted sm num grow" style={{ textAlign: "right" }}>
-          {state === "saving" ? "Đang lưu…" : state === "dirty" ? "Chưa lưu" : `Đã lưu · ${doc.updatedBy} sửa lúc ${fmtDateTime(doc.updatedAt)}`}
-          {otherEdited && <b style={{ color: "var(--warn)" }}> · {doc.updatedBy} vừa sửa trang này</b>}
+          {state === "saving" ? "Đang lưu…"
+            : state === "conflict" ? "Xung đột phiên bản — chưa lưu"
+            : state === "dirty" ? "Chưa lưu"
+            : `Đã lưu · ${doc.updatedBy} sửa lúc ${fmtDateTime(doc.updatedAt)}`}
+          {otherEdited && !conflictDoc && <b style={{ color: "var(--warn)" }}> · {doc.updatedBy} vừa sửa trang này</b>}
         </div>
       </div>
+
+      {conflictDoc && (
+        <div className="doc-conflict" role="alert">
+          <div className="grow">
+            <b>Phát hiện xung đột chỉnh sửa:</b> {conflictDoc.updatedBy} vừa lưu bản <b>v{conflictDoc.version}</b> lúc {fmtDateTime(conflictDoc.updatedAt)}.
+            Bạn muốn tải bản mới hay ghi đè bằng nội dung của mình?
+          </div>
+          <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn2"
+              onClick={() => {
+                setTitle(conflictDoc.title);
+                setBody(conflictDoc.body);
+                setBaseVer(conflictDoc.version);
+                setConflictDoc(null);
+                setPendingPatch(null);
+                setState("saved");
+                onRestored?.(conflictDoc);
+                onFlash?.(`Đã tải bản v${conflictDoc.version} của ${conflictDoc.updatedBy}`, true);
+              }}
+            >
+              Tải bản mới
+            </button>
+            <button
+              type="button"
+              className="btnp"
+              onClick={() => void save(pendingPatch ?? { title: title.trim() || doc.title, body }, true)}
+            >
+              Ghi đè bằng bản của tôi
+            </button>
+          </div>
+        </div>
+      )}
+
+      {histOpen && (
+        <div className="doc-hist">
+          <div className="row" style={{ gap: 8, marginBottom: 8 }}>
+            <b>Lịch sử phiên bản ({versions.length})</b>
+            <span className="muted sm">Bản hiện tại: v{doc.version ?? 1}</span>
+            <div className="grow" />
+            <button type="button" className="xbtn" aria-label="Đóng lịch sử" onClick={() => setHistOpen(false)}>
+              <IconClose size={13} />
+            </button>
+          </div>
+          {histLoading ? (
+            <div className="muted sm">Đang tải lịch sử…</div>
+          ) : versions.length === 0 ? (
+            <div className="muted sm">Chưa có bản lưu cũ nào. Mỗi lần sửa nội dung sẽ tự tạo 1 bản lưu dự phòng.</div>
+          ) : (
+            <div className="doc-hist-list">
+              {versions.map((v) => (
+                <div key={v.id} className="doc-hist-row">
+                  <div className="grow" style={{ minWidth: 0 }}>
+                    <div className="row" style={{ gap: 6 }}>
+                      <span className="tag">v{v.version}</span>
+                      <b className="ell">{v.title}</b>
+                      <span className="muted sm num">{v.savedBy} · {fmtDateTime(v.createdAt)}</span>
+                    </div>
+                    <div className="muted sm ell" style={{ marginTop: 2 }}>
+                      {v.body.replace(/\s+/g, " ").trim().slice(0, 120) || "(trống)"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn2"
+                    disabled={!can("doc.edit") || restoringId === v.id}
+                    onClick={() => void restoreVer(v)}
+                  >
+                    {restoringId === v.id ? "Đang khôi phục…" : "Khôi phục"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {mode === "edit" ? (
         <textarea className="inp mdedit" value={body} onChange={(e) => change(e.target.value)} onBlur={() => state === "dirty" && void save({ body })}
           placeholder={"VD:\n# Bước 1\n- [ ] Cấp nguồn 24 V\n| Thông số | Giá trị |\n|---|---|\n| Exposure | 3 ms |"} />
