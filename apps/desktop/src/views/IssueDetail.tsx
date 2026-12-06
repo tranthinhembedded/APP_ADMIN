@@ -5,10 +5,11 @@ import { IconCheck, IconClose, IconGitBranch, IconGitCommit } from "../icons";
 import { STATUS_COLOR, STATUS_PILL, fmtDateTime, fmtRelativeTime } from "../ui";
 
 /** Khung chi tiết việc bên phải board/timeline: đổi trạng thái 1 chạm, thông tin chính, checklist và Mã nguồn liên quan. */
-export function IssueDetail({ issue, items, base, repoRev, onClose, onPatch, onAdd, onToggle, onRename, onRemove, onOpenCode }: {
+export function IssueDetail({ issue, items, base, repoRev, members = [], onClose, onPatch, onAdd, onToggle, onRename, onRemove, onOpenCode }: {
   issue: Issue; items: ChecklistItem[] | undefined;
   base?: string;
   repoRev?: number;
+  members?: string[];
   onClose: () => void;
   onPatch: (p: IssuePatch) => void;
   onAdd: (text: string) => void;
@@ -22,6 +23,7 @@ export function IssueDetail({ issue, items, base, repoRev, onClose, onPatch, onA
   const total = items?.length ?? issue.checkTotal;
   const done = items ? items.filter((i) => i.done).length : issue.checkDone;
   const pct = total ? Math.round((done / total) * 100) : 0;
+  const assigneeOpts = issue.assignee && !members.includes(issue.assignee) ? [issue.assignee, ...members] : members;
 
   useEffect(() => {
     if (!base) { setIssueCode(null); return; }
@@ -56,7 +58,18 @@ export function IssueDetail({ issue, items, base, repoRev, onClose, onPatch, onA
           })}
         </div>
         <div className="kv kvin">
-          <div>Người làm</div><TextField value={issue.assignee} placeholder="VD: An" onSave={(v) => onPatch({ assignee: v })} />
+          <div>Phân công</div>
+          <select
+            className="inp"
+            aria-label="Phân công"
+            value={issue.assignee ?? ""}
+            onChange={(e) => onPatch({ assignee: e.target.value || null })}
+          >
+            <option value="">Chưa phân công</option>
+            {assigneeOpts.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
           <div>Bắt đầu</div><input type="date" className="inp" value={issue.startDate ?? ""} max={issue.dueDate ?? undefined}
             onChange={(e) => onPatch({ startDate: e.target.value || null })} />
           <div>Hạn</div><input type="date" className="inp" value={issue.dueDate ?? ""} min={issue.startDate ?? undefined}
