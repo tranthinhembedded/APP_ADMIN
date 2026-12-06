@@ -254,6 +254,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX daily_tasks_owner_date ON daily_tasks(lower(owner), task_date, position, id);
   `,
+  // 14: dự án con (parent_id trỏ lên dự án cha; xóa dự án cha thì xóa theo các dự án con)
+  `
+  ALTER TABLE projects ADD COLUMN parent_id INT REFERENCES projects(id) ON DELETE CASCADE;
+  CREATE INDEX projects_parent ON projects(parent_id);
+  `,
 ];
 
 export type Db = PGlite;
@@ -291,21 +296,45 @@ const toIssue = (r: IssueRow): Issue => ({
   checkTotal: r.check_total, checkDone: r.check_done,
 });
 
+interface ProjectRow { id: number; key: string; name: string; parent_id: number | null; }
+const toProject = (r: ProjectRow): Project => ({ id: r.id, key: r.key, name: r.name, parentId: r.parent_id ?? null });
+
 export async function listProjects(db: Db): Promise<Project[]> {
-  return (await db.query<Project>(`SELECT id, key, name FROM projects ORDER BY id`)).rows;
+  return (await db.query<ProjectRow>(`SELECT id, key, name, parent_id FROM projects ORDER BY id`)).rows.map(toProject);
+}
+
+export async function getProjectById(db: Db, id: number): Promise<Project | null> {
+  const r = (await db.query<ProjectRow>(`SELECT id, key, name, parent_id FROM projects WHERE id = $1`, [id])).rows[0];
+  return r ? toProject(r) : null;
+}
+
+/** Trả về dự án đích và toàn bộ dự án con trực thuộc (dùng để dọn file/repo/bảng trắng trước khi xóa). */
+export async function listProjectSubtree(db: Db, key: string): Promise<Project[]> {
+  const r = await db.query<ProjectRow>(
+    `WITH RECURSIVE tree AS (
+       SELECT id, key, name, parent_id FROM projects WHERE key = $1
+       UNION ALL
+       SELECT p.id, p.key, p.name, p.parent_id FROM projects p JOIN tree t ON p.parent_id = t.id
+     )
+     SELECT id, key, name, parent_id FROM tree ORDER BY id`,
+    [key],
+  );
+  return r.rows.map(toProject);
 }
 
 /** null = mã đã có. */
-export async function createProject(db: Db, key: string, name: string): Promise<Project | null> {
-  const r = await db.query<Project>(
-    `INSERT INTO projects (key, name) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING id, key, name`, [key, name]);
-  return r.rows[0] ?? null;
+export async function createProject(db: Db, key: string, name: string, parentId: number | null = null): Promise<Project | null> {
+  const r = await db.query<ProjectRow>(
+    `INSERT INTO projects (key, name, parent_id) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING RETURNING id, key, name, parent_id`,
+    [key, name, parentId],
+  );
+  return r.rows[0] ? toProject(r.rows[0]) : null;
 }
 
-/** Xóa dự án cùng toàn bộ dữ liệu liên quan (ON DELETE CASCADE). null = không có dự án. */
+/** Xóa dự án cùng toàn bộ dự án con và dữ liệu liên quan (ON DELETE CASCADE). null = không có dự án. */
 export async function deleteProject(db: Db, key: string): Promise<Project | null> {
-  const r = await db.query<Project>(`DELETE FROM projects WHERE key = $1 RETURNING id, key, name`, [key]);
-  return r.rows[0] ?? null;
+  const r = await db.query<ProjectRow>(`DELETE FROM projects WHERE key = $1 RETURNING id, key, name, parent_id`, [key]);
+  return r.rows[0] ? toProject(r.rows[0]) : null;
 }
 
 export async function getIssue(db: Db, id: number): Promise<Issue | null> {
@@ -350,6 +379,14 @@ export async function updateIssue(db: Db, id: number, patch: IssuePatch): Promis
     await db.query(`UPDATE issues SET ${sets.join(", ")}, updated_at = now() WHERE id = $${vals.length}`, vals);
   }
   return getIssue(db, id);
+}
+
+/** Xóa việc (kèm checklist ON DELETE CASCADE; error_logs giữ lại với issue_id = NULL). null = không có việc. */
+export async function deleteIssue(db: Db, id: number): Promise<Issue | null> {
+  const cur = await getIssue(db, id);
+  if (!cur) return null;
+  await db.query(`DELETE FROM issues WHERE id = $1`, [id]);
+  return cur;
 }
 
 /** Dự án mẫu cho lần chạy đầu, để có dữ liệu xem board. */

@@ -17,6 +17,7 @@ export function activityText(a: Activity): string {
     case "issue.created": return `tạo việc ${k}`;
     case "issue.moved": return `chuyển ${k} từ ${STATUS_LABEL[a.detail.from as IssueStatus] ?? a.detail.from} sang ${STATUS_LABEL[a.detail.to as IssueStatus] ?? a.detail.to}`;
     case "issue.updated": return `sửa ${k} (${fields})`;
+    case "issue.deleted": return `xóa việc ${k}`;
     case "error.created": return `ghi lỗi ${k}, mức ${SEVERITY_LABEL[a.detail.to as ErrorSeverity] ?? ""}`;
     case "error.fixed": return `đánh dấu ${k} đã xử lý`;
     case "error.reopened": return `mở lại lỗi ${k}`;
@@ -48,7 +49,7 @@ export function activityText(a: Activity): string {
 }
 
 const KIND_COLOR = (a: Activity) =>
-  a.action === "error.fixed" || a.action === "check.done" || a.action.startsWith("report") ? "var(--good)" : a.action.startsWith("error") ? "var(--bad)"
+  a.action === "error.fixed" || a.action === "check.done" || a.action.startsWith("report") ? "var(--good)" : a.action.startsWith("error") || a.action === "issue.deleted" ? "var(--bad)"
   : a.action.startsWith("repo") ? "var(--tech)"
   : a.action.startsWith("board") ? "var(--warn)"
   : /^(doc|file|meeting|project)/.test(a.action) ? "var(--lav)" : a.action === "issue.moved" && a.detail.to === "done" ? "var(--good)" : "var(--acc)";
