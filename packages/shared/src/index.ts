@@ -49,7 +49,13 @@ export interface NewIssue {
   dueDate?: string | null;
 }
 
-export type IssuePatch = Partial<Pick<Issue, "title" | "description" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
+/** Việc giao cho mình ở mọi dự án mình vào được (GET /api/my-issues). */
+export interface MyIssue extends Issue {
+  projectKey: string;
+  projectName: string;
+}
+
+export type IssuePatch =Partial<Pick<Issue, "title" | "description" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
 export const ISSUE_DESC_MAX = 20_000; // ký tự mô tả việc
 
 /** Tách chuỗi người được phân công ("Đạt, Thịnh") thành mảng tên sạch, không trùng. */
@@ -182,8 +188,17 @@ export interface ChatMessage {
   replyToId: number | null; // trả lời tin nào
   reply: { sender: string; body: string } | null; // trích tin được trả lời (140 ký tự đầu); null khi không trả lời hoặc tin gốc đã xóa
   createdAt: string;
+  editedAt: string | null; // lần sửa gần nhất; null = chưa sửa
+  pinnedAt: string | null; // lúc ghim; null = không ghim
+  pinnedBy: string | null; // người ghim
 }
 export interface NewChatMessage { body: string; replyToId?: number | null; attachments?: ChatAttachment[] }
+/** PATCH /api/messages/:id — chỉ tác giả được sửa. */
+export interface ChatMessageEdit { body: string }
+/** POST /api/messages/:id/pin — mọi thành viên kênh/cuộc trò chuyện. */
+export interface ChatMessagePin { pinned: boolean }
+/** Số tin tối đa trả về khi tìm trong một kênh/cuộc trò chuyện (?q=). */
+export const CHAT_SEARCH_LIMIT = 60;
 
 // ---- Bình luận trong việc: nội dung giới hạn CHAT_MAX_LEN, đính kèm dùng kho tệp chat (POST /api/chat/files) ----
 export interface IssueComment {
@@ -217,6 +232,35 @@ export interface Member {
 /** Tin trong cuộc trò chuyện: giống ChatMessage nhưng gắn với cuộc trò chuyện thay vì dự án. */
 export interface ConversationMessage extends Omit<ChatMessage, "projectId"> {
   conversationId: number;
+}
+
+// ---- Tìm toàn cục (Ctrl+K): GET /api/search?q=&limit= ----
+// Chỉ trong dự án mình vào được và cuộc trò chuyện mình là thành viên; khớp không dấu.
+export const SEARCH_LIMIT = 40;
+export const SEARCH_LIMIT_MAX = 80;
+export const SEARCH_PER_KIND = 10;
+export interface GlobalSearchHit {
+  kind: "issue" | "doc" | "error" | "file" | "meeting" | "chat" | "dm";
+  id: number; // id của việc / tài liệu / lỗi / file / cuộc họp / tin nhắn
+  projectKey?: string;
+  projectName?: string;
+  conversationId?: number; // kind = "dm"
+  conversationTitle?: string; // tên nhóm, hoặc tên người kia nếu là chat cá nhân
+  key?: string; // mã việc (DSP-14) hoặc mã lỗi
+  title: string; // tin nhắn: tên người gửi
+  snippet?: string;
+  meta?: string; // trạng thái việc, mức độ lỗi, người làm…
+  createdAt?: string;
+}
+export interface GlobalSearchResult {
+  query: string;
+  hits: GlobalSearchHit[];
+}
+
+/** Bỏ dấu tiếng Việt + chữ thường, để so khớp "dat" với "Đạt". */
+const VI_MARKS = new RegExp("[\\u0300-\\u036f]", "g");
+export function foldVi(s: string): string {
+  return s.normalize("NFD").replace(VI_MARKS, "").replace(/đ/gi, "d").toLowerCase();
 }
 
 /** Thông tin chung của cuộc trò chuyện, giống nhau với mọi thành viên. */
@@ -721,12 +765,14 @@ export type ServerEvent =
   | { type: "meeting.deleted"; id: number; projectId: number }
   | { type: "chat.added"; message: ChatMessage }
   | { type: "chat.deleted"; id: number; projectId: number }
+  | { type: "chat.updated"; message: ChatMessage } // sửa nội dung hoặc ghim/bỏ ghim
   // Các sự kiện trò chuyện chỉ gửi tới máy của thành viên cuộc trò chuyện đó.
   | { type: "conversation.upserted"; conversation: ConversationInfo }
   | { type: "conversation.removed"; id: number } // mình bị bỏ khỏi nhóm hoặc đã rời nhóm
   | { type: "conversation.read"; id: number; lastReadId: number } // mình đã đọc trên một máy khác
   | { type: "dm.added"; message: ConversationMessage }
   | { type: "dm.deleted"; id: number; conversationId: number }
+  | { type: "dm.updated"; message: ConversationMessage }
   | { type: "error.upserted"; error: ErrorLog }
   | { type: "activity.added"; activity: Activity }
   | { type: "repo.upserted"; repo: Repo } // tạo, sửa mô tả, hoặc vừa có push

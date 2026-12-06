@@ -313,6 +313,14 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS issue_comments_issue_idx ON issue_comments(issue_id, id);
   `,
+  // 20: sửa và ghim tin nhắn (dùng chung kênh dự án và cuộc trò chuyện)
+  `
+  ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
+  ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+  ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS pinned_by TEXT;
+  CREATE INDEX IF NOT EXISTS chat_messages_proj_pin_idx ON chat_messages(project_id, pinned_at) WHERE pinned_at IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS chat_messages_conv_pin_idx ON chat_messages(conversation_id, pinned_at) WHERE pinned_at IS NOT NULL;
+  `,
 ];
 
 export type Db = PGlite;
@@ -437,6 +445,13 @@ export async function getIssue(db: Db, id: number): Promise<Issue | null> {
 
 export async function listIssues(db: Db, projectKey: string): Promise<Issue[]> {
   const rows = (await db.query<IssueRow>(`${ISSUE_SELECT} WHERE p.key = $1 ORDER BY i.status, i.position, i.id`, [projectKey])).rows;
+  return rows.map(toIssue);
+}
+
+/** Mọi việc trong các dự án cho trước (Việc của tôi lọc tiếp theo người được phân công). */
+export async function listIssuesOfProjects(db: Db, projectIds: number[]): Promise<Issue[]> {
+  if (!projectIds.length) return [];
+  const rows = (await db.query<IssueRow>(`${ISSUE_SELECT} WHERE i.project_id = ANY($1::int[]) AND i.assignee IS NOT NULL`, [projectIds])).rows;
   return rows.map(toIssue);
 }
 

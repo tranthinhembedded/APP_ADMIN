@@ -18,8 +18,12 @@ import {
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
+  hasAssignee, SEARCH_LIMIT, SEARCH_LIMIT_MAX, type ChatMessageEdit, type ChatMessagePin, type GlobalSearchResult, type MyIssue,
 } from "@app/shared";
-import { createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, getProjectByKey, listIssues, listProjects, listProjectSubtree, openDb, patchProjectMembers, seedIfEmpty, updateIssue } from "./db.js";
+import {
+  createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, getProjectByKey, listIssues, listIssuesOfProjects, listProjects,
+  listProjectSubtree, openDb, patchProjectMembers, seedIfEmpty, updateIssue,
+} from "./db.js";
 import {
   addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
   listMeetings, listProjectDocsById, projectId, setMeetingUrl, updateDoc, updateMeeting,
@@ -27,11 +31,16 @@ import {
 import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
-import { addChatUpload, addMessage, deleteMessage, findChatUploadScope, getChatUpload, getMessage, isChatImageMime, listMessages, resolveChatAttachments } from "./chat.js";
+import {
+  addChatUpload, addMessage, deleteMessage, editMessageBody, findChatUploadScope, findMessageScope, getChatUpload, getMessage, isChatImageMime,
+  listMessages, listPinnedMessages, resolveChatAttachments, searchMessages, setMessagePinned,
+} from "./chat.js";
+import { globalSearch } from "./search.js";
 import { addIssueComment, countIssueComments, deleteIssueComment, findIssueUploadProjects, getIssueComment, listIssueComments } from "./issue-comments.js";
 import {
   addConversationMessage, addMembers, createGroup, deleteMember, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
-  listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, seenMember, touchMember, unknownMembers,
+  listConversationMessages, listConversations, listMembers, listPinnedConversationMessages, markRead, openDirect, removeMembers, renameGroup,
+  searchConversationMessages, seenMember, touchMember, unknownMembers,
 } from "./conversations.js";
 import { PinGuard, Sessions, countMembers, createMember, findMemberAuth, hashPin, memberPerms, setMemberPerms, setPinHash, verifyPin } from "./auth.js";
 import { Google, GoogleError, googleDirFor } from "./google.js";
@@ -1465,12 +1474,15 @@ app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/ch
   return reply.send(createReadStream(full));
 });
 
-app.get<{ Params: { key: string }; Querystring: { before?: string; limit?: string } }>("/api/projects/:key/messages", async (req, reply) => {
+app.get<{ Params: { key: string }; Querystring: { before?: string; limit?: string; pinned?: string; q?: string } }>("/api/projects/:key/messages", async (req, reply) => {
   const proj = await getProjectByKey(db, req.params.key);
   if (!proj) return reply.code(404).send({ error: "Không có dự án" });
   if (!canAccessProjectChat(proj, rawUserOf(req))) {
     return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án này mới xem được chat nhóm dự án" });
   }
+  if (req.query.pinned === "1") return listPinnedMessages(db, proj.key);
+  const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+  if (q) return searchMessages(db, proj.key, q.slice(0, 200));
   const before = Number(req.query.before);
   return listMessages(db, req.params.key, Number.isInteger(before) && before > 0 ? before : null, Number(req.query.limit ?? CHAT_PAGE) || CHAT_PAGE);
 });
@@ -1529,6 +1541,103 @@ app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) =
   if (proj?.members.length) sendTo(proj.members, { type: "chat.deleted", id: m.id, projectId: m.projectId });
   else broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
   return { ok: true };
+});
+
+/**
+ * Tin thuộc kênh dự án hay cuộc trò chuyện, và người gọi có ở trong đó không.
+ * Kênh dự án: hook onRequest đã chặn người ngoài dự án (ITEM_PROJECT_SQL.messages); ở đây kiểm thêm để không phụ thuộc hook.
+ */
+type MsgTarget =
+  | { ok: true; sender: string; body: string; hasAttachments: boolean; projectId: number; members: string[]; conv: null }
+  | { ok: true; sender: string; body: string; hasAttachments: boolean; projectId: null; members: string[]; conv: ConversationInfo }
+  | { ok: false; code: number; error: string };
+async function messageTarget(req: FastifyRequest<{ Params: { id: string } }>): Promise<MsgTarget> {
+  const me = rawUserOf(req);
+  if (!me) return { ok: false, code: 401, error: "Thiếu thông tin người dùng" };
+  const s = await findMessageScope(db, Number(req.params.id));
+  if (!s) return { ok: false, code: 404, error: "Không có tin nhắn này" };
+  const base = { ok: true as const, sender: s.sender, body: s.body, hasAttachments: s.attachments.length > 0 };
+  if (s.conversationId != null) {
+    const conv = await getConversation(db, s.conversationId);
+    if (!conv || !hasUser(conv.members, me)) return { ok: false, code: 403, error: "Bạn không ở trong cuộc trò chuyện này" };
+    return { ...base, projectId: null, members: conv.members, conv };
+  }
+  const proj = s.projectId == null ? null : await getProjectById(db, s.projectId);
+  if (!proj) return { ok: false, code: 404, error: "Không có tin nhắn này" };
+  if (!canSee(proj.id, me) || !canAccessProjectChat(proj, me)) return { ok: false, code: 403, error: "Bạn không thuộc dự án này" };
+  return { ...base, projectId: proj.id, members: proj.members, conv: null };
+}
+/** Đọc lại tin sau khi sửa/ghim và báo realtime đúng người. */
+async function messageChanged(t: Extract<MsgTarget, { ok: true }>, id: number) {
+  changed();
+  if (t.conv) {
+    const message = (await getConversationMessage(db, id))!;
+    sendTo(t.conv.members, { type: "dm.updated", message });
+    return message;
+  }
+  const message = (await getMessage(db, id))!;
+  if (t.members.length) sendTo(t.members, { type: "chat.updated", message });
+  else broadcast({ type: "chat.updated", message });
+  return message;
+}
+
+app.patch<{ Params: { id: string }; Body: ChatMessageEdit }>("/api/messages/:id", async (req, reply) => {
+  const t = await messageTarget(req);
+  if (!t.ok) return reply.code(t.code).send({ error: t.error });
+  if (!sameUser(t.sender, rawUserOf(req))) return reply.code(403).send({ error: "Chỉ sửa được tin của mình" });
+  if (typeof req.body?.body !== "string") return reply.code(400).send({ error: "Thiếu nội dung tin nhắn" });
+  const body = req.body.body.trim();
+  if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Tin nhắn quá ${CHAT_MAX_LEN} ký tự` });
+  if (!body && !t.hasAttachments) return reply.code(400).send({ error: "Tin nhắn trống" });
+  const id = Number(req.params.id);
+  if (body !== t.body) await editMessageBody(db, id, body);
+  return messageChanged(t, id);
+});
+
+/** Ghim/bỏ ghim: mọi người trong kênh dự án hoặc cuộc trò chuyện đều làm được (như gửi tin). */
+app.post<{ Params: { id: string }; Body: ChatMessagePin }>("/api/messages/:id/pin", async (req, reply) => {
+  const t = await messageTarget(req);
+  if (!t.ok) return reply.code(t.code).send({ error: t.error });
+  if (typeof req.body?.pinned !== "boolean") return reply.code(400).send({ error: "Thiếu pinned (true/false)" });
+  const id = Number(req.params.id);
+  await setMessagePinned(db, id, req.body.pinned ? rawUserOf(req) : null);
+  return messageChanged(t, id);
+});
+
+// ---- Việc của tôi (mọi dự án) và tìm toàn cục ----
+/** Dự án người gọi vào được, cùng cách lọc với GET /api/projects. */
+const myProjects = async (req: FastifyRequest) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req)));
+
+app.get("/api/my-issues", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
+  const projects = await myProjects(req);
+  const byId = new Map(projects.map((p) => [p.id, p]));
+  const list: MyIssue[] = (await listIssuesOfProjects(db, [...byId.keys()]))
+    .filter((i) => hasAssignee(i.assignee, me))
+    .map((i) => ({ ...i, projectKey: byId.get(i.projectId)!.key, projectName: byId.get(i.projectId)!.name }));
+  // Chưa xong lên trước; có hạn sớm hơn trước, không có hạn sau; cùng hạn thì sửa gần nhất trước.
+  return list.sort((a, b) =>
+    Number(a.status === "done") - Number(b.status === "done")
+    || (a.dueDate ?? "9999-12-31").localeCompare(b.dueDate ?? "9999-12-31")
+    || b.updatedAt.localeCompare(a.updatedAt));
+});
+
+app.get<{ Querystring: { q?: string; limit?: string } }>("/api/search", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
+  const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 200) : "";
+  if (!query) return { query: "", hits: [] } satisfies GlobalSearchResult;
+  const n = Number(req.query.limit);
+  const limit = Number.isInteger(n) && n > 0 ? Math.min(n, SEARCH_LIMIT_MAX) : SEARCH_LIMIT;
+  // Kênh chat dự án dùng cùng điều kiện canSee; cuộc trò chuyện chỉ lấy cái mình là thành viên.
+  const projects = (await myProjects(req)).map((p) => ({ id: p.id, key: p.key, name: p.name }));
+  const conversations = (await listConversations(db, me)).map((c) => ({
+    id: c.id,
+    title: c.kind === "direct" ? c.members.filter((m) => !sameUser(m, me)).join(", ") || c.name : c.name,
+  }));
+  const hits = await globalSearch(db, { projects, conversations }, query, limit);
+  return { query, hits } satisfies GlobalSearchResult;
 });
 
 // ---- trò chuyện kiểu Teams: nhóm, cá nhân ----
@@ -1685,9 +1794,12 @@ app.patch<{ Params: { id: string }; Body: ConversationPatch }>("/api/conversatio
   return conversation;
 });
 
-app.get<{ Params: { id: string }; Querystring: { before?: string; limit?: string } }>("/api/conversations/:id/messages", async (req, reply) => {
+app.get<{ Params: { id: string }; Querystring: { before?: string; limit?: string; pinned?: string; q?: string } }>("/api/conversations/:id/messages", async (req, reply) => {
   const r = await myConversation(req);
   if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  if (req.query.pinned === "1") return listPinnedConversationMessages(db, r.conv.id);
+  const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+  if (q) return searchConversationMessages(db, r.conv.id, q.slice(0, 200));
   const before = Number(req.query.before);
   return listConversationMessages(db, r.conv.id, Number.isInteger(before) && before > 0 ? before : null, Number(req.query.limit ?? CHAT_PAGE) || CHAT_PAGE);
 });

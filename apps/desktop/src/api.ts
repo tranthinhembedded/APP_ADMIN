@@ -6,6 +6,7 @@ import {
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type IssueComment, type NewIssueComment, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
+  type ChatMessage, type ChatMessageEdit, type ChatMessagePin, type ConversationMessage, type GlobalSearchResult, type MyIssue,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
@@ -352,6 +353,23 @@ export const issueComments = {
   remove: (base: string, id: number) =>
     api<{ ok: true; id: number; issueId: number; commentCount: number }>(base, `/api/issue-comments/${id}`, { method: "DELETE" }),
 };
+
+// ---- Việc của tôi (mọi dự án), tìm toàn cục, sửa/ghim/tìm tin nhắn ----
+export const listMyIssues = (base: string) => api<MyIssue[]>(base, "/api/my-issues");
+export const globalSearch = (base: string, q: string, limit?: number) =>
+  api<GlobalSearchResult>(base, `/api/search?q=${encodeURIComponent(q)}${limit ? `&limit=${limit}` : ""}`);
+/** Chỉ tác giả sửa được. Kết quả là ChatMessage (kênh dự án) hoặc ConversationMessage (nhóm/cá nhân). */
+export const editChatMessage = (base: string, id: number, body: string) =>
+  api<ChatMessage | ConversationMessage>(base, `/api/messages/${id}`, { method: "PATCH", body: { body } satisfies ChatMessageEdit });
+export const pinChatMessage = (base: string, id: number, pinned: boolean) =>
+  api<ChatMessage | ConversationMessage>(base, `/api/messages/${id}/pin`, { method: "POST", body: { pinned } satisfies ChatMessagePin });
+const msgQuery = (opts: { q?: string; pinned?: boolean }) =>
+  opts.pinned ? "?pinned=1" : opts.q?.trim() ? `?q=${encodeURIComponent(opts.q.trim())}` : "";
+/** pinned: mọi tin ghim (mới ghim trước). q: tối đa 60 tin khớp không dấu (cũ → mới). Không truyền gì = 50 tin mới nhất. */
+export const queryProjectMessages = (base: string, key: string, opts: { q?: string; pinned?: boolean }) =>
+  api<ChatMessage[]>(base, `/api/projects/${key}/messages${msgQuery(opts)}`);
+export const queryConvMessages = (base: string, convId: number, opts: { q?: string; pinned?: boolean }) =>
+  api<ConversationMessage[]>(base, `/api/conversations/${convId}/messages${msgQuery(opts)}`);
 
 // ---- quyền của phiên đang đăng nhập (máy trạm chủ đủ quyền). Server vẫn kiểm lại từng API. ----
 let myPerms: Permission[] = [];
