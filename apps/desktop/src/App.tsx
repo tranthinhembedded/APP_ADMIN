@@ -2,8 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
-  CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL,
-  type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
+  CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL, chatSnippet,
+  type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatAttachment, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
@@ -33,7 +33,7 @@ import { FilesView } from "./views/FilesView";
 import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
-import { ChatView } from "./views/ChatView";
+import { ChatView, type ChatRefAction } from "./views/ChatView";
 import { CodeView, type CodeFocus } from "./views/CodeView";
 import { ConversationView } from "./views/ConversationView";
 import { NewConversationDialog } from "./views/NewConversation";
@@ -698,7 +698,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             members: [userNameRef.current, m.sender],
             createdBy: m.sender,
             createdAt: m.createdAt,
-            lastMessage: { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt },
+            lastMessage: { id: m.id, sender: m.sender, body: chatSnippet(m.body, m.attachments), createdAt: m.createdAt },
             lastReadId: isOpen ? m.id : 0,
             unread: isOpen ? 0 : 1,
           };
@@ -716,7 +716,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             if (c.id !== m.conversationId) return c;
             const isNewer = m.id > (c.lastMessage?.id ?? 0);
             const lastMessage = isNewer
-              ? { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }
+              ? { id: m.id, sender: m.sender, body: chatSnippet(m.body, m.attachments), createdAt: m.createdAt }
               : c.lastMessage;
             const unread = isOpen || isMine ? 0 : (isNewer ? c.unread + 1 : c.unread);
             const lastReadId = isOpen || isMine ? Math.max(c.lastReadId, m.id) : c.lastReadId;
@@ -1045,8 +1045,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setChatMore(older.length === CHAT_PAGE);
     } catch (e) { flash(`Không tải được tin cũ: ${(e as Error).message}`); }
   };
-  const sendMessage = async (body: string, replyToId: number | null) => {
-    const m = active ? await call<ChatMessage>(`/api/projects/${active}/messages`, "POST", { body, replyToId }) : null;
+  const sendMessage = async (body: string, replyToId: number | null, attachments: ChatAttachment[] = []) => {
+    const m = active ? await call<ChatMessage>(`/api/projects/${active}/messages`, "POST", { body, replyToId, attachments }) : null;
     if (m) setMessages((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
     return !!m;
   };
@@ -1179,19 +1179,32 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       setConvMore(older.length === CHAT_PAGE);
     } catch (e) { flash(`Không tải được tin cũ: ${(e as Error).message}`); }
   };
-  const sendConvMessage = async (body: string, replyToId: number | null) => {
+  const sendConvMessage = async (body: string, replyToId: number | null, attachments: ChatAttachment[] = []) => {
     if (activeConvId == null) return false;
     const cid = activeConvId;
-    const m = await call<ConversationMessage>(`/api/conversations/${cid}/messages`, "POST", { body, replyToId });
+    const m = await call<ConversationMessage>(`/api/conversations/${cid}/messages`, "POST", { body, replyToId, attachments });
     if (m) {
       if (activeConvIdRef.current === cid) setConvMessages((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
       setConversations((list) => sortConversations(list.map((c) => (
         c.id === cid && m.id > (c.lastMessage?.id ?? 0)
-          ? { ...c, lastMessage: { id: m.id, sender: m.sender, body: m.body.slice(0, 140), createdAt: m.createdAt }, lastReadId: Math.max(c.lastReadId, m.id), unread: 0 }
+          ? { ...c, lastMessage: { id: m.id, sender: m.sender, body: chatSnippet(m.body, m.attachments), createdAt: m.createdAt }, lastReadId: Math.max(c.lastReadId, m.id), unread: 0 }
           : c
       ))));
     }
     return !!m;
+  };
+  const handleChatRef = (action: ChatRefAction) => {
+    if (action.kind === "url") { open(action.url); return; }
+    if (action.kind === "issue") { setMyOnly(false); setView("board"); setSelIssue(action.id); return; }
+    if (action.kind === "meeting") { setFocusMeeting(action.id); setView("meetings"); return; }
+    if (action.kind === "doc") { setFocusDoc(action.id); setView("docs"); return; }
+    if (action.kind === "error") { setFocusError(action.id); setView("errors"); return; }
+    if (action.kind === "whiteboard") { setView("whiteboard"); return; }
+    if (action.kind === "file") { setView("files"); return; }
+    if (action.kind === "tab") {
+      if (action.tab === "code") setFocusCode(null);
+      setView(action.tab);
+    }
   };
   const deleteConvMessage = async (id: number) => {
     if (await call(`/api/messages/${id}`, "DELETE")) {
@@ -1660,6 +1673,14 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               messages={convMessages}
               hasMore={convMore}
               me={cfg.userName}
+              base={base}
+              projectKey={project?.key}
+              issues={issues}
+              meetings={meetings}
+              docs={docs}
+              errors={errors}
+              boards={boards}
+              files={files}
               allMembers={members}
               onlineUsers={onlineUsers}
               onLoadMore={loadOlderConvMessages}
@@ -1667,18 +1688,22 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               onDelete={deleteConvMessage}
               onPatch={(patch) => patchConversation(activeConv.id, patch)}
               onRefreshMembers={loadMembers}
+              onRef={handleChatRef}
+              onFlash={flash}
             />
           ) : project ? (
             view === "timeline" ? <TimelineView project={project} issues={visibleIssues} selected={selIssue} onSelect={setSelIssue}
                 onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} />
-            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} issues={issues}
+            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} base={base}
+                issues={issues} meetings={meetings} docs={docs} errors={errors} boards={boards} files={files}
                 allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
-                onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
+                onRef={handleChatRef}
                 onAddMember={addMember}
                 onRemoveMember={removeMember}
                 onCreateGroup={() => canEdit() && setNewConvMode("group")}
-                onStartDirect={startDirect} />
+                onStartDirect={startDirect}
+                onFlash={flash} />
             : view === "code" ? <CodeView project={project} repos={repos} base={base} gitVersion={gitVersion}
                 isHost={cfg.role === "host"} lanIp={ip} tsIp={tsIp} issues={issues}
                 canEditNow={link === "online" && !versionGap} repoRev={repoRev} focus={focusCode}

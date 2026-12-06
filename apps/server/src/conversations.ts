@@ -1,7 +1,7 @@
 // Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án. Tin nhắn nằm chung bảng chat_messages
 // (conversation_id thay cho project_id). Thành viên nhận biết qua tên; chưa có đăng nhập.
 import {
-  CHAT_PAGE, type ConversationInfo, type Conversation, type ConversationKind, type ConversationMessage, type Member,
+  CHAT_PAGE, chatSnippet, type ChatAttachment, type ConversationInfo, type Conversation, type ConversationKind, type ConversationMessage, type Member,
 } from "@app/shared";
 import type { Db } from "./db.js";
 
@@ -44,21 +44,23 @@ export async function deleteMember(db: Db, name: string): Promise<{ deleted: str
 }
 
 // ---------------- cuộc trò chuyện ----------------
+const parseAtts = (v: unknown): ChatAttachment[] => (Array.isArray(v) ? (v as ChatAttachment[]) : []);
+
 interface ConvRow {
   id: number; kind: ConversationKind; name: string; created_by: string; created_at: Date;
-  members: string[]; last_id: number | null; last_sender: string | null; last_body: string | null; last_at: Date | null;
+  members: string[]; last_id: number | null; last_sender: string | null; last_body: string | null; last_attachments: unknown; last_at: Date | null;
 }
 const convSelect = (extra = "") => `
   SELECT c.id, c.kind, c.name, c.created_by, c.created_at,${extra}
          (SELECT array_agg(cm.member ORDER BY lower(cm.member)) FROM conversation_members cm WHERE cm.conversation_id = c.id) AS members,
-         l.id AS last_id, l.sender AS last_sender, left(l.body, 140) AS last_body, l.created_at AS last_at
+         l.id AS last_id, l.sender AS last_sender, left(l.body, 200) AS last_body, l.attachments AS last_attachments, l.created_at AS last_at
   FROM conversations c
-  LEFT JOIN LATERAL (SELECT id, sender, body, created_at FROM chat_messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) l ON true`;
+  LEFT JOIN LATERAL (SELECT id, sender, body, attachments, created_at FROM chat_messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) l ON true`;
 const toInfo = (r: ConvRow): ConversationInfo => ({
   id: r.id, kind: r.kind, name: r.name, members: r.members ?? [], createdBy: r.created_by,
   createdAt: new Date(r.created_at).toISOString(),
   lastMessage: r.last_id == null ? null
-    : { id: r.last_id, sender: r.last_sender ?? "", body: r.last_body ?? "", createdAt: new Date(r.last_at!).toISOString() },
+    : { id: r.last_id, sender: r.last_sender ?? "", body: chatSnippet(r.last_body ?? "", parseAtts(r.last_attachments)), createdAt: new Date(r.last_at!).toISOString() },
 });
 
 export async function getConversation(db: Db, id: number): Promise<ConversationInfo | null> {
@@ -142,15 +144,18 @@ export async function markRead(db: Db, id: number, me: string, lastId: number): 
 
 // ---------------- tin nhắn ----------------
 interface MsgRow {
-  id: number; conversation_id: number; sender: string; body: string; reply_to_id: number | null; created_at: Date;
-  r_sender: string | null; r_body: string | null;
+  id: number; conversation_id: number; sender: string; body: string; attachments: unknown; reply_to_id: number | null; created_at: Date;
+  r_sender: string | null; r_body: string | null; r_attachments: unknown;
 }
 const MSG_SELECT = `
-  SELECT m.id, m.conversation_id, m.sender, m.body, m.reply_to_id, m.created_at, r.sender AS r_sender, left(r.body, 140) AS r_body
+  SELECT m.id, m.conversation_id, m.sender, m.body, m.attachments, m.reply_to_id, m.created_at,
+         r.sender AS r_sender, left(r.body, 200) AS r_body, r.attachments AS r_attachments
   FROM chat_messages m LEFT JOIN chat_messages r ON r.id = m.reply_to_id`;
 const toMsg = (r: MsgRow): ConversationMessage => ({
-  id: r.id, conversationId: r.conversation_id, sender: r.sender, body: r.body, replyToId: r.reply_to_id,
-  reply: r.r_sender == null ? null : { sender: r.r_sender, body: r.r_body ?? "" },
+  id: r.id, conversationId: r.conversation_id, sender: r.sender, body: r.body,
+  attachments: parseAtts(r.attachments),
+  replyToId: r.reply_to_id,
+  reply: r.r_sender == null ? null : { sender: r.r_sender, body: chatSnippet(r.r_body ?? "", parseAtts(r.r_attachments)) },
   createdAt: new Date(r.created_at).toISOString(),
 });
 
@@ -165,9 +170,11 @@ export async function getConversationMessage(db: Db, id: number): Promise<Conver
   const r = (await db.query<MsgRow>(`${MSG_SELECT} WHERE m.id = $1 AND m.conversation_id IS NOT NULL`, [id])).rows[0];
   return r ? toMsg(r) : null;
 }
-export async function addConversationMessage(db: Db, cid: number, sender: string, body: string, replyToId: number | null): Promise<ConversationMessage> {
+export async function addConversationMessage(
+  db: Db, cid: number, sender: string, body: string, replyToId: number | null, attachments: ChatAttachment[] = [],
+): Promise<ConversationMessage> {
   const id = (await db.query<{ id: number }>(
-    `INSERT INTO chat_messages (conversation_id, sender, body, reply_to_id) VALUES ($1,$2,$3,$4) RETURNING id`,
-    [cid, sender, body, replyToId])).rows[0].id;
+    `INSERT INTO chat_messages (conversation_id, sender, body, reply_to_id, attachments) VALUES ($1,$2,$3,$4,$5::jsonb) RETURNING id`,
+    [cid, sender, body, replyToId, JSON.stringify(attachments)])).rows[0].id;
   return (await getConversationMessage(db, id))!;
 }
