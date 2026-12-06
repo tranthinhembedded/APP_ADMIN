@@ -1371,6 +1371,18 @@ app.post<{ Params: { key: string }; Body: NewMeeting }>("/api/projects/:key/meet
   changed();
   broadcast({ type: "meeting.upserted", meeting });
   await log(meeting.projectId, actorOf(req), "meeting.created", null, { title: meeting.title, to: meeting.startsAt });
+  const where = meeting.mode === "in_person" ? (meeting.location ? ` · ${meeting.location}` : "") : ` · ${MEETING_MODE_LABEL.meet}`;
+  const recips = await meetingRecipients(meeting.projectId, meeting.attendees, meeting.createdBy);
+  await notify(recips, {
+    kind: "meeting.soon",
+    title: `Lịch họp mới: ${meeting.title}`,
+    body: `${actorOf(req)} đặt lịch lúc ${fmtDateTimeVn(new Date(meeting.startsAt))}${where}`,
+    actor: actorOf(req),
+    projectId: meeting.projectId,
+    link: { projectKey: req.params.key.toUpperCase(), meetingId: meeting.id, view: "meetings" },
+    groupKey: `meeting-new:${meeting.id}`,
+  });
+  void remindMeetings();
   return reply.code(201).send({ ...meeting, googleError } satisfies MeetingResult);
 });
 
@@ -2285,13 +2297,30 @@ app.post<{ Body: { ids?: unknown } }>("/api/notifications/read", async (req, rep
 });
 
 /** Mỗi phút: nhắc những cuộc họp sắp bắt đầu. */
-const fmtTime = (d: Date) => d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false });
+const fmtTime = (d: Date) =>
+  d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Ho_Chi_Minh" });
+const fmtDateTimeVn = (d: Date) => {
+  const parts = new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Ho_Chi_Minh",
+  }).formatToParts(d);
+  const g = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${g("hour")}:${g("minute")} ngày ${g("day")}/${g("month")}`;
+};
+/** Danh sách người nhận thông báo họp: nếu không ghi rõ attendees thì gửi toàn bộ thành viên dự án. */
+async function meetingRecipients(projectId: number, attendees: string, createdBy: string): Promise<string[]> {
+  const explicit = attendees.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+  if (explicit.length > 0) return meetingPeople({ attendees, created_by: createdBy });
+  const projMembers = projectAccess.get(projectId)?.members;
+  const baseList = projMembers && projMembers.length > 0 ? projMembers : await memberNames();
+  return [...new Set([...baseList, createdBy].filter(Boolean))];
+}
 async function remindMeetings() {
   try {
     for (const m of await takeDueMeetings(db)) {
       const where = m.mode === "in_person" ? (m.location ? ` · ${m.location}` : "") : ` · ${MEETING_MODE_LABEL.meet}`;
-      await notify(meetingPeople(m), {
-        kind: "meeting.soon", title: m.title, body: `Bắt đầu lúc ${fmtTime(new Date(m.starts_at))}${where}`, actor: "",
+      const recips = await meetingRecipients(m.project_id, m.attendees, m.created_by);
+      await notify(recips, {
+        kind: "meeting.soon", title: `Sắp họp: ${m.title}`, body: `Bắt đầu lúc ${fmtTime(new Date(m.starts_at))}${where}`, actor: "",
         projectId: m.project_id, link: { projectKey: m.project_key, meetingId: m.id, view: "meetings" }, groupKey: `meeting:${m.id}`,
       });
     }

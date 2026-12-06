@@ -94,7 +94,7 @@ export async function takeDueMeetings(db: Db): Promise<DueMeeting[]> {
     const rows = (await tx.query<DueMeeting>(
       `SELECT m.id, m.project_id, p.key AS project_key, m.title, m.starts_at, m.attendees, m.created_by, m.mode, m.location, m.meet_url
        FROM meetings m JOIN projects p ON p.id = m.project_id
-       WHERE m.starts_at > now() AND m.starts_at <= now() + make_interval(mins => $1)
+       WHERE m.starts_at > now() - interval '2 minutes' AND m.starts_at <= now() + make_interval(mins => $1)
          AND NOT EXISTS (SELECT 1 FROM meeting_reminders r WHERE r.meeting_id = m.id AND r.starts_at = m.starts_at)`,
       [MEETING_REMIND_MIN])).rows;
     for (const m of rows) {
