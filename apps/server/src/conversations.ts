@@ -136,10 +136,15 @@ export async function addMembers(db: Db, id: number, names: string[]) {
 export async function removeMembers(db: Db, id: number, names: string[]) {
   await db.query(`DELETE FROM conversation_members WHERE conversation_id = $1 AND member = ANY($2::text[])`, [id, names]);
 }
-/** Nhóm không còn ai thì xóa hẳn (kèm tin nhắn). */
+/** Nhóm không còn ai hoặc chat 1-1 mất một phía (< 2 người) thì xóa hẳn (kèm tin nhắn). */
 export async function dropIfEmpty(db: Db, id: number): Promise<boolean> {
-  const left = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM conversation_members WHERE conversation_id = $1`, [id])).rows[0].n;
-  if (left > 0) return false;
+  const row = (await db.query<{ kind: ConversationKind; n: number }>(
+    `SELECT c.kind, (SELECT count(*)::int FROM conversation_members cm WHERE cm.conversation_id = c.id) AS n
+     FROM conversations c WHERE c.id = $1`,
+    [id],
+  )).rows[0];
+  if (!row) return true;
+  if (row.n > 0 && !(row.kind === "direct" && row.n < 2)) return false;
   await db.query(`DELETE FROM conversations WHERE id = $1`, [id]);
   return true;
 }
