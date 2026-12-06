@@ -9,7 +9,8 @@ import {
 import { can } from "../api";
 import { STATUS_PILL, TONE_PILL, fmtTime } from "../ui";
 
-const H0 = 7, H1 = 20; // khung giờ hiển thị
+const H0 = 0, H1 = 24; // đủ 24 giờ trong ngày (00:00 → 24:00), có cuộn dọc
+const HOUR_PX = 46; // chiều cao mỗi khung giờ (24 × 46 = 1104px)
 const WD = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
 const DUR = [15, 30, 45, 60, 90, 120];
 const z = (n: number) => String(n).padStart(2, "0");
@@ -47,6 +48,7 @@ export function MeetingsView({
   const [draft, setDraft] = useState<{ date: string; time: string } | null>(null);
   const [googleModal, setGoogleModal] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+  const calScrollRef = useRef<HTMLDivElement>(null);
   const newBtnRef = useRef<HTMLButtonElement>(null);
   const justClosed = useRef(false);
 
@@ -92,6 +94,21 @@ export function MeetingsView({
   const sel = meetings.find((m) => m.id === selId) ?? null;
   const now = new Date();
   const nowTop = ((now.getHours() + now.getMinutes() / 60 - H0) / (H1 - H0)) * 100;
+
+  // Tự cuộn tới giờ cuộc họp đang chọn, hoặc giờ hiện tại (nếu buổi tối), mặc định 07:00.
+  useEffect(() => {
+    const el = calScrollRef.current;
+    if (!el) return;
+    let targetHour = 7;
+    if (sel) {
+      const t = new Date(sel.startsAt);
+      if (t >= start && t < end) targetHour = Math.max(0, t.getHours() - 2);
+    } else if (shift === 0) {
+      const curH = new Date().getHours();
+      if (curH >= 17) targetHour = Math.max(0, curH - 5);
+    }
+    el.scrollTop = targetHour * HOUR_PX;
+  }, [project.key, shift, selId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openNew = (d?: Date, hour?: number) => {
     const base = d ?? new Date();
@@ -143,7 +160,8 @@ export function MeetingsView({
               <div key={i} className={ymd(d) === ymd(now) ? "td" : ""}>{WD[i]} {d.getDate()}/{d.getMonth() + 1}</div>
             ))}
           </div>
-          <div className="calbody">
+          <div ref={calScrollRef} className="calscroll">
+          <div className="calbody" style={{ height: (H1 - H0) * HOUR_PX }}>
             <div className="hours">{Array.from({ length: H1 - H0 }, (_, i) => <div key={i}>{z(H0 + i)}:00</div>)}</div>
             {days.map((d, di) => (
               <div key={di} className={`calday ${di >= 5 ? "we" : ""}`}>
@@ -151,29 +169,66 @@ export function MeetingsView({
                   if (justClosed.current) { justClosed.current = false; return; }
                   if (!draft) openNew(d, H0 + i);
                 }} />)}
-                {inWeek.filter((m) => ymd(new Date(m.startsAt)) === ymd(d)).map((m) => {
-                  const t = new Date(m.startsAt);
-                  const top = ((t.getHours() + t.getMinutes() / 60 - H0) / (H1 - H0)) * 100;
-                  const past = t.getTime() + m.minutes * 60_000 < Date.now();
-                  const inPerson = m.mode === "in_person";
-                  const code = !inPerson && m.meetUrl ? meetCode(m.meetUrl) : null;
-                  return (
-                    <div key={m.id}
-                      className={`mblock click ${inPerson ? "inperson" : ""} ${m.id === selId ? "on" : ""} ${past ? "past" : ""}`}
-                      style={{ top: `${Math.max(0, top)}%`, height: `${Math.max(3.6, (m.minutes / 60 / (H1 - H0)) * 100)}%` }}
-                      title={`${fmtTime(m.startsAt)} · ${MEETING_MODE_LABEL[m.mode]}${inPerson && m.location ? ` · ${m.location}` : code ? ` · ${code}` : ""} · ${m.title}`}
-                      onClick={(e) => { e.stopPropagation(); setDraft(null); setSelId(m.id); }}>
-                      <div className="row" style={{ gap: 4 }}>
-                        {inPerson ? <IconMapPin size={11} /> : <IconVideo size={11} />}
-                        <b className="num">{fmtTime(m.startsAt)}</b>
+                {(() => {
+                  const dayMs = inWeek
+                    .filter((m) => ymd(new Date(m.startsAt)) === ymd(d))
+                    .map((m) => {
+                      const t = new Date(m.startsAt);
+                      const startMs = t.getTime();
+                      return { m, t, startMs, endMs: startMs + m.minutes * 60_000, col: 0, cols: 1 };
+                    })
+                    .sort((a, b) => a.startMs - b.startMs || b.endMs - a.endMs);
+                  // Chia cột ngang khi có nhiều cuộc họp trùng khung giờ để chữ không đè nhau.
+                  const colEnds: number[] = [];
+                  for (const item of dayMs) {
+                    let c = colEnds.findIndex((e) => e <= item.startMs);
+                    if (c < 0) { c = colEnds.length; colEnds.push(item.endMs); }
+                    else colEnds[c] = item.endMs;
+                    item.col = c;
+                  }
+                  for (const item of dayMs) {
+                    let maxCol = item.col;
+                    for (const other of dayMs) {
+                      if (other.startMs < item.endMs && other.endMs > item.startMs) maxCol = Math.max(maxCol, other.col);
+                    }
+                    item.cols = maxCol + 1;
+                  }
+                  const nowMs = Date.now();
+                  return dayMs.map(({ m, t, startMs, endMs, col, cols }) => {
+                    const startH = t.getHours() + t.getMinutes() / 60;
+                    const top = ((startH - H0) / (H1 - H0)) * 100;
+                    const durH = Math.min(m.minutes / 60, Math.max(0.5, H1 - startH));
+                    const past = endMs < nowMs;
+                    const live = startMs <= nowMs && nowMs <= endMs;
+                    const inPerson = m.mode === "in_person";
+                    const code = !inPerson && m.meetUrl ? meetCode(m.meetUrl) : null;
+                    const wPct = 100 / cols;
+                    return (
+                      <div key={m.id}
+                        className={`mblock click ${inPerson ? "inperson" : ""} ${m.id === selId ? "on" : ""} ${past ? "past" : ""} ${live ? "live" : ""}`}
+                        style={{
+                          top: `${Math.max(0, top)}%`,
+                          height: `${Math.max(2.6, (durH / (H1 - H0)) * 100)}%`,
+                          left: `calc(${col * wPct}% + 3px)`,
+                          width: `calc(${wPct}% - 6px)`,
+                          right: "auto",
+                        }}
+                        title={`${fmtTime(m.startsAt)} · ${MEETING_MODE_LABEL[m.mode]}${inPerson && m.location ? ` · ${m.location}` : code ? ` · ${code}` : ""} · ${m.title}`}
+                        onClick={(e) => { e.stopPropagation(); setDraft(null); setSelId(m.id); }}>
+                        <div className="row" style={{ gap: 4 }}>
+                          {live && <i className="dot live" style={{ background: "var(--good)", width: 6, height: 6 }} />}
+                          {inPerson ? <IconMapPin size={11} /> : <IconVideo size={11} />}
+                          <b className="num">{fmtTime(m.startsAt)}</b>
+                        </div>
+                        <div className="wrap" style={{ fontSize: 11.5, lineHeight: 1.28 }}>{m.title}</div>
                       </div>
-                      <div className="wrap" style={{ fontSize: 11.5, lineHeight: 1.28 }}>{m.title}</div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
                 {ymd(d) === ymd(now) && nowTop >= 0 && nowTop <= 100 && <div className="nowline" style={{ top: `${nowTop}%` }} />}
               </div>
             ))}
+          </div>
           </div>
         </div>
         <aside ref={panelRef} className="detail idetail">
