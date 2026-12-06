@@ -1,8 +1,9 @@
 // Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án. Tin nhắn nằm chung bảng chat_messages
 // (conversation_id thay cho project_id). Thành viên nhận biết qua tên; chưa có đăng nhập.
 import {
-  CHAT_PAGE, chatSnippet, cleanPerms, type ChatAttachment, type ConversationInfo, type Conversation, type ConversationKind, type ConversationMessage, type Member,
+  CHAT_PAGE, CHAT_SEARCH_LIMIT, chatSnippet, cleanPerms, type ChatAttachment, type ConversationInfo, type Conversation, type ConversationKind, type ConversationMessage, type Member,
 } from "@app/shared";
+import { matchingMessageIds, msgMeta, type MsgMetaRow } from "./chat.js";
 import type { Db } from "./db.js";
 
 // ---------------- thành viên ----------------
@@ -152,12 +153,12 @@ export async function markRead(db: Db, id: number, me: string, lastId: number): 
 }
 
 // ---------------- tin nhắn ----------------
-interface MsgRow {
+interface MsgRow extends MsgMetaRow {
   id: number; conversation_id: number; sender: string; body: string; attachments: unknown; reply_to_id: number | null; created_at: Date;
   r_sender: string | null; r_body: string | null; r_attachments: unknown;
 }
 const MSG_SELECT = `
-  SELECT m.id, m.conversation_id, m.sender, m.body, m.attachments, m.reply_to_id, m.created_at,
+  SELECT m.id, m.conversation_id, m.sender, m.body, m.attachments, m.reply_to_id, m.created_at, m.edited_at, m.pinned_at, m.pinned_by,
          r.sender AS r_sender, left(r.body, 200) AS r_body, r.attachments AS r_attachments
   FROM chat_messages m LEFT JOIN chat_messages r ON r.id = m.reply_to_id`;
 const toMsg = (r: MsgRow): ConversationMessage => ({
@@ -166,6 +167,7 @@ const toMsg = (r: MsgRow): ConversationMessage => ({
   replyToId: r.reply_to_id,
   reply: r.r_sender == null ? null : { sender: r.r_sender, body: chatSnippet(r.r_body ?? "", parseAtts(r.r_attachments)) },
   createdAt: new Date(r.created_at).toISOString(),
+  ...msgMeta(r),
 });
 
 /** Các tin mới nhất trước tin `before` (bỏ trống = mới nhất), trả về theo thứ tự cũ → mới. */
@@ -174,6 +176,18 @@ export async function listConversationMessages(db: Db, id: number, before: numbe
     `${MSG_SELECT} WHERE m.conversation_id = $1 AND ($2::int IS NULL OR m.id < $2) ORDER BY m.id DESC LIMIT $3`,
     [id, before, Math.min(Math.max(limit, 1), 200)])).rows;
   return rows.reverse().map(toMsg);
+}
+/** Mọi tin đã ghim trong cuộc trò chuyện, mới ghim trước. */
+export async function listPinnedConversationMessages(db: Db, id: number): Promise<ConversationMessage[]> {
+  const rows = (await db.query<MsgRow>(
+    `${MSG_SELECT} WHERE m.conversation_id = $1 AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC, m.id DESC`, [id])).rows;
+  return rows.map(toMsg);
+}
+/** Tối đa CHAT_SEARCH_LIMIT tin mới nhất khớp chữ (không dấu), trả theo thứ tự cũ → mới. */
+export async function searchConversationMessages(db: Db, id: number, q: string): Promise<ConversationMessage[]> {
+  const ids = await matchingMessageIds(db, `conversation_id = $1`, [id], q, CHAT_SEARCH_LIMIT);
+  if (!ids.length) return [];
+  return (await db.query<MsgRow>(`${MSG_SELECT} WHERE m.id = ANY($1::int[]) ORDER BY m.id`, [ids])).rows.map(toMsg);
 }
 export async function getConversationMessage(db: Db, id: number): Promise<ConversationMessage | null> {
   const r = (await db.query<MsgRow>(`${MSG_SELECT} WHERE m.id = $1 AND m.conversation_id IS NOT NULL`, [id])).rows[0];

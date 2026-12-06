@@ -10,6 +10,7 @@ const KIND_ICON: Record<NotificationKind, ReactNode> = {
   mention: <IconAt size={14} />,
   "issue.assigned": <IconUserCheck size={14} />,
   "issue.moved": <IconBoard size={14} />,
+  "issue.due": <IconErrors size={14} />,
   "meeting.soon": <IconMeetings size={14} />,
   "error.critical": <IconErrors size={14} />,
 };

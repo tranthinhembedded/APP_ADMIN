@@ -25,6 +25,7 @@ export interface Issue {
   projectId: number;
   key: string; // VD: DSP-14
   title: string;
+  description: string; // mô tả dài, tối đa ISSUE_DESC_MAX ký tự; "" = chưa có
   status: IssueStatus;
   assignee: string | null;
   tag: string | null;
@@ -32,12 +33,15 @@ export interface Issue {
   dueDate: string | null; // YYYY-MM-DD
   position: number;
   updatedAt: string;
+  createdBy: string; // người tạo việc; "" = việc tạo trước v0.12
   checkTotal: number; // số việc con
   checkDone: number; // số việc con đã xong
+  commentCount: number; // số bình luận
 }
 
 export interface NewIssue {
   title: string;
+  description?: string;
   status?: IssueStatus;
   assignee?: string | null;
   tag?: string | null;
@@ -45,7 +49,14 @@ export interface NewIssue {
   dueDate?: string | null;
 }
 
-export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
+/** Việc giao cho mình ở mọi dự án mình vào được (GET /api/my-issues). */
+export interface MyIssue extends Issue {
+  projectKey: string;
+  projectName: string;
+}
+
+export type IssuePatch =Partial<Pick<Issue, "title" | "description" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
+export const ISSUE_DESC_MAX = 20_000; // ký tự mô tả việc
 
 /** Tách chuỗi người được phân công ("Đạt, Thịnh") thành mảng tên sạch, không trùng. */
 export function parseAssignees(raw: string | null | undefined): string[] {
@@ -88,22 +99,46 @@ export interface Doc {
   parentId: number | null;
   title: string;
   body: string; // Markdown
+  version: number; // tăng mỗi lần lưu, dùng chống ghi đè đồng thời
   updatedBy: string;
   updatedAt: string;
   createdAt: string;
 }
-export type DocPatch = Partial<Pick<Doc, "title" | "body" | "parentId">>;
+export type DocPatch = Partial<Pick<Doc, "title" | "body" | "parentId">> & { expectedVersion?: number };
+export interface DocVersion {
+  id: number;
+  docId: number;
+  version: number;
+  title: string;
+  body: string;
+  savedBy: string;
+  createdAt: string;
+}
+
+// ---- Thùng rác 7 ngày (thẻ Kanban & Tài liệu bị xóa) ----
+export type TrashKind = "issue" | "doc";
+export interface TrashItem {
+  id: number;
+  projectId: number;
+  kind: TrashKind;
+  title: string;
+  deletedBy: string;
+  deletedAt: string;
+  expiresAt: string;
+}
 
 // ---- File: lưu ở thư mục Google Drive của trạm chủ ----
 export interface FileInfo {
   id: number;
   projectId: number;
   name: string;
+  folder: string; // thư mục phân loại logic (VD: "Datasheet", "Bản vẽ 3D", "" = gốc)
   size: number; // byte
   uploadedBy: string;
   createdAt: string;
 }
 export const FILE_NAME_HEADER = "x-file-name";
+export const FILE_FOLDER_HEADER = "x-file-folder";
 export const MAX_FILE_MB = 500;
 
 // ---- Lịch họp ----
@@ -177,8 +212,29 @@ export interface ChatMessage {
   replyToId: number | null; // trả lời tin nào
   reply: { sender: string; body: string } | null; // trích tin được trả lời (140 ký tự đầu); null khi không trả lời hoặc tin gốc đã xóa
   createdAt: string;
+  editedAt: string | null; // lần sửa gần nhất; null = chưa sửa
+  pinnedAt: string | null; // lúc ghim; null = không ghim
+  pinnedBy: string | null; // người ghim
 }
 export interface NewChatMessage { body: string; replyToId?: number | null; attachments?: ChatAttachment[] }
+/** PATCH /api/messages/:id — chỉ tác giả được sửa. */
+export interface ChatMessageEdit { body: string }
+/** POST /api/messages/:id/pin — mọi thành viên kênh/cuộc trò chuyện. */
+export interface ChatMessagePin { pinned: boolean }
+/** Số tin tối đa trả về khi tìm trong một kênh/cuộc trò chuyện (?q=). */
+export const CHAT_SEARCH_LIMIT = 60;
+
+// ---- Bình luận trong việc: nội dung giới hạn CHAT_MAX_LEN, đính kèm dùng kho tệp chat (POST /api/chat/files) ----
+export interface IssueComment {
+  id: number; // tăng dần theo thời gian
+  issueId: number;
+  author: string;
+  body: string;
+  attachments: ChatAttachment[];
+  createdAt: string;
+  updatedAt: string | null;
+}
+export interface NewIssueComment { body?: string; attachments?: ChatAttachment[] }
 
 // ---- Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án ----
 // Người gửi lấy từ phiên đăng nhập PIN (TOKEN_HEADER), không tin tên máy tự khai.
@@ -200,6 +256,35 @@ export interface Member {
 /** Tin trong cuộc trò chuyện: giống ChatMessage nhưng gắn với cuộc trò chuyện thay vì dự án. */
 export interface ConversationMessage extends Omit<ChatMessage, "projectId"> {
   conversationId: number;
+}
+
+// ---- Tìm toàn cục (Ctrl+K): GET /api/search?q=&limit= ----
+// Chỉ trong dự án mình vào được và cuộc trò chuyện mình là thành viên; khớp không dấu.
+export const SEARCH_LIMIT = 40;
+export const SEARCH_LIMIT_MAX = 80;
+export const SEARCH_PER_KIND = 10;
+export interface GlobalSearchHit {
+  kind: "issue" | "doc" | "error" | "file" | "meeting" | "chat" | "dm";
+  id: number; // id của việc / tài liệu / lỗi / file / cuộc họp / tin nhắn
+  projectKey?: string;
+  projectName?: string;
+  conversationId?: number; // kind = "dm"
+  conversationTitle?: string; // tên nhóm, hoặc tên người kia nếu là chat cá nhân
+  key?: string; // mã việc (DSP-14) hoặc mã lỗi
+  title: string; // tin nhắn: tên người gửi
+  snippet?: string;
+  meta?: string; // trạng thái việc, mức độ lỗi, người làm…
+  createdAt?: string;
+}
+export interface GlobalSearchResult {
+  query: string;
+  hits: GlobalSearchHit[];
+}
+
+/** Bỏ dấu tiếng Việt + chữ thường, để so khớp "dat" với "Đạt". */
+const VI_MARKS = new RegExp("[\\u0300-\\u036f]", "g");
+export function foldVi(s: string): string {
+  return s.normalize("NFD").replace(VI_MARKS, "").replace(/đ/gi, "d").toLowerCase();
 }
 
 /** Thông tin chung của cuộc trò chuyện, giống nhau với mọi thành viên. */
@@ -257,6 +342,7 @@ export interface ErrorLog {
   severity: ErrorSeverity;
   status: ErrorStatus;
   issueKey: string | null; // việc liên quan, VD: DSP-14
+  assignee: string | null; // người phụ trách xử lý lỗi
   reporter: string;
   createdAt: string;
   fixedAt: string | null;
@@ -268,9 +354,10 @@ export interface NewErrorLog {
   symptom?: string;
   severity?: ErrorSeverity;
   issueKey?: string | null;
+  assignee?: string | null;
 }
 
-export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | "fix" | "severity" | "status" | "issueKey">>;
+export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | "fix" | "severity" | "status" | "issueKey" | "assignee">>;
 
 // ---- Mã nguồn: repo git lưu trên trạm chủ, team clone/push qua http://<trạm chủ>:<cổng>/git/<DỰ ÁN>/<repo>.git ----
 /** Tên repo: chữ, số, ".", "_", "-"; bắt đầu bằng chữ hoặc số; không có đuôi .git. */
@@ -360,11 +447,11 @@ export interface IssueCode {
 }
 
 // ---- Thông báo: riêng cho từng người, server tự tạo ----
-export const NOTIFICATION_KINDS = ["chat", "mention", "issue.assigned", "issue.moved", "meeting.soon", "error.critical"] as const;
+export const NOTIFICATION_KINDS = ["chat", "mention", "issue.assigned", "issue.moved", "issue.due", "meeting.soon", "error.critical"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
   chat: "Tin nhắn", mention: "Nhắc tên", "issue.assigned": "Giao việc", "issue.moved": "Đổi trạng thái",
-  "meeting.soon": "Sắp họp", "error.critical": "Lỗi nghiêm trọng",
+  "issue.due": "Sắp / trễ hạn", "meeting.soon": "Sắp họp", "error.critical": "Lỗi nghiêm trọng",
 };
 /** Họp sắp bắt đầu trong bao nhiêu phút thì báo. */
 export const MEETING_REMIND_MIN = 10;
@@ -691,24 +778,31 @@ export type ServerEvent =
   | { type: "issue.upserted"; issue: Issue }
   | { type: "issue.deleted"; id: number; projectId: number }
   | { type: "checklist.changed"; issueId: number; projectId: number; items: ChecklistItem[] }
+  | { type: "issue.comment.added"; projectId: number; issueId: number; comment: IssueComment; commentCount: number }
+  | { type: "issue.comment.deleted"; projectId: number; issueId: number; id: number; commentCount: number }
   | { type: "project.created"; project: Project }
   | { type: "project.updated"; project: Project }
   | { type: "project.deleted"; id: number; key: string }
   | { type: "doc.upserted"; doc: Doc }
   | { type: "doc.deleted"; id: number; projectId: number }
   | { type: "file.added"; file: FileInfo }
+  | { type: "file.updated"; file: FileInfo }
   | { type: "file.deleted"; id: number; projectId: number }
   | { type: "meeting.upserted"; meeting: Meeting }
   | { type: "meeting.deleted"; id: number; projectId: number }
   | { type: "chat.added"; message: ChatMessage }
   | { type: "chat.deleted"; id: number; projectId: number }
+  | { type: "chat.updated"; message: ChatMessage } // sửa nội dung hoặc ghim/bỏ ghim
   // Các sự kiện trò chuyện chỉ gửi tới máy của thành viên cuộc trò chuyện đó.
   | { type: "conversation.upserted"; conversation: ConversationInfo }
   | { type: "conversation.removed"; id: number } // mình bị bỏ khỏi nhóm hoặc đã rời nhóm
   | { type: "conversation.read"; id: number; lastReadId: number } // mình đã đọc trên một máy khác
   | { type: "dm.added"; message: ConversationMessage }
   | { type: "dm.deleted"; id: number; conversationId: number }
+  | { type: "dm.updated"; message: ConversationMessage }
   | { type: "error.upserted"; error: ErrorLog }
+  | { type: "error.deleted"; id: number; projectId: number }
+  | { type: "trash.changed"; projectId: number }
   | { type: "activity.added"; activity: Activity }
   | { type: "repo.upserted"; repo: Repo } // tạo, sửa mô tả, hoặc vừa có push
   // chỉ gửi tới người nhận: thông báo mới hoặc vừa gộp thêm (play âm thanh khi isNew/count tăng)
@@ -738,6 +832,9 @@ export interface DailyTask {
   done: boolean;
   doneAt: string | null;
   position: number;
+  issueId: number | null; // liên kết với thẻ Kanban (đánh dấu xong sẽ tự chuyển thẻ sang XONG)
+  issueKey?: string | null;
+  projectKey?: string | null;
   createdAt: string;
 }
 
@@ -746,6 +843,7 @@ export interface NewDailyTask {
   title: string;
   note?: string;
   done?: boolean;
+  issueId?: number | null;
 }
 
 export interface DailyTaskPatch {

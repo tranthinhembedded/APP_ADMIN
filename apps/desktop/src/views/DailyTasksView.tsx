@@ -62,7 +62,7 @@ export function DailyTasksView({
   loading: boolean;
   myIssues: Issue[];
   onSelectDate: (date: string) => void;
-  onAdd: (title: string, note: string, done: boolean) => Promise<void>;
+  onAdd: (title: string, note: string, done: boolean, issueId?: number | null) => Promise<void>;
   onPatch: (id: number, patch: DailyTaskPatch) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
   onCarryOver: (fromDate: string) => Promise<void>;
@@ -333,7 +333,7 @@ export function DailyTasksView({
                         className="dt-pick-it"
                         onClick={async () => {
                           setPickOpen(false);
-                          await onAdd(`${iss.key}: ${iss.title}`, iss.tag ? `Nhãn: ${iss.tag}` : "", false);
+                          await onAdd(`${iss.key}: ${iss.title}`, iss.tag ? `Nhãn: ${iss.tag}` : "", false, iss.id);
                         }}
                       >
                         <span className="key">{iss.key}</span>
@@ -399,7 +399,17 @@ export function DailyTasksView({
                     </div>
                   ) : (
                     <div className="dt-body grow" onDoubleClick={() => startEdit(it)}>
-                      <div className="dt-title">{it.title}</div>
+                      <div className="dt-title">
+                        {it.issueKey && (
+                          <span
+                            className="dt-issue-tag"
+                            title="Liên kết với thẻ Kanban — đánh dấu xong sẽ tự chuyển thẻ sang XONG"
+                          >
+                            {it.issueKey}
+                          </span>
+                        )}
+                        {it.title}
+                      </div>
                       {it.note && <div className="dt-note">{it.note}</div>}
                     </div>
                   )}

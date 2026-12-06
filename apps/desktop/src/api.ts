@@ -5,7 +5,8 @@ import {
   type AppUpdateInfo, type DailyTask, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type NotificationList, type ServerEvent, type UpdateStatus,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
-  type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
+  type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type IssueComment, type NewIssueComment, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
+  type ChatMessage, type ChatMessageEdit, type ChatMessagePin, type ConversationMessage, type Doc, type DocVersion, type FileInfo, type GlobalSearchResult, type Issue, type MyIssue, type TrashItem,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
@@ -75,11 +76,18 @@ const authLost = (reason: string) => authLostHandlers.forEach((fn) => { try { fn
 
 /** Lỗi API: status + reason (khi bị chặn vì đăng nhập/quyền). reconnect = true: token Gmail trên máy hỏng, cần Kết nối Gmail lại. */
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly reconnect = false, readonly reason?: AuthFailReason, readonly detail?: AuthError) { super(message); }
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly reconnect = false,
+    readonly reason?: AuthFailReason,
+    readonly detail?: AuthError,
+    readonly raw?: Record<string, unknown> | null,
+  ) { super(message); }
 }
-const toApiError = (status: number, j: (Partial<AuthError> & { reconnect?: boolean }) | null) => {
+const toApiError = (status: number, j: (Partial<AuthError> & { reconnect?: boolean } & Record<string, unknown>) | null) => {
   if (status === 401 && j?.reason === "no_token") authLost(j.error ?? "Cần đăng nhập lại");
-  return new ApiError(j?.error ?? `HTTP ${status}`, status, !!j?.reconnect, j?.reason, j?.reason ? (j as AuthError) : undefined);
+  return new ApiError(j?.error ?? `HTTP ${status}`, status, !!j?.reconnect, j?.reason, j?.reason ? (j as AuthError) : undefined, j);
 };
 
 // ---- REST ----
@@ -343,6 +351,49 @@ export const daily = {
   carryOver: (base: string, fromDate: string, toDate: string) =>
     api<{ added: DailyTask[] }>(base, "/api/daily-tasks/carry-over", { method: "POST", body: { fromDate, toDate } }),
 };
+
+// ---- Bình luận trong việc (đính kèm: tải lên /api/chat/files trước rồi gửi kèm attachments) ----
+export const issueComments = {
+  list: (base: string, issueId: number) => api<IssueComment[]>(base, `/api/issues/${issueId}/comments`),
+  add: (base: string, issueId: number, body: NewIssueComment) =>
+    api<IssueComment>(base, `/api/issues/${issueId}/comments`, { method: "POST", body }),
+  remove: (base: string, id: number) =>
+    api<{ ok: true; id: number; issueId: number; commentCount: number }>(base, `/api/issue-comments/${id}`, { method: "DELETE" }),
+};
+
+// ---- Việc của tôi (mọi dự án), tìm toàn cục, sửa/ghim/tìm tin nhắn ----
+export const listMyIssues = (base: string) => api<MyIssue[]>(base, "/api/my-issues");
+export const globalSearch = (base: string, q: string, limit?: number) =>
+  api<GlobalSearchResult>(base, `/api/search?q=${encodeURIComponent(q)}${limit ? `&limit=${limit}` : ""}`);
+/** Chỉ tác giả sửa được. Kết quả là ChatMessage (kênh dự án) hoặc ConversationMessage (nhóm/cá nhân). */
+export const editChatMessage = (base: string, id: number, body: string) =>
+  api<ChatMessage | ConversationMessage>(base, `/api/messages/${id}`, { method: "PATCH", body: { body } satisfies ChatMessageEdit });
+export const pinChatMessage = (base: string, id: number, pinned: boolean) =>
+  api<ChatMessage | ConversationMessage>(base, `/api/messages/${id}/pin`, { method: "POST", body: { pinned } satisfies ChatMessagePin });
+const msgQuery = (opts: { q?: string; pinned?: boolean }) =>
+  opts.pinned ? "?pinned=1" : opts.q?.trim() ? `?q=${encodeURIComponent(opts.q.trim())}` : "";
+/** pinned: mọi tin ghim (mới ghim trước). q: tối đa 60 tin khớp không dấu (cũ → mới). Không truyền gì = 50 tin mới nhất. */
+export const queryProjectMessages = (base: string, key: string, opts: { q?: string; pinned?: boolean }) =>
+  api<ChatMessage[]>(base, `/api/projects/${key}/messages${msgQuery(opts)}`);
+export const queryConvMessages = (base: string, convId: number, opts: { q?: string; pinned?: boolean }) =>
+  api<ConversationMessage[]>(base, `/api/conversations/${convId}/messages${msgQuery(opts)}`);
+
+// ---- Đợt 4: lịch sử tài liệu, thùng rác 7 ngày, đổi thư mục file, xóa lỗi ----
+export const docVersions = {
+  list: (base: string, docId: number) => api<DocVersion[]>(base, `/api/docs/${docId}/versions`),
+  restore: (base: string, docId: number, versionId: number) =>
+    api<Doc>(base, `/api/docs/${docId}/restore`, { method: "POST", body: { versionId } }),
+};
+export const trashApi = {
+  list: (base: string, projectKey: string) => api<TrashItem[]>(base, `/api/projects/${projectKey}/trash`),
+  restore: (base: string, id: number) =>
+    api<{ kind: "issue" | "doc"; projectId: number; issue?: Issue; doc?: Doc }>(base, `/api/trash/${id}/restore`, { method: "POST" }),
+  remove: (base: string, id: number) => api<{ ok: true; id: number }>(base, `/api/trash/${id}`, { method: "DELETE" }),
+};
+export const updateFileFolder = (base: string, fileId: number, folder: string) =>
+  api<FileInfo>(base, `/api/files/${fileId}`, { method: "PATCH", body: { folder } });
+export const deleteErrorApi = (base: string, errorId: number) =>
+  api<{ ok: true; id: number }>(base, `/api/errors/${errorId}`, { method: "DELETE" });
 
 // ---- quyền của phiên đang đăng nhập (máy trạm chủ đủ quyền). Server vẫn kiểm lại từng API. ----
 let myPerms: Permission[] = [];

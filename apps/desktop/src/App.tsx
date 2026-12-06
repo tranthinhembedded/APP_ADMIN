@@ -5,12 +5,12 @@ import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL, chatSnippet, formatAssignees, hasAssignee, parseAssignees,
   type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatAttachment, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
-  type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
-  type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
-  type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
+  type GoogleClientConfig, type GoogleStatus, type IssueComment, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
+  type Member, type MyIssue, type NewConversation, type NewIssueComment, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
+  type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo, type TrashItem,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, onAuthLost, openExternal, osNotify, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
   setMySession, can,
 } from "./api";
@@ -21,7 +21,7 @@ import {
 } from "./downloads";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconLogOut, IconMail, IconMeetings,
+  IconActivity, IconBoard, IconCalendar, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconFilter, IconFlag, IconLaptop, IconList, IconLogOut, IconMail, IconMeetings,
   IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -29,8 +29,9 @@ import { IssueDetail } from "./views/IssueDetail";
 import { ErrorLogView } from "./views/ErrorLogView";
 import { ActivityView } from "./views/ActivityView";
 import { TimelineView } from "./views/TimelineView";
-import { DocsView } from "./views/DocsView";
+import { DocsView, type DocPatchResult } from "./views/DocsView";
 import { FilesView } from "./views/FilesView";
+import { TrashModal } from "./views/TrashModal";
 import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
 import { CommandPalette } from "./views/CommandPalette";
@@ -43,18 +44,20 @@ import { ReportView, sortMails } from "./views/ReportView";
 import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
 import { ImportKanbanModal } from "./views/ImportKanbanModal";
 import { DailyTasksView, localTodayYmd } from "./views/DailyTasksView";
+import { MyTasksView } from "./views/MyTasksView";
 import { PinGate, type AuthCheckState } from "./views/PinGate";
 import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
-type View = "today" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
-const VIEWS: Exclude<View, "today">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
+type View = "today" | "my" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
+const VIEWS: Exclude<View, "today" | "my">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  today: "Việc hôm nay", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
+  today: "Việc hôm nay", my: "Việc của tôi", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   today: <IconCheck size={15} />,
+  my: <IconUserCheck size={15} />,
   board: <IconBoard size={15} />,
   timeline: <IconTimeline size={15} />,
   chat: <IconChat size={15} />,
@@ -364,6 +367,9 @@ function Shell({
   const [focusError, setFocusError] = useState<number | null>(null);
   const [focusMeeting, setFocusMeeting] = useState<number | null>(null);
   const [checklists, setChecklists] = useState<Record<number, ChecklistItem[]>>({});
+  const [commentsMap, setCommentsMap] = useState<Record<number, IssueComment[]>>({});
+  const [myIssues, setMyIssues] = useState<MyIssue[]>([]);
+  const [myLoading, setMyLoading] = useState(false);
   const [errors, setErrors] = useState<ErrorLog[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -371,6 +377,8 @@ function Shell({
   const [mails, setMails] = useState<MailSummary[]>([]);
   const [gmail, setGmail] = useState<GmailAccount | null>(loadGmail);
   const [files, setFiles] = useState<FileInfo[]>([]);
+  const [trash, setTrash] = useState<TrashItem[]>([]);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [gitVersion, setGitVersion] = useState<string | null | undefined>(undefined);
@@ -410,6 +418,7 @@ function Shell({
   const [delConfirmKey, setDelConfirmKey] = useState("");
   const [delBusy, setDelBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [boardLayout, setBoardLayout] = useState<"board" | "list">("board");
   const [addSignal, setAddSignal] = useState(0);
   setApiUser(meName);
   useEffect(() => setApiUser(meName), [meName]);
@@ -601,6 +610,15 @@ function Shell({
     if (list) setMembers(list);
   }, [base]);
 
+  const loadMyIssues = useCallback(async () => {
+    setMyLoading(true);
+    try {
+      const list = await listMyIssues(base);
+      setMyIssues(list);
+    } catch { /* bỏ qua khi offline */ }
+    finally { setMyLoading(false); }
+  }, [base]);
+
   const loadNotifications = useCallback(async () => {
     const res = await listNotifications(base).catch(() => null);
     if (res) {
@@ -628,17 +646,19 @@ function Shell({
       api<Meeting[]>(base, `/api/projects/${key}/meetings`),
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
-    // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng/báo cáo: bỏ qua, các màn khác vẫn chạy.
-    const [cm, rs, bs, ml] = await Promise.all([
+    // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng/báo cáo/thùng rác: bỏ qua, các màn khác vẫn chạy.
+    const [cm, rs, bs, ml, tr] = await Promise.all([
       api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []),
       code.listRepos(base, key).catch(() => []),
       listBoards(base, key).catch(() => []),
       listMails(base, key).catch(() => []),
+      trashApi.list(base, key).catch(() => []),
     ]);
     setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
     setRepos(rs);
     setBoards(bs);
     setMails(sortMails(ml));
+    setTrash(tr);
   }, [base]);
 
   // Realtime: nối lại xong thì tải lại toàn bộ cho chắc.
@@ -705,6 +725,7 @@ function Shell({
         const i = list.findIndex((x) => x.id === ev.issue.id);
         return i < 0 ? [...list, ev.issue] : list.map((x) => (x.id === ev.issue.id ? ev.issue : x));
       });
+      void loadMyIssues();
     }
     if (ev.type === "issue.deleted" && ev.projectId === projectId.current) {
       setIssues((list) => list.filter((x) => x.id !== ev.id));
@@ -716,8 +737,25 @@ function Shell({
       });
       setSelIssue((cur) => (cur === ev.id ? null : cur));
     }
+    if (ev.type === "issue.deleted") {
+      setMyIssues((list) => list.filter((x) => x.id !== ev.id));
+    }
     if (ev.type === "checklist.changed") {
       setChecklists((c) => (ev.issueId in c ? { ...c, [ev.issueId]: ev.items } : c));
+    }
+    if (ev.type === "issue.comment.added") {
+      setIssues((list) => list.map((x) => (x.id === ev.issueId ? { ...x, commentCount: ev.commentCount } : x)));
+      setCommentsMap((m) => (
+        ev.issueId in m
+          ? { ...m, [ev.issueId]: m[ev.issueId].some((c) => c.id === ev.comment.id) ? m[ev.issueId] : [...m[ev.issueId], ev.comment] }
+          : m
+      ));
+    }
+    if (ev.type === "issue.comment.deleted") {
+      setIssues((list) => list.map((x) => (x.id === ev.issueId ? { ...x, commentCount: ev.commentCount } : x)));
+      setCommentsMap((m) => (
+        ev.issueId in m ? { ...m, [ev.issueId]: m[ev.issueId].filter((c) => c.id !== ev.id) } : m
+      ));
     }
     if (ev.type === "error.upserted") {
       setErrors((list) => {
@@ -725,6 +763,9 @@ function Shell({
         const i = list.findIndex((x) => x.id === ev.error.id);
         return i < 0 ? [ev.error, ...list] : list.map((x) => (x.id === ev.error.id ? ev.error : x));
       });
+    }
+    if (ev.type === "error.deleted" && ev.projectId === projectId.current) {
+      setErrors((list) => list.filter((x) => x.id !== ev.id));
     }
     const mine = (pid: number) => pid === projectId.current;
     if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
@@ -768,12 +809,19 @@ function Shell({
       void loadDaily(dailyDateRef.current);
     }
     if (ev.type === "file.added" && mine(ev.file.projectId)) setFiles((l) => upsert(l, ev.file, true));
+    if (ev.type === "file.updated" && mine(ev.file.projectId)) setFiles((l) => l.map((x) => (x.id === ev.file.id ? ev.file : x)));
     if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "trash.changed" && mine(ev.projectId) && activeRef.current) {
+      void trashApi.list(base, activeRef.current).then(setTrash).catch(() => {});
+    }
     if (ev.type === "meeting.upserted" && mine(ev.meeting.projectId)) setMeetings((l) => upsert(l, ev.meeting).sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
     if (ev.type === "meeting.deleted" && mine(ev.projectId)) setMeetings((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "chat.added" && mine(ev.message.projectId)) {
       setMessages((l) => (l.some((x) => x.id === ev.message.id) ? l : [...l, ev.message]));
       if (viewRef.current === "chat" && activeConvIdRef.current === null) seenUpTo(ev.message.id);
+    }
+    if (ev.type === "chat.updated" && mine(ev.message.projectId)) {
+      setMessages((l) => l.map((x) => (x.id === ev.message.id ? ev.message : x)));
     }
     if (ev.type === "chat.deleted" && mine(ev.projectId)) {
       setMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
@@ -867,6 +915,11 @@ function Shell({
         });
       }
     }
+    if (ev.type === "dm.updated") {
+      if (activeConvIdRef.current === ev.message.conversationId) {
+        setConvMessages((l) => l.map((x) => (x.id === ev.message.id ? ev.message : x)));
+      }
+    }
     if (ev.type === "dm.deleted") {
       if (activeConvIdRef.current === ev.conversationId) {
         setConvMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
@@ -933,8 +986,9 @@ function Shell({
       void loadConversations();
       void loadMembers();
       void loadNotifications();
+      void loadMyIssues();
     }
-  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead, pushPopup]);
+  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, loadMyIssues, markConvRead, pushPopup]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
   useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
@@ -981,9 +1035,9 @@ function Shell({
     catch (e) { flash(`Không lưu được: ${(e as Error).message}`); if (active) loadIssues(active); }
   };
 
-  const create = async (title: string, assignee: string | null = null) => {
+  const create = async (title: string, assignee: string | null = null, status: IssueStatus = "todo") => {
     if (!active || !canEdit()) return;
-    try { await api(base, `/api/projects/${active}/issues`, { method: "POST", body: { title, assignee } }); }
+    try { await api(base, `/api/projects/${active}/issues`, { method: "POST", body: { title, assignee, status } }); }
     catch (e) { flash(`Không tạo được: ${(e as Error).message}`); }
   };
 
@@ -1029,13 +1083,40 @@ function Shell({
     return { created, subtasks, failed };
   };
 
-  // Mở chi tiết việc thì tải checklist; nối lại mạng thì tải lại cho chắc.
+  // Mở chi tiết việc thì tải checklist + bình luận; nối lại mạng thì tải lại cho chắc.
   useEffect(() => {
     if (selIssue == null || link !== "online") return;
     api<ChecklistItem[]>(base, `/api/issues/${selIssue}/checklist`)
       .then((items) => setChecklists((c) => ({ ...c, [selIssue]: items })))
       .catch(() => {});
+    issueComments.list(base, selIssue)
+      .then((list) => setCommentsMap((m) => ({ ...m, [selIssue]: list })))
+      .catch(() => {});
   }, [selIssue, link, base]);
+
+  const addIssueComment = async (issueId: number, input: NewIssueComment) => {
+    if (!canEdit()) return;
+    try {
+      const c = await issueComments.add(base, issueId, input);
+      setCommentsMap((m) => {
+        const cur = m[issueId] ?? [];
+        return { ...m, [issueId]: cur.some((x) => x.id === c.id) ? cur : [...cur, c] };
+      });
+      setIssues((list) => list.map((x) => (x.id === issueId ? { ...x, commentCount: (x.commentCount ?? 0) + 1 } : x)));
+    } catch (e) {
+      flash(`Không gửi được bình luận: ${(e as Error).message}`);
+    }
+  };
+  const deleteIssueComment = async (issueId: number, commentId: number) => {
+    if (!canEdit()) return;
+    try {
+      const res = await issueComments.remove(base, commentId);
+      setCommentsMap((m) => ({ ...m, [issueId]: (m[issueId] ?? []).filter((x) => x.id !== commentId) }));
+      setIssues((list) => list.map((x) => (x.id === issueId ? { ...x, commentCount: res.commentCount } : x)));
+    } catch (e) {
+      flash(`Không xóa được bình luận: ${(e as Error).message}`);
+    }
+  };
 
   const checkCall = async (path: string, method: string, body?: unknown) => {
     if (!canEdit()) return;
@@ -1068,8 +1149,17 @@ function Shell({
     } catch (e) { flash(`Không lưu được: ${(e as Error).message}`); }
   };
 
+  const deleteError = async (id: number) => {
+    if (!canEdit()) return;
+    try {
+      await deleteErrorApi(base, id);
+      setErrors((l) => l.filter((x) => x.id !== id));
+      flash("Đã xóa lỗi", true);
+    } catch (e) { flash(`Không xóa được lỗi: ${(e as Error).message}`); }
+  };
+
   const openErrors = errors.filter((e) => e.status === "open").length;
-  const myCount = issues.filter((i) => hasAssignee(i.assignee, cfg.userName) && i.status !== "done").length;
+  const myCount = myIssues.filter((i) => i.status !== "done").length;
   const visibleIssues = useMemo(
     () => (myOnly ? issues.filter((i) => hasAssignee(i.assignee, cfg.userName)) : issues),
     [issues, myOnly, cfg.userName],
@@ -1097,7 +1187,8 @@ function Shell({
       return next;
     });
     setSelIssue((s) => (s === id ? null : s));
-    flash(cur ? `Đã xóa việc ${cur.key}` : "Đã xóa việc", true);
+    if (active) void trashApi.list(base, active).then(setTrash).catch(() => {});
+    flash(cur ? `Đã chuyển việc ${cur.key} vào thùng rác (giữ 7 ngày)` : "Đã chuyển việc vào thùng rác", true);
     return true;
   };
   const createProject = async (p: NewProject) => {
@@ -1118,10 +1209,19 @@ function Shell({
     if (d) setDocs((l) => upsert(l, d));
     return d;
   };
-  const patchDoc = async (id: number, p: DocPatch) => {
-    const d = await call<Doc>(`/api/docs/${id}`, "PATCH", p);
-    if (d) setDocs((l) => upsert(l, d));
-    return !!d;
+  const patchDoc = async (id: number, p: DocPatch): Promise<DocPatchResult> => {
+    if (!canEdit()) return { ok: false };
+    try {
+      const d = await api<Doc>(base, `/api/docs/${id}`, { method: "PATCH", body: p });
+      setDocs((l) => upsert(l, d));
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.raw?.conflict && e.raw?.current) {
+        return { ok: false, conflict: e.raw.current as Doc };
+      }
+      flash(`Không lưu được: ${(e as Error).message}`);
+      return { ok: false };
+    }
   };
   const deleteDoc = async (id: number) => {
     if (await call(`/api/docs/${id}`, "DELETE")) {
@@ -1134,9 +1234,41 @@ function Shell({
         }
         return l.filter((x) => !drop.has(x.id));
       });
+      if (active) void trashApi.list(base, active).then(setTrash).catch(() => {});
+      flash("Đã chuyển tài liệu vào thùng rác (giữ 7 ngày)", true);
     }
   };
   const deleteFile = async (id: number) => { if (await call(`/api/files/${id}`, "DELETE")) setFiles((l) => l.filter((x) => x.id !== id)); };
+  const changeFileFolder = async (id: number, folder: string) => {
+    if (!canEdit()) return;
+    try {
+      const updated = await updateFileFolder(base, id, folder);
+      setFiles((l) => l.map((x) => (x.id === updated.id ? updated : x)));
+      flash(folder ? `Đã chuyển vào thư mục "${folder}"` : "Đã bỏ phân loại thư mục", true);
+    } catch (e) { flash(`Không đổi được thư mục: ${(e as Error).message}`); }
+  };
+  const restoreTrash = async (id: number) => {
+    if (!canEdit()) return;
+    try {
+      const res = await trashApi.restore(base, id);
+      setTrash((l) => l.filter((x) => x.id !== id));
+      if (res.kind === "issue" && res.issue) {
+        setIssues((l) => upsert(l, res.issue!));
+        flash(`Đã khôi phục việc ${res.issue.key}`, true);
+      } else if (res.kind === "doc" && res.doc) {
+        setDocs((l) => upsert(l, res.doc!));
+        flash(`Đã khôi phục tài liệu "${res.doc.title}"`, true);
+      }
+    } catch (e) { flash(`Không khôi phục được: ${(e as Error).message}`); }
+  };
+  const removeTrash = async (id: number) => {
+    if (!canEdit()) return;
+    try {
+      await trashApi.remove(base, id);
+      setTrash((l) => l.filter((x) => x.id !== id));
+      flash("Đã xóa hẳn khỏi thùng rác", true);
+    } catch (e) { flash(`Không xóa được: ${(e as Error).message}`); }
+  };
   const createMeeting = async (m: NewMeeting) => {
     const r = active ? await call<MeetingResult>(`/api/projects/${active}/meetings`, "POST", m) : null;
     if (r) {
@@ -1193,6 +1325,29 @@ function Shell({
   const deleteMessage = async (id: number) => {
     if (await call(`/api/messages/${id}`, "DELETE")) {
       setMessages((l) => l.filter((x) => x.id !== id).map((x) => (x.replyToId === id ? { ...x, replyToId: null, reply: null } : x)));
+    }
+  };
+  const editMessage = async (id: number, body: string): Promise<boolean> => {
+    if (!canEdit()) return false;
+    try {
+      const updated = await editChatMessage(base, id, body);
+      setMessages((l) => l.map((x) => (x.id === id ? (updated as ChatMessage) : x)));
+      setConvMessages((l) => l.map((x) => (x.id === id ? (updated as ConversationMessage) : x)));
+      return true;
+    } catch (e) {
+      flash(`Không sửa được tin: ${(e as Error).message}`);
+      return false;
+    }
+  };
+  const pinMessage = async (id: number, pinned: boolean) => {
+    if (!canEdit()) return;
+    try {
+      const updated = await pinChatMessage(base, id, pinned);
+      setMessages((l) => l.map((x) => (x.id === id ? (updated as ChatMessage) : x)));
+      setConvMessages((l) => l.map((x) => (x.id === id ? (updated as ConversationMessage) : x)));
+      flash(pinned ? "Đã ghim tin nhắn" : "Đã bỏ ghim tin nhắn", true);
+    } catch (e) {
+      flash(`Không ghim được tin: ${(e as Error).message}`);
     }
   };
   const addMember = async (name: string): Promise<string | null> => {
@@ -1428,21 +1583,47 @@ function Shell({
 
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
-    return it ? <IssueDetail issue={it} items={checklists[it.id]} base={base} repoRev={repoRev.seq} members={teamNames}
+    return it ? <IssueDetail issue={it} items={checklists[it.id]} comments={commentsMap[it.id]} base={base} repoRev={repoRev.seq} members={teamNames}
+      me={meName} isHost={cfg.role === "host"} canEdit={can("issue.edit")} canDelete={can("issue.delete")}
       onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
       onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck}
+      onAddComment={(c) => addIssueComment(it.id, c)}
+      onDeleteComment={(cid) => deleteIssueComment(it.id, cid)}
+      onOpenLink={open} onFlash={flash}
       onOpenCode={(repoId, commitSha, ref) => {
         setFocusCode((f) => ({ repoId, commitSha, ref, seq: (f?.seq ?? 0) + 1 }));
         setView("code");
       }} /> : null;
   };
   const viewSwitch = (
-    <div className="seg">
-      {(["board", "timeline"] as const).map((v) => (
-        <div key={v} className={`click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
-          {VIEW_ICON[v]}{VIEW_LABEL[v]}
-        </div>
-      ))}
+    <div className="seg board-seg" role="tablist" aria-label="Chế độ xem dự án">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "board" && boardLayout === "board"}
+        className={`click ${view === "board" && boardLayout === "board" ? "on" : ""}`}
+        onClick={() => { setView("board"); setBoardLayout("board"); }}
+      >
+        <IconBoard size={14} />Board
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "board" && boardLayout === "list"}
+        className={`click ${view === "board" && boardLayout === "list" ? "on" : ""}`}
+        onClick={() => { setView("board"); setBoardLayout("list"); }}
+      >
+        <IconList size={14} />Danh sách
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "timeline"}
+        className={`click ${view === "timeline" ? "on" : ""}`}
+        onClick={() => setView("timeline")}
+      >
+        <IconTimeline size={14} />Timeline
+      </button>
     </div>
   );
   const filterChip = myOnly ? (
@@ -1458,11 +1639,13 @@ function Shell({
 
   const titleTab = view === "today"
     ? `Việc hôm nay · ${cfg.userName}`
-    : view === "chat" && activeConv
-      ? `Chat · ${convTitle(activeConv, cfg.userName)}`
-      : project
-        ? `${parentProject ? `${parentProject.name.split(" –")[0]} / ` : ""}${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}`
-        : undefined;
+    : view === "my"
+      ? `Việc của tôi · ${cfg.userName}`
+      : view === "chat" && activeConv
+        ? `Chat · ${convTitle(activeConv, cfg.userName)}`
+        : project
+          ? `${parentProject ? `${parentProject.name.split(" –")[0]} / ` : ""}${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}`
+          : undefined;
 
   const todayBadge = useMemo(() => {
     if (dailyDate === todayYmd) return { done: dailyItems.filter((i) => i.done).length, total: dailyItems.length };
@@ -1475,10 +1658,10 @@ function Shell({
     [issues, meName],
   );
 
-  const addDailyTask = async (title: string, note: string, done: boolean) => {
+  const addDailyTask = async (title: string, note: string, done: boolean, issueId?: number | null) => {
     if (!canEdit()) return;
     try {
-      const created = await daily.create(base, { taskDate: dailyDate, title, note, done });
+      const created = await daily.create(base, { taskDate: dailyDate, title, note, done, issueId: issueId ?? null });
       setDailyItems((l) => upsert(l, created).sort((a, b) => a.position - b.position || a.id - b.id));
       void loadDaily(dailyDate);
     } catch (e) { flash((e as Error).message); }
@@ -1619,16 +1802,16 @@ function Shell({
             <span className="kbd">Ctrl K</span>
           </button>
           <div className={`it click ${view === "today" ? "on" : ""}`}
-            onClick={() => { setMyOnly(false); setView("today"); setSelIssue(null); }}>
+            onClick={() => { setMyOnly(false); setActiveConvId(null); setView("today"); setSelIssue(null); }}>
             <IconCheck size={15} />
             <span>Việc hôm nay</span>
             <span className="r num">{todayBadge.total > 0 ? `${todayBadge.done}/${todayBadge.total}` : "0"}</span>
           </div>
-          <div className={`it click ${myOnly && view !== "today" ? "on" : ""}`}
-            onClick={() => { setMyOnly((v) => !v); if (view !== "board" && view !== "timeline") setView("board"); }}>
+          <div className={`it click ${view === "my" ? "on" : ""}`}
+            onClick={() => { setMyOnly(false); setActiveConvId(null); setView("my"); setSelIssue(null); void loadMyIssues(); }}>
             <IconUserCheck size={15} />
             <span>Việc của tôi</span>
-            <span className="r">{myCount}</span>
+            <span className="r num">{myCount}</span>
           </div>
           <div className="sec row">DỰ ÁN<div className="grow" />
             <button className="addp" disabled={!can("project.manage")} onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title={can("project.manage") ? "Thêm dự án" : "Chưa có quyền tạo dự án"}>
@@ -1651,82 +1834,27 @@ function Shell({
                 <>
                   {VIEWS.map((v) => {
                     const subCls = isSub ? "it sub sub-in click" : "it sub click";
-                    if (v !== "chat") {
+                    if (v === "chat") {
                       return (
-                        <div key={v} className={`${subCls} ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); setView(v); }}>
+                        <div key={v} className={`${subCls} ${view === "chat" && activeConvId === null ? "on" : ""}`}
+                          onClick={() => { setView("chat"); setActiveConvId(null); }}>
                           {VIEW_ICON[v]}
-                          <span>{VIEW_LABEL[v]}</span>
-                          {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
-                          {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
-                          {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
-                          {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
-                          {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
-                          {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
-                          {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
+                          <span className="ell">Chat nhóm {p.key}</span>
+                          {chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
                         </div>
                       );
                     }
                     return (
-                      <div key={v}>
-                        <div className={`${subCls} ${view === "chat" && !chatOpen ? "on" : ""}`} onClick={() => {
-                          if (view !== "chat") { setView("chat"); setChatOpen(true); }
-                          else setChatOpen((o) => !o);
-                        }}>
-                          <span className={`chev ${chatOpen ? "open" : ""}`} onClick={(e) => { e.stopPropagation(); setChatOpen((o) => !o); }}>
-                            <IconChevron size={11} />
-                          </span>
-                          {VIEW_ICON[v]}
-                          <span>{VIEW_LABEL[v]}</span>
-                          {!chatOpen && totalChatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{totalChatUnread}</span>}
-                        </div>
-                        {chatOpen && (
-                          <div className={`chat-tree ${isSub ? "chat-tree-in" : ""}`}>
-                            <div className={`it sub2 click ${view === "chat" && activeConvId === null ? "on" : ""}`}
-                              onClick={() => { setView("chat"); setActiveConvId(null); }}>
-                              <span className="ell"><span className="chat-hash"># </span>Nhóm dự án {p.key}</span>
-                              {chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
-                            </div>
-
-                            {groupConvs.length > 0 && (
-                              <>
-                                <div className="chat-subsec">NHÓM</div>
-                                {groupConvs.map((c) => (
-                                  <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
-                                    onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
-                                    <IconUsers size={13} />
-                                    <span className="ell">{c.name}</span>
-                                    {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
-                                  </div>
-                                ))}
-                              </>
-                            )}
-
-                            {directConvs.length > 0 && (
-                              <>
-                                <div className="chat-subsec">CÁ NHÂN</div>
-                                {directConvs.map((c) => {
-                                  const other = otherMember(c, meName);
-                                  const isOn = onlineUsers.has(other);
-                                  return (
-                                    <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
-                                      onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
-                                      <span className="chat-avwrap">
-                                        <span className="av xs" style={avatarStyle(other)}>{initials(other)}</span>
-                                        <i className={`chat-presence ${isOn ? "on" : ""}`} />
-                                      </span>
-                                      <span className="ell">{other}</span>
-                                      {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
-                                    </div>
-                                  );
-                                })}
-                              </>
-                            )}
-
-                            <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
-                              <IconPlus size={12} />Cuộc trò chuyện mới
-                            </button>
-                          </div>
-                        )}
+                      <div key={v} className={`${subCls} ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); if (v === "board") setMyOnly(false); setActiveConvId(null); setView(v); }}>
+                        {VIEW_ICON[v]}
+                        <span>{VIEW_LABEL[v]}</span>
+                        {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                        {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
+                        {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
+                        {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
+                        {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
+                        {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
+                        {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
                       </div>
                     );
                   })}
@@ -1810,6 +1938,67 @@ function Shell({
                 );
               });
             })()}
+
+            <div className="side-chat-sec">
+              <div className="sec row" style={{ paddingLeft: 2, paddingRight: 0 }}>
+                <button type="button" className="side-chat-toggle row grow" onClick={() => setChatOpen((o) => !o)}>
+                  <span className={`chev ${chatOpen ? "open" : ""}`}><IconChevron size={11} /></span>
+                  <span>TRÒ CHUYỆN</span>
+                  {!chatOpen && totalChatUnread - chatUnread > 0 && (
+                    <span className="r unread" style={{ marginLeft: "auto" }}>{totalChatUnread - chatUnread}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="addp"
+                  title="Cuộc trò chuyện mới"
+                  aria-label="Cuộc trò chuyện mới"
+                  onClick={() => canEdit() && setNewConvMode("direct")}
+                >
+                  <IconPlus size={13} />
+                </button>
+              </div>
+              {chatOpen && (
+                <div className="side-chat-list">
+                  {groupConvs.length > 0 && (
+                    <>
+                      <div className="chat-subsec">NHÓM RIÊNG</div>
+                      {groupConvs.map((c) => (
+                        <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                          onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                          <IconUsers size={13} />
+                          <span className="ell">{c.name}</span>
+                          {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                        </div>
+                      ))}
+                    </>
+                  )}
+                  {directConvs.length > 0 && (
+                    <>
+                      <div className="chat-subsec">CÁ NHÂN</div>
+                      {directConvs.map((c) => {
+                        const other = otherMember(c, meName);
+                        const isOn = onlineUsers.has(other);
+                        return (
+                          <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                            onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                            <span className="chat-avwrap">
+                              <span className="av xs" style={avatarStyle(other)}>{initials(other)}</span>
+                              <i className={`chat-presence ${isOn ? "on" : ""}`} />
+                            </span>
+                            <span className="ell">{other}</span>
+                            {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                  <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
+                    <IconPlus size={12} />Cuộc trò chuyện mới
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
@@ -1829,12 +2018,30 @@ function Shell({
               items={dailyItems}
               dates={dailyDates}
               loading={dailyLoading}
-              myIssues={myAssignedIssues}
+              myIssues={myIssues}
               onSelectDate={(d) => setDailyDate(d)}
               onAdd={addDailyTask}
               onPatch={patchDailyTask}
               onDelete={deleteDailyTask}
               onCarryOver={carryOverDaily}
+            />
+          ) : view === "my" ? (
+            <MyTasksView
+              me={meName || cfg.userName}
+              items={myIssues}
+              loading={myLoading}
+              canEdit={can("issue.edit")}
+              onOpenIssue={(projectKey, issueId) => {
+                setActive(projectKey);
+                setCollapsed((c) => ({ ...c, [projectKey]: false }));
+                setMyOnly(false);
+                setActiveConvId(null);
+                setView("board");
+                setSelIssue(issueId);
+              }}
+              onChangeStatus={(issueId, status) => {
+                void patchIssue(issueId, { status }).then(() => loadMyIssues());
+              }}
             />
           ) : view === "chat" && activeConv ? (
             <ConversationView
@@ -1855,6 +2062,9 @@ function Shell({
               onLoadMore={loadOlderConvMessages}
               onSend={sendConvMessage}
               onDelete={deleteConvMessage}
+              onEdit={editMessage}
+              onPin={pinMessage}
+              onSearch={(opts) => queryConvMessages(base, activeConv.id, opts)}
               onPatch={(patch) => patchConversation(activeConv.id, patch)}
               onRefreshMembers={loadMembers}
               onRef={handleChatRef}
@@ -1867,6 +2077,9 @@ function Shell({
                 issues={issues} meetings={meetings} docs={docs} errors={errors} boards={boards} files={files}
                 allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
+                onEdit={editMessage}
+                onPin={pinMessage}
+                onSearch={(opts) => queryProjectMessages(base, project.key, opts)}
                 onRef={handleChatRef}
                 onAddMember={cfg.role === "host" ? addMember : undefined}
                 onRemoveMember={cfg.role === "host" ? removeMember : undefined}
@@ -1879,7 +2092,10 @@ function Shell({
                 onRepoCreated={(r) => setRepos((l) => upsert(l, r).sort((a, b) => a.name.localeCompare(b.name)))}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
                 onOpenExternal={open} onFlash={flash} />
-            : view === "docs" ? <DocsView project={project} docs={docs} me={meName} focusId={focusDoc} onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc} onLink={open} onFlash={flash} />
+            : view === "docs" ? <DocsView project={project} docs={docs} me={meName} base={base} focusId={focusDoc}
+                trashCount={trash.length} onOpenTrash={() => setTrashOpen(true)}
+                onCreate={createDoc} onPatch={patchDoc} onDelete={deleteDoc}
+                onRestored={(d) => setDocs((l) => upsert(l, d))} onLink={open} onFlash={flash} />
             : view === "whiteboard" ? (
               <Suspense fallback={<div className="empty">Đang tải bảng trắng…</div>}>
                 <WhiteboardView
@@ -1896,12 +2112,12 @@ function Shell({
               </Suspense>
             )
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
-                canEdit={canEdit} onDelete={deleteFile} onFlash={flash}
+                canEdit={canEdit} onDelete={deleteFile} onChangeFolder={changeFileFolder} onFlash={flash}
                 onOpenFolder={() => filesDir && open(files.length ? `${filesDir}${filesDir.includes("\\") ? "\\" : "/"}${project.key}` : filesDir)} />
             : view === "meetings" ? <MeetingsView project={project} meetings={meetings} me={cfg.userName} focusId={focusMeeting}
                 google={google} isHost={cfg.role === "host"} onCreate={createMeeting} onPatch={patchMeeting} onDelete={deleteMeeting}
                 onCreateMeetRoom={createMeetRoom} onGoogleConfig={saveGoogleConfig} onGoogleConnect={connectGoogle} onGoogleDisconnect={disconnectGoogle} onOpen={open} />
-            : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} focusId={focusError} onCreate={createError} onPatch={patchError} />
+            : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} members={teamNames} focusId={focusError} onCreate={createError} onPatch={patchError} onDelete={deleteError} />
             : view === "report" ? (
               <ReportView
                 project={project}
@@ -1923,7 +2139,10 @@ function Shell({
                 setSelIssue(null);
               }} issues={visibleIssues} members={teamNames} onMove={move} onCreate={create}
                 onAssign={(id, assignee) => void patchIssue(id, { assignee })}
-                onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
+                onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)}
+                trashCount={trash.length} onOpenTrash={() => setTrashOpen(true)}
+                layout={boardLayout}
+                selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />
           ) : (
             <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => openNewProject(null)}><IconPlus size={17} />Thêm dự án đầu tiên</button> : "Đang kết nối trạm chủ…"}</div>
@@ -2024,15 +2243,27 @@ function Shell({
           onCancel={() => setNewConvMode(null)}
         />
       )}
+      {trashOpen && project && (
+        <TrashModal
+          project={project}
+          items={trash}
+          onRestore={restoreTrash}
+          onDelete={removeTrash}
+          onClose={() => setTrashOpen(false)}
+        />
+      )}
       {searchOpen && (
         <CommandPalette
+          base={base}
           projects={projects} activeKey={active} issues={issues} docs={docs} files={files} errors={errors} meetings={meetings}
-          onSelectProject={(k) => { setActive(k); setView("board"); setSelIssue(null); }}
-          onJumpIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
-          onJumpDoc={(id) => { setFocusDoc(id); setView("docs"); }}
-          onJumpFiles={() => setView("files")}
-          onJumpError={(id) => { setFocusError(id); setView("errors"); }}
-          onJumpMeeting={(id) => { setFocusMeeting(id); setView("meetings"); }}
+          onSelectProject={(k) => { setActive(k); setCollapsed((c) => ({ ...c, [k]: false })); setActiveConvId(null); setView("board"); setSelIssue(null); }}
+          onJumpIssue={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setMyOnly(false); setActiveConvId(null); setView("board"); setSelIssue(id); }}
+          onJumpDoc={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusDoc(id); setView("docs"); }}
+          onJumpFiles={(pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setView("files"); }}
+          onJumpError={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusError(id); setView("errors"); }}
+          onJumpMeeting={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusMeeting(id); setView("meetings"); }}
+          onJumpChat={(pk) => { if (pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setView("chat"); }}
+          onJumpConv={(cid) => { setActiveConvId(cid); setView("chat"); }}
           onClose={() => setSearchOpen(false)}
         />
       )}
@@ -2224,30 +2455,162 @@ function Shell({
 
 // ================= board =================
 
-function Board({ project, parentProject, onOpenParent, issues, members, onMove, onCreate, onAssign, onDelete, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
+/** Gỡ cú pháp Markdown cơ bản để hiện 2 dòng mô tả gọn gàng trên thẻ Kanban. */
+function plainDesc(raw?: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_>#~]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Vòng tròn tiến độ SVG kiểu donut (16×16). */
+function ProgressRing({ pct, color }: { pct: number; color: string }) {
+  const r = 6;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, pct));
+  const offset = c - (clamped / 100) * c;
+  return (
+    <svg className="pring" width={16} height={16} viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx={8} cy={8} r={r} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth={2.2} />
+      {clamped > 0 && (
+        <circle
+          cx={8} cy={8} r={r} fill="none" stroke={color} strokeWidth={2.2}
+          strokeDasharray={c} strokeDashoffset={offset} strokeLinecap="round"
+          transform="rotate(-90 8 8)"
+        />
+      )}
+    </svg>
+  );
+}
+
+/** Biểu tượng trạng thái đầu cột: vòng nét đứt cho Cần làm, chấm màu cho các cột còn lại. */
+function StageMark({ status }: { status: IssueStatus }) {
+  if (status === "todo") return <span className="ch-ring" aria-hidden="true" />;
+  return <span className="dot" style={{ background: STATUS_COLOR[status] }} aria-hidden="true" />;
+}
+
+function Board({ project, parentProject, onOpenParent, issues, members, onMove, onCreate, onAssign, onDelete, onImport, trashCount = 0, onOpenTrash, layout = "board", selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
   project: Project; parentProject: Project | null; onOpenParent: () => void; issues: Issue[]; members: string[];
-  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string, assignee: string | null) => void;
+  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string, assignee: string | null, status?: IssueStatus) => void;
   onAssign: (id: number, assignee: string | null) => void; onDelete: (id: number) => Promise<boolean>; onImport: () => void;
+  trashCount?: number; onOpenTrash?: () => void; layout?: "board" | "list";
   selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode; addSignal: number;
 }) {
-  const [adding, setAdding] = useState(false);
-  useEffect(() => { if (addSignal) setAdding(true); }, [addSignal]);
+  const [addingCol, setAddingCol] = useState<IssueStatus | null>(null);
+  useEffect(() => { if (addSignal) setAddingCol("todo"); }, [addSignal]);
   const [title, setTitle] = useState("");
   const [assignees, setAssignees] = useState<string[]>([]);
   const [over, setOver] = useState<IssueStatus | null>(null);
-  const done = issues.filter((i) => i.status === "done").length;
+  // Thanh lọc Board (tìm không dấu + popover lọc gọn)
+  const [q, setQ] = useState("");
+  const [filterAsg, setFilterAsg] = useState("");
+  const [filterTag, setFilterTag] = useState("");
+  const [lateOnly, setLateOnly] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [collapsedList, setCollapsedList] = useState<Record<string, boolean>>({});
+  const filterRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setQ(""); setFilterAsg(""); setFilterTag(""); setLateOnly(false); setFilterOpen(false); setAddingCol(null);
+  }, [project.key]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (filterRef.current && !filterRef.current.contains(e.target as Node)) setFilterOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFilterOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDoc); window.removeEventListener("keydown", onKey); };
+  }, [filterOpen]);
+
+  const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase();
+  const tags = useMemo(() => {
+    const s = new Set<string>();
+    for (const i of issues) if (i.tag?.trim()) s.add(i.tag.trim());
+    return Array.from(s).sort((a, b) => a.localeCompare(b));
+  }, [issues]);
+  const lateTotal = useMemo(() => issues.filter((i) => lateDays(i) > 0).length, [issues]);
+  const activeFilters = (filterAsg ? 1 : 0) + (filterTag ? 1 : 0) + (lateOnly ? 1 : 0);
+  const hasFilter = Boolean(q.trim() || activeFilters > 0);
+  const filteredIssues = useMemo(() => {
+    const f = fold(q.trim());
+    return issues.filter((i) => {
+      if (lateOnly && lateDays(i) <= 0) return false;
+      if (filterTag && (i.tag?.trim() ?? "") !== filterTag) return false;
+      if (filterAsg === "__unassigned__") {
+        if (parseAssignees(i.assignee).length > 0) return false;
+      } else if (filterAsg) {
+        if (!hasAssignee(i.assignee, filterAsg)) return false;
+      }
+      if (f) {
+        const hay = fold([i.key, i.title, i.description ?? "", i.tag ?? "", i.assignee ?? ""].join(" "));
+        if (!hay.includes(f)) return false;
+      }
+      return true;
+    });
+  }, [issues, q, filterAsg, filterTag, lateOnly]);
+  const done = filteredIssues.filter((i) => i.status === "done").length;
 
   const toggleNewAsg = (name: string) => {
     setAssignees((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
   };
-  const submitNew = () => {
-    const t = title.trim();
-    if (!t) return;
-    onCreate(t, formatAssignees(assignees));
+  const openAddIn = (status: IssueStatus) => {
+    if (!can("issue.edit")) return;
+    setAddingCol(status);
     setTitle("");
     setAssignees([]);
-    setAdding(false);
   };
+  const cancelAdd = () => { setAddingCol(null); setTitle(""); setAssignees([]); };
+  const submitNew = () => {
+    const t = title.trim();
+    if (!t || !addingCol) return;
+    onCreate(t, formatAssignees(assignees), addingCol);
+    cancelAdd();
+  };
+
+  const renderInlineCreator = () => (
+    <div className="newcard-box" onKeyDown={(e) => { if (e.key === "Escape") cancelAdd(); }}>
+      <input
+        className="newcard"
+        autoFocus
+        value={title}
+        placeholder="VD: Viết driver CAN cho board băng tải"
+        onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && title.trim()) submitNew(); }}
+      />
+      {members.length > 0 && (
+        <div className="newcard-asgs" role="group" aria-label="Phân công khi tạo việc">
+          {members.map((m) => {
+            const on = assignees.includes(m);
+            return (
+              <button
+                key={m}
+                type="button"
+                className={`newcard-mpill ${on ? "on" : ""}`}
+                aria-pressed={on}
+                onClick={() => toggleNewAsg(m)}
+              >
+                <span className="av xs" style={avatarStyle(m)}>{initials(m)}</span>
+                <span className="ell">{m}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="newcard-foot">
+        <span className="muted sm ell grow">
+          {assignees.length ? `Phân công: ${assignees.length} người` : "Chưa phân công"}
+        </span>
+        <button type="button" className="btnp newcard-btn" disabled={!title.trim()} onClick={submitNew}>Tạo</button>
+        <button type="button" className="btn2 newcard-btn" onClick={cancelAdd}>Hủy</button>
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -2258,91 +2621,277 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
             <span>/</span>
           </>
         )}
-        <span>{project.name}</span><span>/</span><b>Board</b>
+        <span>{project.name}</span><span>/</span><b>{layout === "list" ? "Danh sách" : "Board"}</b>
       </div>
-      <div className="ph">
+      <div className="ph board-ph">
         <div>
-          <div className="row" style={{ gap: 10 }}><h2>Board</h2>{filterChip}</div>
-          <div className="muted num">{done}/{issues.length} việc đã xong</div>
+          <div className="row" style={{ gap: 10 }}><h2>{project.name}</h2>{filterChip}</div>
+          <div className="muted num board-sub">
+            {hasFilter
+              ? `Hiện ${filteredIssues.length}/${issues.length} việc · ${done} đã xong`
+              : `${issues.length} việc qua 4 trạng thái · ${done} đã xong`}
+          </div>
         </div>
         <div className="grow" />
-        {viewSwitch}
+        {onOpenTrash && (
+          <button className="btn2" onClick={onOpenTrash} title="Mở thùng rác dự án (giữ tạm 7 ngày)">
+            <IconTrash size={14} />Thùng rác{trashCount > 0 ? ` (${trashCount})` : ""}
+          </button>
+        )}
         <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
-        <button className="btnp" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
+        <button className="btnp" disabled={!can("issue.edit")} onClick={() => openAddIn("todo")}><IconPlus size={15} />Tạo việc</button>
       </div>
-      <div className="split">
-        <div className="cols">
-          {ISSUE_STATUSES.map((s) => {
-            const list = issues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
-            return (
-              <section key={s} className={`col ${over === s ? "over" : ""}`}
-                onDragOver={(e) => { e.preventDefault(); setOver(s); }}
-                onDragLeave={() => setOver(null)}
-                onDrop={(e) => { e.preventDefault(); setOver(null); onMove(Number(e.dataTransfer.getData("text/plain")), s); }}>
-                <div className="ch" style={{ color: s === "todo" ? "var(--muted)" : STATUS_COLOR[s] }}>
-                  <span className="dot" style={{ background: STATUS_COLOR[s] }} />
-                  {STATUS_LABEL[s]}
-                  <span className="grow" />
-                  <span className="ch-cnt">{list.length}</span>
-                </div>
-                {s === "todo" && adding && (
-                  <div className="newcard-box" onKeyDown={(e) => { if (e.key === "Escape") { setAdding(false); setTitle(""); setAssignees([]); } }}>
-                    <input
-                      className="newcard"
-                      autoFocus
-                      value={title}
-                      placeholder="VD: Viết driver CAN cho board băng tải"
-                      onChange={(e) => setTitle(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter" && title.trim()) submitNew(); }}
-                    />
-                    {members.length > 0 && (
-                      <div className="newcard-asgs" role="group" aria-label="Phân công khi tạo việc">
-                        {members.map((m) => {
-                          const on = assignees.includes(m);
-                          return (
-                            <button
-                              key={m}
-                              type="button"
-                              className={`newcard-mpill ${on ? "on" : ""}`}
-                              aria-pressed={on}
-                              onClick={() => toggleNewAsg(m)}
-                            >
-                              <span className="av xs" style={avatarStyle(m)}>{initials(m)}</span>
-                              <span className="ell">{m}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    <div className="newcard-foot">
-                      <span className="muted sm ell grow">
-                        {assignees.length ? `Phân công: ${assignees.length} người` : "Chưa phân công"}
-                      </span>
-                      <button type="button" className="btnp newcard-btn" disabled={!title.trim()} onClick={submitNew}>Tạo</button>
-                      <button type="button" className="btn2 newcard-btn" onClick={() => { setAdding(false); setTitle(""); setAssignees([]); }}>Hủy</button>
-                    </div>
-                  </div>
-                )}
-                <div className="cards">
-                  {list.map((i) => (
-                    <Card
-                      key={i.id}
-                      issue={i}
-                      members={members}
-                      on={i.id === selected}
-                      onClick={() => onSelect(i.id === selected ? null : i.id)}
-                      onAssign={(a) => onAssign(i.id, a)}
-                      onDelete={onDelete}
-                    />
-                  ))}
-                  {s === "todo" && !adding && (
-                    <button className="quickadd" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
-                  )}
-                </div>
-              </section>
-            );
-          })}
+
+      {/* Thanh công cụ 1 hàng kiểu mẫu: Switcher (Board | Danh sách | Timeline) + Tìm kiếm + Lọc */}
+      <div className="board-toolbar" role="search" aria-label="Công cụ và lọc việc">
+        {viewSwitch}
+        <div className="bt-search">
+          <IconSearch size={14} />
+          <input
+            value={q}
+            placeholder="Tìm việc theo mã, tiêu đề, mô tả…"
+            aria-label="Tìm việc trên Board"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") setQ(""); }}
+          />
+          {q && <button type="button" className="xbtn sm" aria-label="Xóa từ khóa" onClick={() => setQ("")}><IconClose size={11} /></button>}
         </div>
+        <div ref={filterRef} className="bt-filter-wrap">
+          <button
+            type="button"
+            className={`bt-filter-btn ${activeFilters > 0 || filterOpen ? "on" : ""}`}
+            aria-expanded={filterOpen}
+            onClick={() => setFilterOpen((v) => !v)}
+          >
+            <IconFilter size={13} />
+            <span>Lọc</span>
+            {activeFilters > 0 && <span className="bt-fbadge num">{activeFilters}</span>}
+          </button>
+          {filterOpen && (
+            <div className="bt-filter-pop" role="dialog" aria-label="Bộ lọc việc">
+              <div className="bt-fp-hd">
+                <b>Bộ lọc</b>
+                {activeFilters > 0 && (
+                  <button
+                    type="button"
+                    className="link sm"
+                    onClick={() => { setFilterAsg(""); setFilterTag(""); setLateOnly(false); }}
+                  >
+                    Xóa lọc
+                  </button>
+                )}
+              </div>
+              <label className="bt-fp-fld">
+                <span>Người làm</span>
+                <select className="bf-sel" aria-label="Lọc theo người được phân công" value={filterAsg} onChange={(e) => setFilterAsg(e.target.value)}>
+                  <option value="">Tất cả người làm</option>
+                  <option value="__unassigned__">Chưa phân công</option>
+                  {members.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </label>
+              {tags.length > 0 && (
+                <label className="bt-fp-fld">
+                  <span>Nhãn</span>
+                  <select className="bf-sel" aria-label="Lọc theo nhãn" value={filterTag} onChange={(e) => setFilterTag(e.target.value)}>
+                    <option value="">Tất cả nhãn</option>
+                    {tags.map((t) => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </label>
+              )}
+              <button
+                type="button"
+                className={`bf-pill ${lateOnly ? "on" : ""} ${lateTotal > 0 ? "has" : ""}`}
+                style={{ width: "100%", justifyContent: "center" }}
+                aria-pressed={lateOnly}
+                onClick={() => setLateOnly((v) => !v)}
+              >
+                <IconFlag size={11} />Chỉ hiện trễ hạn{lateTotal > 0 ? ` (${lateTotal})` : ""}
+              </button>
+            </div>
+          )}
+        </div>
+        {filterAsg && (
+          <button type="button" className="bt-active-chip" onClick={() => setFilterAsg("")}>
+            {filterAsg === "__unassigned__" ? "Chưa phân công" : filterAsg}<IconClose size={11} />
+          </button>
+        )}
+        {filterTag && (
+          <button type="button" className="bt-active-chip" onClick={() => setFilterTag("")}>
+            {filterTag}<IconClose size={11} />
+          </button>
+        )}
+        {lateOnly && (
+          <button type="button" className="bt-active-chip late" onClick={() => setLateOnly(false)}>
+            <IconFlag size={10} />Trễ hạn<IconClose size={11} />
+          </button>
+        )}
+      </div>
+
+      <div className="split">
+        {layout === "board" ? (
+          <div className="cols board-anim" key="view-board">
+            {ISSUE_STATUSES.map((s) => {
+              const list = filteredIssues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
+              return (
+                <section key={s} className={`col ${over === s ? "over" : ""}`}
+                  onDragOver={(e) => { e.preventDefault(); setOver(s); }}
+                  onDragLeave={() => setOver(null)}
+                  onDrop={(e) => { e.preventDefault(); setOver(null); onMove(Number(e.dataTransfer.getData("text/plain")), s); }}>
+                  <div className="ch">
+                    <StageMark status={s} />
+                    <span className="ch-name">{STATUS_LABEL[s]}</span>
+                    <span className="ch-cnt">{list.length}</span>
+                    <span className="grow" />
+                    <button
+                      type="button"
+                      className="ch-add"
+                      disabled={!can("issue.edit")}
+                      title={`Thêm việc vào ${STATUS_LABEL[s]}`}
+                      aria-label={`Thêm việc vào ${STATUS_LABEL[s]}`}
+                      onClick={() => openAddIn(s)}
+                    >
+                      <IconPlus size={14} />
+                    </button>
+                  </div>
+                  {addingCol === s && renderInlineCreator()}
+                  <div className="cards">
+                    {list.map((i) => (
+                      <Card
+                        key={i.id}
+                        issue={i}
+                        members={members}
+                        on={i.id === selected}
+                        onClick={() => onSelect(i.id === selected ? null : i.id)}
+                        onAssign={(a) => onAssign(i.id, a)}
+                        onDelete={onDelete}
+                      />
+                    ))}
+                    {addingCol !== s && (
+                      <button
+                        type="button"
+                        className="quickadd"
+                        disabled={!can("issue.edit")}
+                        onClick={() => openAddIn(s)}
+                      >
+                        <IconPlus size={13} />Thêm việc
+                      </button>
+                    )}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="blist board-anim" key="view-list">
+            {ISSUE_STATUSES.map((s) => {
+              const list = filteredIssues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
+              const isCol = !!collapsedList[s];
+              return (
+                <section key={s} className="blist-grp">
+                  <div className="blist-hd">
+                    <button
+                      type="button"
+                      className="blist-toggle"
+                      onClick={() => setCollapsedList((c) => ({ ...c, [s]: !c[s] }))}
+                    >
+                      <span className={`chev ${!isCol ? "open" : ""}`}><IconChevron size={12} /></span>
+                      <StageMark status={s} />
+                      <span className="ch-name">{STATUS_LABEL[s]}</span>
+                      <span className="ch-cnt">{list.length}</span>
+                    </button>
+                    <div className="grow" />
+                    <button
+                      type="button"
+                      className="ch-add"
+                      disabled={!can("issue.edit")}
+                      title={`Thêm việc vào ${STATUS_LABEL[s]}`}
+                      onClick={() => { setCollapsedList((c) => ({ ...c, [s]: false })); openAddIn(s); }}
+                    >
+                      <IconPlus size={14} />
+                    </button>
+                  </div>
+                  {!isCol && (
+                    <div className="blist-rows">
+                      {addingCol === s && <div style={{ padding: "8px 12px" }}>{renderInlineCreator()}</div>}
+                      {list.map((i) => {
+                        const late = lateDays(i);
+                        const desc = plainDesc(i.description);
+                        const assigned = parseAssignees(i.assignee);
+                        const pct = i.checkTotal > 0 ? Math.round((i.checkDone / i.checkTotal) * 100) : 0;
+                        const ringColor = late > 0 ? "var(--bad)" : pct === 100 ? "var(--good)" : STATUS_COLOR[i.status];
+                        return (
+                          <div
+                            key={i.id}
+                            className={`blist-row click ${i.id === selected ? "sel" : ""}`}
+                            onClick={() => onSelect(i.id === selected ? null : i.id)}
+                          >
+                            <span className="key">{i.key}</span>
+                            <div className="blist-main">
+                              <div className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+                                <span className="blist-title ell">{i.title}</span>
+                                {i.tag && <span className="card-tag">{i.tag}</span>}
+                                {late > 0 && <span className="card-urgent"><IconFlag size={10} />Trễ {late} ngày</span>}
+                              </div>
+                              {desc && <div className="blist-desc ell">{desc}</div>}
+                            </div>
+                            <div className="blist-prog num">
+                              {i.checkTotal > 0 ? (
+                                <>
+                                  <ProgressRing pct={pct} color={ringColor} />
+                                  <span>{i.checkDone}/{i.checkTotal}</span>
+                                  <b>{pct}%</b>
+                                </>
+                              ) : (
+                                <span className="muted sm">—</span>
+                              )}
+                            </div>
+                            <div className="blist-meta num">
+                              {(i.commentCount ?? 0) > 0 && (
+                                <span className="card-stat" title={`${i.commentCount} bình luận`}>
+                                  <IconChat size={12} />{i.commentCount}
+                                </span>
+                              )}
+                              {i.dueDate && (
+                                <span className={`card-stat ${late > 0 ? "late-txt" : ""}`}>
+                                  <IconCalendar size={12} />{fmtDate(i.dueDate)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="blist-avs" title={assigned.join(", ") || "Chưa phân công"}>
+                              {assigned.length > 0 ? (
+                                <span className="card-asg-avs">
+                                  {assigned.slice(0, 3).map((n) => (
+                                    <span key={n} className="av xs ring" style={avatarStyle(n)}>{initials(n)}</span>
+                                  ))}
+                                  {assigned.length > 3 && <span className="av xs ring more">+{assigned.length - 3}</span>}
+                                </span>
+                              ) : (
+                                <span className="muted sm">—</span>
+                              )}
+                            </div>
+                            <select
+                              className="blist-st"
+                              aria-label={`Đổi trạng thái ${i.key}`}
+                              disabled={!can("issue.edit")}
+                              value={i.status}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => onMove(i.id, e.target.value as IssueStatus)}
+                            >
+                              {ISSUE_STATUSES.map((st) => <option key={st} value={st}>{STATUS_LABEL[st]}</option>)}
+                            </select>
+                          </div>
+                        );
+                      })}
+                      {list.length === 0 && addingCol !== s && (
+                        <div className="blist-empty">Chưa có việc nào trong {STATUS_LABEL[s]}</div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
         {detail}
       </div>
     </>
@@ -2358,7 +2907,10 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
   const [pickAsg, setPickAsg] = useState(false);
   const asgRef = useRef<HTMLDivElement>(null);
   const late = lateDays(issue);
-  const full = issue.checkTotal > 0 && issue.checkDone === issue.checkTotal;
+  const desc = useMemo(() => plainDesc(issue.description), [issue.description]);
+  const hasChecks = issue.checkTotal > 0;
+  const pct = hasChecks ? Math.round((issue.checkDone / issue.checkTotal) * 100) : 0;
+  const ringColor = late > 0 ? "var(--bad)" : pct === 100 ? "var(--good)" : issue.status === "review" ? "var(--rev)" : "var(--acc)";
 
   useEffect(() => {
     if (!pickAsg) return;
@@ -2389,8 +2941,15 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
   return (
     <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""} ${pickAsg ? "asg-open" : ""}`} draggable={!confirmDel && !pickAsg} onClick={onClick}
       onDragStart={(e) => e.dataTransfer.setData("text/plain", String(issue.id))}>
+      {/* Tầng 1: Nhãn / Mã + Badge Trễ hạn (kiểu Urgent) + nút xóa */}
       <div className="card-top">
-        <span className="key">{issue.key}</span>
+        <span className="card-tag" title={issue.tag?.trim() || issue.key}>{issue.tag?.trim() || issue.key}</span>
+        {issue.tag?.trim() && late === 0 && <span className="key sm">{issue.key}</span>}
+        {late > 0 && (
+          <span className="card-urgent" title={`${issue.key} · Trễ ${late} ngày`}>
+            <IconFlag size={10} />Trễ {late} ngày
+          </span>
+        )}
         <div className="grow" />
         {confirmDel ? (
           <span className="card-del-cfm" onClick={(e) => e.stopPropagation()}>
@@ -2429,33 +2988,43 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
           </button>
         )}
       </div>
-      <div className="t">{issue.title}</div>
-      <div className="row">
-        {issue.tag && <span className="tag">{issue.tag}</span>}
-        {issue.checkTotal > 0 && (
-          <span className={`chk ${full ? "full" : ""}`} title="Việc con đã xong">
-            <span className="mbar"><i style={{ width: `${(issue.checkDone / issue.checkTotal) * 100}%` }} /></span>{issue.checkDone}/{issue.checkTotal}
-          </span>
-        )}
-        <div className="grow" />
-        {late ? <span className="late">Trễ {late} ngày</span> : issue.dueDate && issue.status !== "done" && <span className="due">{fmtDate(issue.dueDate)}</span>}
+
+      {/* Tầng 2: Tiêu đề + Mô tả 2 dòng */}
+      <div className="card-title">{issue.title}</div>
+      {desc && <div className="card-desc">{desc}</div>}
+
+      {/* Tầng 3: Vòng tròn tiến độ SVG + số mục + % */}
+      {hasChecks && (
+        <div className="card-prog num">
+          <div className="card-prog-l">
+            <ProgressRing pct={pct} color={ringColor} />
+            <span>{issue.checkDone}/{issue.checkTotal} mục</span>
+          </div>
+          <b className={`card-prog-pct ${pct === 100 ? "full" : ""}`}>{pct}%</b>
+        </div>
+      )}
+
+      {/* Tầng 4: Đường kẻ phân tách mảnh */}
+      <div className="card-div" />
+
+      {/* Tầng 5: Footer — Cụm avatar xếp chồng (trái) + Bình luận & Hạn (phải) */}
+      <div className="card-foot">
         <div ref={asgRef} className="card-asg-wrap" onClick={(e) => e.stopPropagation()}>
           {assigned.length > 0 ? (
             <button
               type="button"
-              className="card-asg on"
+              className="card-asg-stack"
               aria-label={`Người được phân công ${issue.key}: ${assigned.join(", ")}`}
               title={`Phân công: ${assigned.join(", ")} (bấm để đổi)`}
               onClick={() => setPickAsg((v) => !v)}
             >
               <span className="card-asg-avs">
                 {assigned.slice(0, 3).map((name) => (
-                  <span key={name} className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
+                  <span key={name} className="av xs ring" style={avatarStyle(name)}>{initials(name)}</span>
                 ))}
+                {assigned.length > 3 && <span className="av xs ring more">+{assigned.length - 3}</span>}
               </span>
-              <span className="ell">
-                {assigned.length === 1 ? assigned[0] : assigned.length === 2 ? assigned.join(", ") : `${assigned[0]} +${assigned.length - 1}`}
-              </span>
+              {assigned.length === 1 && <span className="card-asg-one ell">{assigned[0]}</span>}
             </button>
           ) : (
             <button
@@ -2465,7 +3034,7 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
               title="Phân công người thực hiện"
               onClick={() => setPickAsg((v) => !v)}
             >
-              <IconUserPlus size={12} /><span>Phân công</span>
+              <IconUserPlus size={12} /><span>Giao</span>
             </button>
           )}
           {pickAsg && (
@@ -2498,6 +3067,24 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
                 </button>
               )}
             </div>
+          )}
+        </div>
+
+        <div className="card-stats num">
+          {(issue.commentCount ?? 0) > 0 && (
+            <span className="card-stat" title={`${issue.commentCount} bình luận`}>
+              <IconChat size={12} />{issue.commentCount}
+            </span>
+          )}
+          {desc && !hasChecks && (
+            <span className="card-stat" title="Có mô tả chi tiết">
+              <IconDocs size={12} />
+            </span>
+          )}
+          {issue.dueDate && (
+            <span className={`card-stat ${late > 0 ? "late-txt" : ""}`} title={`Hạn: ${fmtDate(issue.dueDate)}`}>
+              <IconCalendar size={12} />{fmtDate(issue.dueDate)}
+            </span>
           )}
         </div>
       </div>

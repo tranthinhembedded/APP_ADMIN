@@ -1,5 +1,7 @@
 // Chat: kênh chung của từng dự án và kho tệp/ảnh đính kèm chat.
-import { CHAT_MAX_ATTACHMENTS, CHAT_PAGE, chatSnippet, type ChatAttachment, type ChatMessage } from "@app/shared";
+import {
+  CHAT_MAX_ATTACHMENTS, CHAT_PAGE, CHAT_SEARCH_LIMIT, chatSnippet, foldVi, stripChatTokens, type ChatAttachment, type ChatMessage,
+} from "@app/shared";
 import type { Db } from "./db.js";
 
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
@@ -62,7 +64,38 @@ export async function resolveChatAttachments(db: Db, input?: ChatAttachment[] | 
 
 const parseAtts = (v: unknown): ChatAttachment[] => (Array.isArray(v) ? (v as ChatAttachment[]) : []);
 
-interface Row {
+/** Cột sửa/ghim dùng chung cho tin kênh dự án và tin cuộc trò chuyện. */
+export interface MsgMetaRow { edited_at: Date | null; pinned_at: Date | null; pinned_by: string | null }
+const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null);
+export const msgMeta = (r: MsgMetaRow) => ({ editedAt: iso(r.edited_at), pinnedAt: iso(r.pinned_at), pinnedBy: r.pinned_by });
+
+/** Phạm vi của một tin bất kỳ (kênh dự án hoặc cuộc trò chuyện), dùng để kiểm quyền trước khi sửa/ghim/xóa. */
+export async function findMessageScope(db: Db, id: number): Promise<
+  { projectId: number | null; conversationId: number | null; sender: string; body: string; attachments: ChatAttachment[] } | null
+> {
+  const r = (await db.query<{ project_id: number | null; conversation_id: number | null; sender: string; body: string; attachments: unknown }>(
+    `SELECT project_id, conversation_id, sender, body, attachments FROM chat_messages WHERE id = $1`, [id])).rows[0];
+  return r ? { projectId: r.project_id, conversationId: r.conversation_id, sender: r.sender, body: r.body, attachments: parseAtts(r.attachments) } : null;
+}
+export async function editMessageBody(db: Db, id: number, body: string): Promise<void> {
+  await db.query(`UPDATE chat_messages SET body = $2, edited_at = now() WHERE id = $1`, [id, body]);
+}
+export async function setMessagePinned(db: Db, id: number, by: string | null): Promise<void> {
+  await db.query(
+    `UPDATE chat_messages SET pinned_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END, pinned_by = $2 WHERE id = $1`,
+    [id, by]);
+}
+
+/** So khớp không dấu: mọi từ trong `query` đều có trong chữ. PGlite không có unaccent nên lọc trong JS. */
+export function matchFolded(query: string): (text: string) => boolean {
+  const words = foldVi(query).split(/\s+/).filter(Boolean);
+  return (text) => {
+    const t = foldVi(text);
+    return words.every((w) => t.includes(w));
+  };
+}
+
+interface Row extends MsgMetaRow {
   id: number; project_id: number; sender: string; body: string; attachments: unknown; reply_to_id: number | null; created_at: Date;
   r_sender: string | null; r_body: string | null; r_attachments: unknown;
 }
@@ -75,6 +108,7 @@ const toMsg = (r: Row): ChatMessage => ({
   replyToId: r.reply_to_id,
   reply: r.r_sender == null ? null : { sender: r.r_sender, body: chatSnippet(r.r_body ?? "", parseAtts(r.r_attachments)) },
   createdAt: new Date(r.created_at).toISOString(),
+  ...msgMeta(r),
 });
 
 /** Các tin mới nhất trước tin `before` (bỏ trống = mới nhất), trả về theo thứ tự cũ → mới. */
@@ -84,6 +118,37 @@ export async function listMessages(db: Db, key: string, before: number | null, l
      WHERE p.key = $1 AND ($2::int IS NULL OR m.id < $2) ORDER BY m.id DESC LIMIT $3`,
     [key, before, Math.min(Math.max(limit, 1), 200)])).rows;
   return rows.reverse().map(toMsg);
+}
+/** Mọi tin đã ghim trong kênh dự án, mới ghim trước. */
+export async function listPinnedMessages(db: Db, key: string): Promise<ChatMessage[]> {
+  const rows = (await db.query<Row>(
+    `${SELECT} JOIN projects p ON p.id = m.project_id
+     WHERE p.key = $1 AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC, m.id DESC`, [key])).rows;
+  return rows.map(toMsg);
+}
+/** Tối đa CHAT_SEARCH_LIMIT tin mới nhất khớp chữ (không dấu), trả theo thứ tự cũ → mới. */
+export async function searchMessages(db: Db, key: string, q: string): Promise<ChatMessage[]> {
+  const ids = await matchingMessageIds(db, `project_id = (SELECT id FROM projects WHERE key = $1)`, [key], q, CHAT_SEARCH_LIMIT);
+  if (!ids.length) return [];
+  const rows = (await db.query<Row>(`${SELECT} WHERE m.id = ANY($1::int[]) ORDER BY m.id`, [ids])).rows;
+  return rows.map(toMsg);
+}
+
+/** Chữ dùng để tìm một tin: người gửi, nội dung (bỏ mã @[..](..)) và tên tệp đính kèm. */
+export const messageSearchText = (r: { sender: string; body: string; attachments: unknown }) =>
+  `${r.sender} ${stripChatTokens(r.body)} ${parseAtts(r.attachments).map((a) => a.name).join(" ")}`;
+
+/** Id các tin mới nhất khớp `q` (không dấu) trong phạm vi `where`, tối đa `limit`. */
+export async function matchingMessageIds(db: Db, where: string, params: unknown[], q: string, limit: number): Promise<number[]> {
+  const rows = (await db.query<{ id: number; sender: string; body: string; attachments: unknown }>(
+    `SELECT id, sender, body, attachments FROM chat_messages WHERE ${where} ORDER BY id DESC`, params)).rows;
+  const hit = matchFolded(q);
+  const out: number[] = [];
+  for (const r of rows) {
+    if (hit(messageSearchText(r))) out.push(r.id);
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 /** Chỉ tin của chat dự án; tin trong cuộc trò chuyện xem conversations.ts. */
 export async function getMessage(db: Db, id: number): Promise<ChatMessage | null> {
