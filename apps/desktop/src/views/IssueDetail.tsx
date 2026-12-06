@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
-import { ISSUE_STATUSES, STATUS_LABEL, type ChecklistItem, type Issue, type IssueCode, type IssuePatch, type IssueStatus } from "@app/shared";
+import { useEffect, useRef, useState } from "react";
+import { ISSUE_STATUSES, STATUS_LABEL, formatAssignees, parseAssignees, type ChecklistItem, type Issue, type IssueCode, type IssuePatch, type IssueStatus } from "@app/shared";
 import { code } from "../api";
-import { IconCheck, IconClose, IconGitBranch, IconGitCommit } from "../icons";
-import { STATUS_COLOR, STATUS_PILL, fmtDateTime, fmtRelativeTime } from "../ui";
+import { IconCheck, IconClose, IconGitBranch, IconGitCommit, IconPlus } from "../icons";
+import { STATUS_COLOR, STATUS_PILL, avatarStyle, fmtDateTime, fmtRelativeTime, initials } from "../ui";
 
 /** Khung chi tiết việc bên phải board/timeline: đổi trạng thái 1 chạm, thông tin chính, checklist và Mã nguồn liên quan. */
 export function IssueDetail({ issue, items, base, repoRev, members = [], onClose, onPatch, onAdd, onToggle, onRename, onRemove, onOpenCode }: {
@@ -19,11 +19,35 @@ export function IssueDetail({ issue, items, base, repoRev, members = [], onClose
   onOpenCode?: (repoId: number, commitSha?: string, ref?: string) => void;
 }) {
   const [text, setText] = useState("");
+  const [pickOpen, setPickOpen] = useState(false);
+  const pickRef = useRef<HTMLDivElement>(null);
   const [issueCode, setIssueCode] = useState<IssueCode | null | undefined>(undefined);
   const total = items?.length ?? issue.checkTotal;
   const done = items ? items.filter((i) => i.done).length : issue.checkDone;
   const pct = total ? Math.round((done / total) * 100) : 0;
-  const assigneeOpts = issue.assignee && !members.includes(issue.assignee) ? [issue.assignee, ...members] : members;
+  const assigned = parseAssignees(issue.assignee);
+  const assigneeOpts = (() => {
+    const map = new Map<string, string>();
+    for (const n of [...assigned, ...members]) {
+      const k = n.toLowerCase();
+      if (n && !map.has(k)) map.set(k, n);
+    }
+    return Array.from(map.values()).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  })();
+  const toggleAssignee = (name: string) => {
+    const exists = assigned.some((x) => x.toLowerCase() === name.toLowerCase());
+    const next = exists ? assigned.filter((x) => x.toLowerCase() !== name.toLowerCase()) : [...assigned, name];
+    onPatch({ assignee: formatAssignees(next) });
+  };
+
+  useEffect(() => {
+    if (!pickOpen) return;
+    const onDoc = (e: MouseEvent) => { if (pickRef.current && !pickRef.current.contains(e.target as Node)) setPickOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPickOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDoc); window.removeEventListener("keydown", onKey); };
+  }, [pickOpen]);
 
   useEffect(() => {
     if (!base) { setIssueCode(null); return; }
@@ -59,17 +83,59 @@ export function IssueDetail({ issue, items, base, repoRev, members = [], onClose
         </div>
         <div className="kv kvin">
           <div>Phân công</div>
-          <select
-            className="inp"
-            aria-label="Phân công"
-            value={issue.assignee ?? ""}
-            onChange={(e) => onPatch({ assignee: e.target.value || null })}
-          >
-            <option value="">Chưa phân công</option>
-            {assigneeOpts.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
+          <div ref={pickRef} className="id-asg-wrap">
+            <div className="id-asg-chips">
+              {assigned.map((name) => (
+                <span key={name} className="id-asg-chip">
+                  <span className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
+                  <span className="ell">{name}</span>
+                  <button type="button" className="id-asg-x" aria-label={`Bỏ ${name}`} onClick={() => toggleAssignee(name)}>
+                    <IconClose size={10} />
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                className="id-asg-add"
+                aria-label="Chọn người phân công"
+                aria-expanded={pickOpen}
+                onClick={() => setPickOpen((v) => !v)}
+              >
+                <IconPlus size={11} />{assigned.length ? "Thêm" : "Chọn người"}
+              </button>
+            </div>
+            {pickOpen && (
+              <div className="card-asg-pop id-asg-pop" role="menu" aria-label="Danh sách phân công">
+                {assigneeOpts.map((name) => {
+                  const cur = assigned.some((x) => x.toLowerCase() === name.toLowerCase());
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={cur}
+                      className={`card-asg-opt ${cur ? "on" : ""}`}
+                      onClick={() => toggleAssignee(name)}
+                    >
+                      <span className={`mem-chk sm ${cur ? "on" : ""}`}>{cur && <IconCheck size={10} />}</span>
+                      <span className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
+                      <span className="ell grow">{name}</span>
+                    </button>
+                  );
+                })}
+                {assigned.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="card-asg-opt clear"
+                    onClick={() => { onPatch({ assignee: null }); setPickOpen(false); }}
+                  >
+                    <IconClose size={12} /><span>Bỏ tất cả</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
           <div>Bắt đầu</div><input type="date" className="inp" value={issue.startDate ?? ""} max={issue.dueDate ?? undefined}
             onChange={(e) => onPatch({ startDate: e.target.value || null })} />
           <div>Hạn</div><input type="date" className="inp" value={issue.dueDate ?? ""} min={issue.startDate ?? undefined}

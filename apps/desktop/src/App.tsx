@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import {
-  CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL, chatSnippet,
+  CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL, chatSnippet, formatAssignees, hasAssignee, parseAssignees,
   type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatAttachment, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
   type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
@@ -929,9 +929,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   };
 
   const openErrors = errors.filter((e) => e.status === "open").length;
-  const myCount = issues.filter((i) => i.assignee?.toLowerCase() === cfg.userName.toLowerCase() && i.status !== "done").length;
+  const myCount = issues.filter((i) => hasAssignee(i.assignee, cfg.userName) && i.status !== "done").length;
   const visibleIssues = useMemo(
-    () => (myOnly ? issues.filter((i) => i.assignee?.toLowerCase() === cfg.userName.toLowerCase()) : issues),
+    () => (myOnly ? issues.filter((i) => hasAssignee(i.assignee, cfg.userName)) : issues),
     [issues, myOnly, cfg.userName],
   );
 
@@ -1271,15 +1271,19 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   }, [base]);
 
   const teamNames = useMemo(() => {
-    const set = new Set<string>();
+    const map = new Map<string, string>();
+    const add = (n: string) => {
+      const clean = n.trim();
+      if (clean && !map.has(clean.toLowerCase())) map.set(clean.toLowerCase(), clean);
+    };
     if (project?.members?.length) {
-      for (const n of project.members) if (n) set.add(n);
+      for (const n of project.members) add(n);
     } else {
-      if (meName) set.add(meName);
-      for (const m of members) if (m.name) set.add(m.name);
+      if (meName) add(meName);
+      for (const m of members) if (m.name) add(m.name);
     }
-    for (const i of issues) if (i.assignee) set.add(i.assignee);
-    return Array.from(set).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    for (const i of issues) for (const n of parseAssignees(i.assignee)) add(n);
+    return Array.from(map.values()).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
   }, [project?.members, members, meName, issues]);
 
   const detailOf = (id: number | null) => {
@@ -1327,7 +1331,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   }, [dailyDate, todayYmd, dailyItems, dailyDates]);
 
   const myAssignedIssues = useMemo(
-    () => issues.filter((i) => i.assignee?.toLowerCase() === meName.toLowerCase()),
+    () => issues.filter((i) => hasAssignee(i.assignee, meName)),
     [issues, meName],
   );
 
@@ -2079,16 +2083,19 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
   const [adding, setAdding] = useState(false);
   useEffect(() => { if (addSignal) setAdding(true); }, [addSignal]);
   const [title, setTitle] = useState("");
-  const [assignee, setAssignee] = useState<string>("");
+  const [assignees, setAssignees] = useState<string[]>([]);
   const [over, setOver] = useState<IssueStatus | null>(null);
   const done = issues.filter((i) => i.status === "done").length;
 
+  const toggleNewAsg = (name: string) => {
+    setAssignees((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
+  };
   const submitNew = () => {
     const t = title.trim();
     if (!t) return;
-    onCreate(t, assignee || null);
+    onCreate(t, formatAssignees(assignees));
     setTitle("");
-    setAssignee("");
+    setAssignees([]);
     setAdding(false);
   };
 
@@ -2129,7 +2136,7 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
                   <span className="ch-cnt">{list.length}</span>
                 </div>
                 {s === "todo" && adding && (
-                  <div className="newcard-box" onKeyDown={(e) => { if (e.key === "Escape") { setAdding(false); setTitle(""); setAssignee(""); } }}>
+                  <div className="newcard-box" onKeyDown={(e) => { if (e.key === "Escape") { setAdding(false); setTitle(""); setAssignees([]); } }}>
                     <input
                       className="newcard"
                       autoFocus
@@ -2138,18 +2145,31 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
                       onChange={(e) => setTitle(e.target.value)}
                       onKeyDown={(e) => { if (e.key === "Enter" && title.trim()) submitNew(); }}
                     />
+                    {members.length > 0 && (
+                      <div className="newcard-asgs" role="group" aria-label="Phân công khi tạo việc">
+                        {members.map((m) => {
+                          const on = assignees.includes(m);
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              className={`newcard-mpill ${on ? "on" : ""}`}
+                              aria-pressed={on}
+                              onClick={() => toggleNewAsg(m)}
+                            >
+                              <span className="av xs" style={avatarStyle(m)}>{initials(m)}</span>
+                              <span className="ell">{m}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     <div className="newcard-foot">
-                      <select
-                        className="inp newcard-sel"
-                        aria-label="Phân công khi tạo việc"
-                        value={assignee}
-                        onChange={(e) => setAssignee(e.target.value)}
-                      >
-                        <option value="">Chưa phân công</option>
-                        {members.map((m) => <option key={m} value={m}>{m}</option>)}
-                      </select>
+                      <span className="muted sm ell grow">
+                        {assignees.length ? `Phân công: ${assignees.length} người` : "Chưa phân công"}
+                      </span>
                       <button type="button" className="btnp newcard-btn" disabled={!title.trim()} onClick={submitNew}>Tạo</button>
-                      <button type="button" className="btn2 newcard-btn" onClick={() => { setAdding(false); setTitle(""); setAssignee(""); }}>Hủy</button>
+                      <button type="button" className="btn2 newcard-btn" onClick={() => { setAdding(false); setTitle(""); setAssignees([]); }}>Hủy</button>
                     </div>
                   </div>
                 )}
@@ -2201,7 +2221,20 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
     return () => { document.removeEventListener("mousedown", onDoc); window.removeEventListener("keydown", onKey); };
   }, [pickAsg]);
 
-  const assigneeOpts = issue.assignee && !members.includes(issue.assignee) ? [issue.assignee, ...members] : members;
+  const assigned = parseAssignees(issue.assignee);
+  const assigneeOpts = (() => {
+    const map = new Map<string, string>();
+    for (const n of [...assigned, ...members]) {
+      const k = n.toLowerCase();
+      if (n && !map.has(k)) map.set(k, n);
+    }
+    return Array.from(map.values()).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  })();
+  const toggleAssignee = (name: string) => {
+    const exists = assigned.some((x) => x.toLowerCase() === name.toLowerCase());
+    const next = exists ? assigned.filter((x) => x.toLowerCase() !== name.toLowerCase()) : [...assigned, name];
+    onAssign(formatAssignees(next));
+  };
 
   return (
     <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""} ${pickAsg ? "asg-open" : ""}`} draggable={!confirmDel && !pickAsg} onClick={onClick}
@@ -2256,16 +2289,22 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
         <div className="grow" />
         {late ? <span className="late">Trễ {late} ngày</span> : issue.dueDate && issue.status !== "done" && <span className="due">{fmtDate(issue.dueDate)}</span>}
         <div ref={asgRef} className="card-asg-wrap" onClick={(e) => e.stopPropagation()}>
-          {issue.assignee ? (
+          {assigned.length > 0 ? (
             <button
               type="button"
               className="card-asg on"
-              aria-label={`Người được phân công ${issue.key}: ${issue.assignee}`}
-              title={`Phân công: ${issue.assignee} (bấm để đổi)`}
+              aria-label={`Người được phân công ${issue.key}: ${assigned.join(", ")}`}
+              title={`Phân công: ${assigned.join(", ")} (bấm để đổi)`}
               onClick={() => setPickAsg((v) => !v)}
             >
-              <span className="av xs" style={avatarStyle(issue.assignee)}>{initials(issue.assignee)}</span>
-              <span className="ell">{issue.assignee}</span>
+              <span className="card-asg-avs">
+                {assigned.slice(0, 3).map((name) => (
+                  <span key={name} className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
+                ))}
+              </span>
+              <span className="ell">
+                {assigned.length === 1 ? assigned[0] : assigned.length === 2 ? assigned.join(", ") : `${assigned[0]} +${assigned.length - 1}`}
+              </span>
             </button>
           ) : (
             <button
@@ -2281,29 +2320,30 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
           {pickAsg && (
             <div className="card-asg-pop" role="menu" aria-label="Chọn người được phân công">
               {assigneeOpts.map((name) => {
-                const cur = issue.assignee === name;
+                const cur = assigned.some((x) => x.toLowerCase() === name.toLowerCase());
                 return (
                   <button
                     key={name}
                     type="button"
-                    role="menuitem"
+                    role="menuitemcheckbox"
+                    aria-checked={cur}
                     className={`card-asg-opt ${cur ? "on" : ""}`}
-                    onClick={() => { setPickAsg(false); if (!cur) onAssign(name); }}
+                    onClick={() => toggleAssignee(name)}
                   >
+                    <span className={`mem-chk sm ${cur ? "on" : ""}`}>{cur && <IconCheck size={10} />}</span>
                     <span className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
                     <span className="ell grow">{name}</span>
-                    {cur && <IconCheck size={12} />}
                   </button>
                 );
               })}
-              {issue.assignee && (
+              {assigned.length > 0 && (
                 <button
                   type="button"
                   role="menuitem"
                   className="card-asg-opt clear"
-                  onClick={() => { setPickAsg(false); onAssign(null); }}
+                  onClick={() => { onAssign(null); setPickAsg(false); }}
                 >
-                  <IconClose size={12} /><span>Bỏ phân công</span>
+                  <IconClose size={12} /><span>Bỏ tất cả</span>
                 </button>
               )}
             </div>
