@@ -47,6 +47,33 @@ export interface NewIssue {
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
 
+/** Tách chuỗi người được phân công ("Đạt, Thịnh") thành mảng tên sạch, không trùng. */
+export function parseAssignees(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const n = part.trim().replace(/\s+/g, " ");
+    if (!n) continue;
+    const k = n.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(n);
+  }
+  return out;
+}
+/** Ghép danh sách người được phân công thành chuỗi chuẩn hóa, rỗng -> null. */
+export function formatAssignees(names: string[]): string | null {
+  const clean = parseAssignees(names.join(","));
+  return clean.length ? clean.join(", ") : null;
+}
+/** Kiểm tra một người có nằm trong danh sách phân công của việc hay không. */
+export function hasAssignee(raw: string | null | undefined, user: string): boolean {
+  const target = user.trim().toLowerCase();
+  if (!target) return false;
+  return parseAssignees(raw).some((n) => n.toLowerCase() === target);
+}
+
 /** Mã dự án: 2–6 chữ in hoa hoặc số, bắt đầu bằng chữ. VD: DSP, CAM360 */
 export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,5}$/;
 /** Độ sâu tối đa của cây dự án: 1 = dự án chính, 2 = dự án con. */

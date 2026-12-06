@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, parseAssignees, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
   MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
   type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
@@ -365,8 +365,9 @@ app.post<{ Params: { key: string }; Body: NewIssue }>("/api/projects/:key/issues
   changed();
   broadcast({ type: "issue.upserted", issue });
   await log(issue.projectId, actorOf(req), "issue.created", issue.key, { title: issue.title });
-  if (issue.assignee) {
-    await notify([issue.assignee], {
+  const assignedList = parseAssignees(issue.assignee);
+  if (assignedList.length) {
+    await notify(assignedList, {
       kind: "issue.assigned", title: actorOf(req), body: `giao cho bạn ${issue.key}: ${issue.title}`, actor: actorOf(req),
       projectId: issue.projectId, link: { projectKey: projectKeyOf(issue.key), issueId: issue.id, issueKey: issue.key, view: "issue" },
     });
@@ -389,16 +390,22 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
   if (fields.length) await log(issue.projectId, actorOf(req), "issue.updated", issue.key, { title: issue.title, fields });
   const actor = actorOf(req);
   const link = { projectKey: projectKeyOf(issue.key), issueId: issue.id, issueKey: issue.key, view: "issue" as const };
-  const reassigned = !!issue.assignee && issue.assignee !== before.assignee;
-  if (reassigned) {
-    await notify([issue.assignee!], {
+  const beforeSet = new Set(parseAssignees(before.assignee).map((x) => x.toLowerCase()));
+  const afterList = parseAssignees(issue.assignee);
+  const newlyAssigned = afterList.filter((n) => !beforeSet.has(n.toLowerCase()));
+  if (newlyAssigned.length) {
+    await notify(newlyAssigned, {
       kind: "issue.assigned", title: actor, body: `giao cho bạn ${issue.key}: ${issue.title}`, actor, projectId: issue.projectId, link,
     });
-  } else if (issue.assignee && before.status !== issue.status) {
-    await notify([issue.assignee], {
-      kind: "issue.moved", title: actor, body: `chuyển ${issue.key} sang ${STATUS_LABEL[issue.status]}: ${issue.title}`, actor,
-      projectId: issue.projectId, link,
-    });
+  }
+  if (before.status !== issue.status) {
+    const existingAssigned = afterList.filter((n) => beforeSet.has(n.toLowerCase()));
+    if (existingAssigned.length) {
+      await notify(existingAssigned, {
+        kind: "issue.moved", title: actor, body: `chuyển ${issue.key} sang ${STATUS_LABEL[issue.status]}: ${issue.title}`, actor,
+        projectId: issue.projectId, link,
+      });
+    }
   }
   return issue;
 });

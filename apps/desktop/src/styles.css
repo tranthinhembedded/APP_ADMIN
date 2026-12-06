@@ -1466,6 +1466,10 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 /* ---- phân công người thực hiện trực tiếp trên thẻ Kanban ---- */
 .newcard-box { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: var(--r-md); background: rgba(15, 23, 42, 0.72); border: 1px solid var(--acc); margin-bottom: 8px; }
 .newcard-box .newcard { margin: 0; border-color: var(--line); }
+.newcard-asgs { display: flex; flex-wrap: wrap; gap: 4px; max-height: 82px; overflow-y: auto; }
+.newcard-mpill { display: inline-flex; align-items: center; gap: 4px; max-width: 120px; padding: 2px 7px 2px 3px; border-radius: var(--r-pill); font-size: 11.5px; color: var(--muted); background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line); cursor: pointer; transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.newcard-mpill:hover { color: var(--ink); border-color: var(--line-glow); }
+.newcard-mpill.on { color: #ffffff; background: rgba(88, 101, 242, 0.28); border-color: var(--acc); font-weight: 600; }
 .newcard-foot { display: flex; align-items: center; gap: 6px; }
 .newcard-sel { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px; height: 28px; }
 .newcard-btn { padding: 4px 9px; font-size: 12px; height: 28px; flex: none; }
@@ -1473,10 +1477,21 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .card { position: relative; }
 .card.asg-open { z-index: 20; border-color: var(--acc); }
 .card-asg-wrap { position: relative; flex: none; max-width: 100%; }
-.card-asg { display: inline-flex; align-items: center; gap: 5px; max-width: 140px; padding: 2px 7px 2px 6px; border-radius: var(--r-pill); font-size: 11.5px; font-weight: 600; color: var(--muted); background: rgba(255, 255, 255, 0.05); border: 1px dashed rgba(255, 255, 255, 0.16); cursor: pointer; transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.card-asg { display: inline-flex; align-items: center; gap: 5px; max-width: 175px; padding: 2px 7px 2px 6px; border-radius: var(--r-pill); font-size: 11.5px; font-weight: 600; color: var(--muted); background: rgba(255, 255, 255, 0.05); border: 1px dashed rgba(255, 255, 255, 0.16); cursor: pointer; transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
 .card-asg:hover { color: var(--ink); border-color: var(--acc); background: rgba(88, 101, 242, 0.16); }
 .card-asg.on { padding: 2px 8px 2px 3px; color: #E2E8F0; background: rgba(88, 101, 242, 0.16); border: 1px solid rgba(139, 92, 246, 0.34); }
 .card-asg.on:hover { border-color: var(--lav); background: rgba(88, 101, 242, 0.28); }
+.card-asg-avs { display: inline-flex; align-items: center; flex: none; }
+.card-asg-avs .av + .av { margin-left: -6px; box-shadow: 0 0 0 1.5px #10192b; }
+
+.id-asg-wrap { position: relative; min-width: 0; }
+.id-asg-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.id-asg-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 150px; padding: 2px 5px 2px 3px; border-radius: var(--r-pill); font-size: 12px; font-weight: 600; color: #E2E8F0; background: rgba(88, 101, 242, 0.2); border: 1px solid rgba(139, 92, 246, 0.4); }
+.id-asg-x { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); cursor: pointer; flex: none; }
+.id-asg-x:hover { color: #ffffff; background: rgba(242, 63, 67, 0.35); }
+.id-asg-add { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--r-pill); font-size: 11.5px; font-weight: 600; color: var(--muted); background: rgba(255, 255, 255, 0.05); border: 1px dashed rgba(255, 255, 255, 0.2); cursor: pointer; transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.id-asg-add:hover { color: var(--ink); border-color: var(--acc); background: rgba(88, 101, 242, 0.16); }
+.id-asg-pop { left: 0; right: auto; }
 .card-asg-pop { position: absolute; right: 0; top: calc(100% + 5px); min-width: 172px; max-width: 220px; max-height: 220px; overflow-y: auto; padding: 4px; border-radius: 10px; background: #0C1426; border: 1px solid var(--line-glow); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68); z-index: 30; display: flex; flex-direction: column; gap: 2px; }
 .card-asg-opt { display: flex; align-items: center; gap: 7px; padding: 5px 7px; border-radius: 7px; font-size: 12.5px; color: var(--ink); text-align: left; cursor: pointer; transition: background var(--t-fast) var(--ease); }
 .card-asg-opt:hover { background: rgba(88, 101, 242, 0.22); }
