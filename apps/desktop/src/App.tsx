@@ -21,7 +21,7 @@ import {
 } from "./downloads";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconLogOut, IconMail, IconMeetings,
+  IconActivity, IconBoard, IconCalendar, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconFilter, IconFlag, IconLaptop, IconList, IconLogOut, IconMail, IconMeetings,
   IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -418,6 +418,7 @@ function Shell({
   const [delConfirmKey, setDelConfirmKey] = useState("");
   const [delBusy, setDelBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [boardLayout, setBoardLayout] = useState<"board" | "list">("board");
   const [addSignal, setAddSignal] = useState(0);
   setApiUser(meName);
   useEffect(() => setApiUser(meName), [meName]);
@@ -1034,9 +1035,9 @@ function Shell({
     catch (e) { flash(`Không lưu được: ${(e as Error).message}`); if (active) loadIssues(active); }
   };
 
-  const create = async (title: string, assignee: string | null = null) => {
+  const create = async (title: string, assignee: string | null = null, status: IssueStatus = "todo") => {
     if (!active || !canEdit()) return;
-    try { await api(base, `/api/projects/${active}/issues`, { method: "POST", body: { title, assignee } }); }
+    try { await api(base, `/api/projects/${active}/issues`, { method: "POST", body: { title, assignee, status } }); }
     catch (e) { flash(`Không tạo được: ${(e as Error).message}`); }
   };
 
@@ -1595,12 +1596,34 @@ function Shell({
       }} /> : null;
   };
   const viewSwitch = (
-    <div className="seg">
-      {(["board", "timeline"] as const).map((v) => (
-        <div key={v} className={`click ${view === v ? "on" : ""}`} onClick={() => setView(v)}>
-          {VIEW_ICON[v]}{VIEW_LABEL[v]}
-        </div>
-      ))}
+    <div className="seg board-seg" role="tablist" aria-label="Chế độ xem dự án">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "board" && boardLayout === "board"}
+        className={`click ${view === "board" && boardLayout === "board" ? "on" : ""}`}
+        onClick={() => { setView("board"); setBoardLayout("board"); }}
+      >
+        <IconBoard size={14} />Board
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "board" && boardLayout === "list"}
+        className={`click ${view === "board" && boardLayout === "list" ? "on" : ""}`}
+        onClick={() => { setView("board"); setBoardLayout("list"); }}
+      >
+        <IconList size={14} />Danh sách
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "timeline"}
+        className={`click ${view === "timeline" ? "on" : ""}`}
+        onClick={() => setView("timeline")}
+      >
+        <IconTimeline size={14} />Timeline
+      </button>
     </div>
   );
   const filterChip = myOnly ? (
@@ -2118,6 +2141,7 @@ function Shell({
                 onAssign={(id, assignee) => void patchIssue(id, { assignee })}
                 onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)}
                 trashCount={trash.length} onOpenTrash={() => setTrashOpen(true)}
+                layout={boardLayout}
                 selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />
           ) : (
@@ -2431,27 +2455,78 @@ function Shell({
 
 // ================= board =================
 
-function Board({ project, parentProject, onOpenParent, issues, members, onMove, onCreate, onAssign, onDelete, onImport, trashCount = 0, onOpenTrash, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
+/** Gỡ cú pháp Markdown cơ bản để hiện 2 dòng mô tả gọn gàng trên thẻ Kanban. */
+function plainDesc(raw?: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_>#~]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Vòng tròn tiến độ SVG kiểu donut (16×16). */
+function ProgressRing({ pct, color }: { pct: number; color: string }) {
+  const r = 6;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, pct));
+  const offset = c - (clamped / 100) * c;
+  return (
+    <svg className="pring" width={16} height={16} viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx={8} cy={8} r={r} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth={2.2} />
+      {clamped > 0 && (
+        <circle
+          cx={8} cy={8} r={r} fill="none" stroke={color} strokeWidth={2.2}
+          strokeDasharray={c} strokeDashoffset={offset} strokeLinecap="round"
+          transform="rotate(-90 8 8)"
+        />
+      )}
+    </svg>
+  );
+}
+
+/** Biểu tượng trạng thái đầu cột: vòng nét đứt cho Cần làm, chấm màu cho các cột còn lại. */
+function StageMark({ status }: { status: IssueStatus }) {
+  if (status === "todo") return <span className="ch-ring" aria-hidden="true" />;
+  return <span className="dot" style={{ background: STATUS_COLOR[status] }} aria-hidden="true" />;
+}
+
+function Board({ project, parentProject, onOpenParent, issues, members, onMove, onCreate, onAssign, onDelete, onImport, trashCount = 0, onOpenTrash, layout = "board", selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
   project: Project; parentProject: Project | null; onOpenParent: () => void; issues: Issue[]; members: string[];
-  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string, assignee: string | null) => void;
+  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string, assignee: string | null, status?: IssueStatus) => void;
   onAssign: (id: number, assignee: string | null) => void; onDelete: (id: number) => Promise<boolean>; onImport: () => void;
-  trashCount?: number; onOpenTrash?: () => void;
+  trashCount?: number; onOpenTrash?: () => void; layout?: "board" | "list";
   selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode; addSignal: number;
 }) {
-  const [adding, setAdding] = useState(false);
-  useEffect(() => { if (addSignal) setAdding(true); }, [addSignal]);
+  const [addingCol, setAddingCol] = useState<IssueStatus | null>(null);
+  useEffect(() => { if (addSignal) setAddingCol("todo"); }, [addSignal]);
   const [title, setTitle] = useState("");
   const [assignees, setAssignees] = useState<string[]>([]);
   const [over, setOver] = useState<IssueStatus | null>(null);
-  // Thanh lọc Board (tìm không dấu, người làm, nhãn, trễ hạn)
+  // Thanh lọc Board (tìm không dấu + popover lọc gọn)
   const [q, setQ] = useState("");
   const [filterAsg, setFilterAsg] = useState("");
   const [filterTag, setFilterTag] = useState("");
   const [lateOnly, setLateOnly] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [collapsedList, setCollapsedList] = useState<Record<string, boolean>>({});
+  const filterRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setQ(""); setFilterAsg(""); setFilterTag(""); setLateOnly(false);
+    setQ(""); setFilterAsg(""); setFilterTag(""); setLateOnly(false); setFilterOpen(false); setAddingCol(null);
   }, [project.key]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (filterRef.current && !filterRef.current.contains(e.target as Node)) setFilterOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFilterOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDoc); window.removeEventListener("keydown", onKey); };
+  }, [filterOpen]);
 
   const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase();
   const tags = useMemo(() => {
@@ -2460,7 +2535,8 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
     return Array.from(s).sort((a, b) => a.localeCompare(b));
   }, [issues]);
   const lateTotal = useMemo(() => issues.filter((i) => lateDays(i) > 0).length, [issues]);
-  const hasFilter = Boolean(q.trim() || filterAsg || filterTag || lateOnly);
+  const activeFilters = (filterAsg ? 1 : 0) + (filterTag ? 1 : 0) + (lateOnly ? 1 : 0);
+  const hasFilter = Boolean(q.trim() || activeFilters > 0);
   const filteredIssues = useMemo(() => {
     const f = fold(q.trim());
     return issues.filter((i) => {
@@ -2483,14 +2559,58 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
   const toggleNewAsg = (name: string) => {
     setAssignees((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
   };
-  const submitNew = () => {
-    const t = title.trim();
-    if (!t) return;
-    onCreate(t, formatAssignees(assignees));
+  const openAddIn = (status: IssueStatus) => {
+    if (!can("issue.edit")) return;
+    setAddingCol(status);
     setTitle("");
     setAssignees([]);
-    setAdding(false);
   };
+  const cancelAdd = () => { setAddingCol(null); setTitle(""); setAssignees([]); };
+  const submitNew = () => {
+    const t = title.trim();
+    if (!t || !addingCol) return;
+    onCreate(t, formatAssignees(assignees), addingCol);
+    cancelAdd();
+  };
+
+  const renderInlineCreator = () => (
+    <div className="newcard-box" onKeyDown={(e) => { if (e.key === "Escape") cancelAdd(); }}>
+      <input
+        className="newcard"
+        autoFocus
+        value={title}
+        placeholder="VD: Viết driver CAN cho board băng tải"
+        onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && title.trim()) submitNew(); }}
+      />
+      {members.length > 0 && (
+        <div className="newcard-asgs" role="group" aria-label="Phân công khi tạo việc">
+          {members.map((m) => {
+            const on = assignees.includes(m);
+            return (
+              <button
+                key={m}
+                type="button"
+                className={`newcard-mpill ${on ? "on" : ""}`}
+                aria-pressed={on}
+                onClick={() => toggleNewAsg(m)}
+              >
+                <span className="av xs" style={avatarStyle(m)}>{initials(m)}</span>
+                <span className="ell">{m}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="newcard-foot">
+        <span className="muted sm ell grow">
+          {assignees.length ? `Phân công: ${assignees.length} người` : "Chưa phân công"}
+        </span>
+        <button type="button" className="btnp newcard-btn" disabled={!title.trim()} onClick={submitNew}>Tạo</button>
+        <button type="button" className="btn2 newcard-btn" onClick={cancelAdd}>Hủy</button>
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -2501,139 +2621,277 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
             <span>/</span>
           </>
         )}
-        <span>{project.name}</span><span>/</span><b>Board</b>
+        <span>{project.name}</span><span>/</span><b>{layout === "list" ? "Danh sách" : "Board"}</b>
       </div>
-      <div className="ph">
+      <div className="ph board-ph">
         <div>
-          <div className="row" style={{ gap: 10 }}><h2>Board</h2>{filterChip}</div>
-          <div className="muted num">
-            {hasFilter ? `Hiện ${filteredIssues.length}/${issues.length} việc` : `${done}/${issues.length} việc đã xong`}
+          <div className="row" style={{ gap: 10 }}><h2>{project.name}</h2>{filterChip}</div>
+          <div className="muted num board-sub">
+            {hasFilter
+              ? `Hiện ${filteredIssues.length}/${issues.length} việc · ${done} đã xong`
+              : `${issues.length} việc qua 4 trạng thái · ${done} đã xong`}
           </div>
         </div>
         <div className="grow" />
-        {viewSwitch}
         {onOpenTrash && (
           <button className="btn2" onClick={onOpenTrash} title="Mở thùng rác dự án (giữ tạm 7 ngày)">
             <IconTrash size={14} />Thùng rác{trashCount > 0 ? ` (${trashCount})` : ""}
           </button>
         )}
         <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
-        <button className="btnp" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
+        <button className="btnp" disabled={!can("issue.edit")} onClick={() => openAddIn("todo")}><IconPlus size={15} />Tạo việc</button>
       </div>
-      <div className="board-filter" role="search" aria-label="Lọc việc trên Board">
-        <div className="bf-search">
-          <IconSearch size={13} />
+
+      {/* Thanh công cụ 1 hàng kiểu mẫu: Switcher (Board | Danh sách | Timeline) + Tìm kiếm + Lọc */}
+      <div className="board-toolbar" role="search" aria-label="Công cụ và lọc việc">
+        {viewSwitch}
+        <div className="bt-search">
+          <IconSearch size={14} />
           <input
             value={q}
-            placeholder="Tìm việc theo mã, tiêu đề, mô tả, nhãn…"
+            placeholder="Tìm việc theo mã, tiêu đề, mô tả…"
             aria-label="Tìm việc trên Board"
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape") setQ(""); }}
           />
-          {q && <button type="button" className="xbtn" aria-label="Xóa từ khóa" onClick={() => setQ("")}><IconClose size={11} /></button>}
+          {q && <button type="button" className="xbtn sm" aria-label="Xóa từ khóa" onClick={() => setQ("")}><IconClose size={11} /></button>}
         </div>
-        <select className="bf-sel" aria-label="Lọc theo người được phân công" value={filterAsg} onChange={(e) => setFilterAsg(e.target.value)}>
-          <option value="">Tất cả người làm</option>
-          <option value="__unassigned__">Chưa phân công</option>
-          {members.map((m) => <option key={m} value={m}>{m}</option>)}
-        </select>
-        {tags.length > 0 && (
-          <select className="bf-sel" aria-label="Lọc theo nhãn" value={filterTag} onChange={(e) => setFilterTag(e.target.value)}>
-            <option value="">Tất cả nhãn</option>
-            {tags.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-        )}
-        <button
-          type="button"
-          className={`bf-pill ${lateOnly ? "on" : ""} ${lateTotal > 0 ? "has" : ""}`}
-          aria-pressed={lateOnly}
-          onClick={() => setLateOnly((v) => !v)}
-        >
-          Trễ hạn{lateTotal > 0 ? ` (${lateTotal})` : ""}
-        </button>
-        {hasFilter && (
+        <div ref={filterRef} className="bt-filter-wrap">
           <button
             type="button"
-            className="link sm"
-            onClick={() => { setQ(""); setFilterAsg(""); setFilterTag(""); setLateOnly(false); }}
+            className={`bt-filter-btn ${activeFilters > 0 || filterOpen ? "on" : ""}`}
+            aria-expanded={filterOpen}
+            onClick={() => setFilterOpen((v) => !v)}
           >
-            Xóa lọc
+            <IconFilter size={13} />
+            <span>Lọc</span>
+            {activeFilters > 0 && <span className="bt-fbadge num">{activeFilters}</span>}
+          </button>
+          {filterOpen && (
+            <div className="bt-filter-pop" role="dialog" aria-label="Bộ lọc việc">
+              <div className="bt-fp-hd">
+                <b>Bộ lọc</b>
+                {activeFilters > 0 && (
+                  <button
+                    type="button"
+                    className="link sm"
+                    onClick={() => { setFilterAsg(""); setFilterTag(""); setLateOnly(false); }}
+                  >
+                    Xóa lọc
+                  </button>
+                )}
+              </div>
+              <label className="bt-fp-fld">
+                <span>Người làm</span>
+                <select className="bf-sel" aria-label="Lọc theo người được phân công" value={filterAsg} onChange={(e) => setFilterAsg(e.target.value)}>
+                  <option value="">Tất cả người làm</option>
+                  <option value="__unassigned__">Chưa phân công</option>
+                  {members.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </label>
+              {tags.length > 0 && (
+                <label className="bt-fp-fld">
+                  <span>Nhãn</span>
+                  <select className="bf-sel" aria-label="Lọc theo nhãn" value={filterTag} onChange={(e) => setFilterTag(e.target.value)}>
+                    <option value="">Tất cả nhãn</option>
+                    {tags.map((t) => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </label>
+              )}
+              <button
+                type="button"
+                className={`bf-pill ${lateOnly ? "on" : ""} ${lateTotal > 0 ? "has" : ""}`}
+                style={{ width: "100%", justifyContent: "center" }}
+                aria-pressed={lateOnly}
+                onClick={() => setLateOnly((v) => !v)}
+              >
+                <IconFlag size={11} />Chỉ hiện trễ hạn{lateTotal > 0 ? ` (${lateTotal})` : ""}
+              </button>
+            </div>
+          )}
+        </div>
+        {filterAsg && (
+          <button type="button" className="bt-active-chip" onClick={() => setFilterAsg("")}>
+            {filterAsg === "__unassigned__" ? "Chưa phân công" : filterAsg}<IconClose size={11} />
+          </button>
+        )}
+        {filterTag && (
+          <button type="button" className="bt-active-chip" onClick={() => setFilterTag("")}>
+            {filterTag}<IconClose size={11} />
+          </button>
+        )}
+        {lateOnly && (
+          <button type="button" className="bt-active-chip late" onClick={() => setLateOnly(false)}>
+            <IconFlag size={10} />Trễ hạn<IconClose size={11} />
           </button>
         )}
       </div>
+
       <div className="split">
-        <div className="cols">
-          {ISSUE_STATUSES.map((s) => {
-            const list = filteredIssues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
-            return (
-              <section key={s} className={`col ${over === s ? "over" : ""}`}
-                onDragOver={(e) => { e.preventDefault(); setOver(s); }}
-                onDragLeave={() => setOver(null)}
-                onDrop={(e) => { e.preventDefault(); setOver(null); onMove(Number(e.dataTransfer.getData("text/plain")), s); }}>
-                <div className="ch" style={{ color: s === "todo" ? "var(--muted)" : STATUS_COLOR[s] }}>
-                  <span className="dot" style={{ background: STATUS_COLOR[s] }} />
-                  {STATUS_LABEL[s]}
-                  <span className="grow" />
-                  <span className="ch-cnt">{list.length}</span>
-                </div>
-                {s === "todo" && adding && (
-                  <div className="newcard-box" onKeyDown={(e) => { if (e.key === "Escape") { setAdding(false); setTitle(""); setAssignees([]); } }}>
-                    <input
-                      className="newcard"
-                      autoFocus
-                      value={title}
-                      placeholder="VD: Viết driver CAN cho board băng tải"
-                      onChange={(e) => setTitle(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter" && title.trim()) submitNew(); }}
-                    />
-                    {members.length > 0 && (
-                      <div className="newcard-asgs" role="group" aria-label="Phân công khi tạo việc">
-                        {members.map((m) => {
-                          const on = assignees.includes(m);
-                          return (
-                            <button
-                              key={m}
-                              type="button"
-                              className={`newcard-mpill ${on ? "on" : ""}`}
-                              aria-pressed={on}
-                              onClick={() => toggleNewAsg(m)}
-                            >
-                              <span className="av xs" style={avatarStyle(m)}>{initials(m)}</span>
-                              <span className="ell">{m}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    <div className="newcard-foot">
-                      <span className="muted sm ell grow">
-                        {assignees.length ? `Phân công: ${assignees.length} người` : "Chưa phân công"}
-                      </span>
-                      <button type="button" className="btnp newcard-btn" disabled={!title.trim()} onClick={submitNew}>Tạo</button>
-                      <button type="button" className="btn2 newcard-btn" onClick={() => { setAdding(false); setTitle(""); setAssignees([]); }}>Hủy</button>
-                    </div>
+        {layout === "board" ? (
+          <div className="cols board-anim" key="view-board">
+            {ISSUE_STATUSES.map((s) => {
+              const list = filteredIssues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
+              return (
+                <section key={s} className={`col ${over === s ? "over" : ""}`}
+                  onDragOver={(e) => { e.preventDefault(); setOver(s); }}
+                  onDragLeave={() => setOver(null)}
+                  onDrop={(e) => { e.preventDefault(); setOver(null); onMove(Number(e.dataTransfer.getData("text/plain")), s); }}>
+                  <div className="ch">
+                    <StageMark status={s} />
+                    <span className="ch-name">{STATUS_LABEL[s]}</span>
+                    <span className="ch-cnt">{list.length}</span>
+                    <span className="grow" />
+                    <button
+                      type="button"
+                      className="ch-add"
+                      disabled={!can("issue.edit")}
+                      title={`Thêm việc vào ${STATUS_LABEL[s]}`}
+                      aria-label={`Thêm việc vào ${STATUS_LABEL[s]}`}
+                      onClick={() => openAddIn(s)}
+                    >
+                      <IconPlus size={14} />
+                    </button>
                   </div>
-                )}
-                <div className="cards">
-                  {list.map((i) => (
-                    <Card
-                      key={i.id}
-                      issue={i}
-                      members={members}
-                      on={i.id === selected}
-                      onClick={() => onSelect(i.id === selected ? null : i.id)}
-                      onAssign={(a) => onAssign(i.id, a)}
-                      onDelete={onDelete}
-                    />
-                  ))}
-                  {s === "todo" && !adding && (
-                    <button className="quickadd" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
+                  {addingCol === s && renderInlineCreator()}
+                  <div className="cards">
+                    {list.map((i) => (
+                      <Card
+                        key={i.id}
+                        issue={i}
+                        members={members}
+                        on={i.id === selected}
+                        onClick={() => onSelect(i.id === selected ? null : i.id)}
+                        onAssign={(a) => onAssign(i.id, a)}
+                        onDelete={onDelete}
+                      />
+                    ))}
+                    {addingCol !== s && (
+                      <button
+                        type="button"
+                        className="quickadd"
+                        disabled={!can("issue.edit")}
+                        onClick={() => openAddIn(s)}
+                      >
+                        <IconPlus size={13} />Thêm việc
+                      </button>
+                    )}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="blist board-anim" key="view-list">
+            {ISSUE_STATUSES.map((s) => {
+              const list = filteredIssues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
+              const isCol = !!collapsedList[s];
+              return (
+                <section key={s} className="blist-grp">
+                  <div className="blist-hd">
+                    <button
+                      type="button"
+                      className="blist-toggle"
+                      onClick={() => setCollapsedList((c) => ({ ...c, [s]: !c[s] }))}
+                    >
+                      <span className={`chev ${!isCol ? "open" : ""}`}><IconChevron size={12} /></span>
+                      <StageMark status={s} />
+                      <span className="ch-name">{STATUS_LABEL[s]}</span>
+                      <span className="ch-cnt">{list.length}</span>
+                    </button>
+                    <div className="grow" />
+                    <button
+                      type="button"
+                      className="ch-add"
+                      disabled={!can("issue.edit")}
+                      title={`Thêm việc vào ${STATUS_LABEL[s]}`}
+                      onClick={() => { setCollapsedList((c) => ({ ...c, [s]: false })); openAddIn(s); }}
+                    >
+                      <IconPlus size={14} />
+                    </button>
+                  </div>
+                  {!isCol && (
+                    <div className="blist-rows">
+                      {addingCol === s && <div style={{ padding: "8px 12px" }}>{renderInlineCreator()}</div>}
+                      {list.map((i) => {
+                        const late = lateDays(i);
+                        const desc = plainDesc(i.description);
+                        const assigned = parseAssignees(i.assignee);
+                        const pct = i.checkTotal > 0 ? Math.round((i.checkDone / i.checkTotal) * 100) : 0;
+                        const ringColor = late > 0 ? "var(--bad)" : pct === 100 ? "var(--good)" : STATUS_COLOR[i.status];
+                        return (
+                          <div
+                            key={i.id}
+                            className={`blist-row click ${i.id === selected ? "sel" : ""}`}
+                            onClick={() => onSelect(i.id === selected ? null : i.id)}
+                          >
+                            <span className="key">{i.key}</span>
+                            <div className="blist-main">
+                              <div className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+                                <span className="blist-title ell">{i.title}</span>
+                                {i.tag && <span className="card-tag">{i.tag}</span>}
+                                {late > 0 && <span className="card-urgent"><IconFlag size={10} />Trễ {late} ngày</span>}
+                              </div>
+                              {desc && <div className="blist-desc ell">{desc}</div>}
+                            </div>
+                            <div className="blist-prog num">
+                              {i.checkTotal > 0 ? (
+                                <>
+                                  <ProgressRing pct={pct} color={ringColor} />
+                                  <span>{i.checkDone}/{i.checkTotal}</span>
+                                  <b>{pct}%</b>
+                                </>
+                              ) : (
+                                <span className="muted sm">—</span>
+                              )}
+                            </div>
+                            <div className="blist-meta num">
+                              {(i.commentCount ?? 0) > 0 && (
+                                <span className="card-stat" title={`${i.commentCount} bình luận`}>
+                                  <IconChat size={12} />{i.commentCount}
+                                </span>
+                              )}
+                              {i.dueDate && (
+                                <span className={`card-stat ${late > 0 ? "late-txt" : ""}`}>
+                                  <IconCalendar size={12} />{fmtDate(i.dueDate)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="blist-avs" title={assigned.join(", ") || "Chưa phân công"}>
+                              {assigned.length > 0 ? (
+                                <span className="card-asg-avs">
+                                  {assigned.slice(0, 3).map((n) => (
+                                    <span key={n} className="av xs ring" style={avatarStyle(n)}>{initials(n)}</span>
+                                  ))}
+                                  {assigned.length > 3 && <span className="av xs ring more">+{assigned.length - 3}</span>}
+                                </span>
+                              ) : (
+                                <span className="muted sm">—</span>
+                              )}
+                            </div>
+                            <select
+                              className="blist-st"
+                              aria-label={`Đổi trạng thái ${i.key}`}
+                              disabled={!can("issue.edit")}
+                              value={i.status}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => onMove(i.id, e.target.value as IssueStatus)}
+                            >
+                              {ISSUE_STATUSES.map((st) => <option key={st} value={st}>{STATUS_LABEL[st]}</option>)}
+                            </select>
+                          </div>
+                        );
+                      })}
+                      {list.length === 0 && addingCol !== s && (
+                        <div className="blist-empty">Chưa có việc nào trong {STATUS_LABEL[s]}</div>
+                      )}
+                    </div>
                   )}
-                </div>
-              </section>
-            );
-          })}
-        </div>
+                </section>
+              );
+            })}
+          </div>
+        )}
         {detail}
       </div>
     </>
@@ -2649,7 +2907,10 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
   const [pickAsg, setPickAsg] = useState(false);
   const asgRef = useRef<HTMLDivElement>(null);
   const late = lateDays(issue);
-  const full = issue.checkTotal > 0 && issue.checkDone === issue.checkTotal;
+  const desc = useMemo(() => plainDesc(issue.description), [issue.description]);
+  const hasChecks = issue.checkTotal > 0;
+  const pct = hasChecks ? Math.round((issue.checkDone / issue.checkTotal) * 100) : 0;
+  const ringColor = late > 0 ? "var(--bad)" : pct === 100 ? "var(--good)" : issue.status === "review" ? "var(--rev)" : "var(--acc)";
 
   useEffect(() => {
     if (!pickAsg) return;
@@ -2680,8 +2941,15 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
   return (
     <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""} ${pickAsg ? "asg-open" : ""}`} draggable={!confirmDel && !pickAsg} onClick={onClick}
       onDragStart={(e) => e.dataTransfer.setData("text/plain", String(issue.id))}>
+      {/* Tầng 1: Nhãn / Mã + Badge Trễ hạn (kiểu Urgent) + nút xóa */}
       <div className="card-top">
-        <span className="key">{issue.key}</span>
+        <span className="card-tag" title={issue.tag?.trim() || issue.key}>{issue.tag?.trim() || issue.key}</span>
+        {issue.tag?.trim() && late === 0 && <span className="key sm">{issue.key}</span>}
+        {late > 0 && (
+          <span className="card-urgent" title={`${issue.key} · Trễ ${late} ngày`}>
+            <IconFlag size={10} />Trễ {late} ngày
+          </span>
+        )}
         <div className="grow" />
         {confirmDel ? (
           <span className="card-del-cfm" onClick={(e) => e.stopPropagation()}>
@@ -2720,39 +2988,43 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
           </button>
         )}
       </div>
-      <div className="t">{issue.title}</div>
-      <div className="row">
-        {issue.tag && <span className="tag">{issue.tag}</span>}
-        {issue.description?.trim() && (
-          <span className="card-meta-ico" title="Có mô tả chi tiết"><IconDocs size={11} /></span>
-        )}
-        {(issue.commentCount ?? 0) > 0 && (
-          <span className="card-meta-ico num" title={`${issue.commentCount} bình luận`}><IconChat size={11} />{issue.commentCount}</span>
-        )}
-        {issue.checkTotal > 0 && (
-          <span className={`chk ${full ? "full" : ""}`} title="Việc con đã xong">
-            <span className="mbar"><i style={{ width: `${(issue.checkDone / issue.checkTotal) * 100}%` }} /></span>{issue.checkDone}/{issue.checkTotal}
-          </span>
-        )}
-        <div className="grow" />
-        {late ? <span className="late">Trễ {late} ngày</span> : issue.dueDate && issue.status !== "done" && <span className="due">{fmtDate(issue.dueDate)}</span>}
+
+      {/* Tầng 2: Tiêu đề + Mô tả 2 dòng */}
+      <div className="card-title">{issue.title}</div>
+      {desc && <div className="card-desc">{desc}</div>}
+
+      {/* Tầng 3: Vòng tròn tiến độ SVG + số mục + % */}
+      {hasChecks && (
+        <div className="card-prog num">
+          <div className="card-prog-l">
+            <ProgressRing pct={pct} color={ringColor} />
+            <span>{issue.checkDone}/{issue.checkTotal} mục</span>
+          </div>
+          <b className={`card-prog-pct ${pct === 100 ? "full" : ""}`}>{pct}%</b>
+        </div>
+      )}
+
+      {/* Tầng 4: Đường kẻ phân tách mảnh */}
+      <div className="card-div" />
+
+      {/* Tầng 5: Footer — Cụm avatar xếp chồng (trái) + Bình luận & Hạn (phải) */}
+      <div className="card-foot">
         <div ref={asgRef} className="card-asg-wrap" onClick={(e) => e.stopPropagation()}>
           {assigned.length > 0 ? (
             <button
               type="button"
-              className="card-asg on"
+              className="card-asg-stack"
               aria-label={`Người được phân công ${issue.key}: ${assigned.join(", ")}`}
               title={`Phân công: ${assigned.join(", ")} (bấm để đổi)`}
               onClick={() => setPickAsg((v) => !v)}
             >
               <span className="card-asg-avs">
                 {assigned.slice(0, 3).map((name) => (
-                  <span key={name} className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
+                  <span key={name} className="av xs ring" style={avatarStyle(name)}>{initials(name)}</span>
                 ))}
+                {assigned.length > 3 && <span className="av xs ring more">+{assigned.length - 3}</span>}
               </span>
-              <span className="ell">
-                {assigned.length === 1 ? assigned[0] : assigned.length === 2 ? assigned.join(", ") : `${assigned[0]} +${assigned.length - 1}`}
-              </span>
+              {assigned.length === 1 && <span className="card-asg-one ell">{assigned[0]}</span>}
             </button>
           ) : (
             <button
@@ -2762,7 +3034,7 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
               title="Phân công người thực hiện"
               onClick={() => setPickAsg((v) => !v)}
             >
-              <IconUserPlus size={12} /><span>Phân công</span>
+              <IconUserPlus size={12} /><span>Giao</span>
             </button>
           )}
           {pickAsg && (
@@ -2795,6 +3067,24 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
                 </button>
               )}
             </div>
+          )}
+        </div>
+
+        <div className="card-stats num">
+          {(issue.commentCount ?? 0) > 0 && (
+            <span className="card-stat" title={`${issue.commentCount} bình luận`}>
+              <IconChat size={12} />{issue.commentCount}
+            </span>
+          )}
+          {desc && !hasChecks && (
+            <span className="card-stat" title="Có mô tả chi tiết">
+              <IconDocs size={12} />
+            </span>
+          )}
+          {issue.dueDate && (
+            <span className={`card-stat ${late > 0 ? "late-txt" : ""}`} title={`Hạn: ${fmtDate(issue.dueDate)}`}>
+              <IconCalendar size={12} />{fmtDate(issue.dueDate)}
+            </span>
           )}
         </div>
       </div>

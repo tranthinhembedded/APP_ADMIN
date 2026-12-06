@@ -12,6 +12,12 @@ const Svg = ({ size = 16, children, ...rest }: P) => (
 export const IconBoard = (p: P) => (
   <Svg {...p}><rect x="3" y="4" width="5" height="16" rx="1.5" /><rect x="10" y="4" width="5" height="11" rx="1.5" /><rect x="17" y="4" width="4" height="14" rx="1.5" /></Svg>
 );
+export const IconFlag = (p: P) => (
+  <Svg {...p}><path d="M5 4v17" /><path d="M5 4h11l-2 4.5 2 4.5H5" /></Svg>
+);
+export const IconCalendar = (p: P) => (
+  <Svg {...p}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M8 3v4" /><path d="M16 3v4" /><path d="M3 10h18" /></Svg>
+);
 export const IconTimeline = (p: P) => (
   <Svg {...p}><path d="M4 6h10" /><path d="M8 12h12" /><path d="M5 18h8" /><circle cx="14" cy="6" r="1.5" fill="currentColor" stroke="none" /><circle cx="20" cy="12" r="1.5" fill="currentColor" stroke="none" /><circle cx="13" cy="18" r="1.5" fill="currentColor" stroke="none" /></Svg>
 );
