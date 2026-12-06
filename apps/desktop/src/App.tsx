@@ -21,7 +21,7 @@ import {
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
   IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconMail, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
@@ -595,7 +595,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       });
     }
     const mine = (pid: number) => pid === projectId.current;
-    if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
+    if (ev.type === "project.created" || ev.type === "project.updated") setProjects((l) => upsert(l, ev.project));
     if (ev.type === "project.deleted") {
       setProjects((l) => {
         const next = l.filter((p) => p.key !== ev.key);
@@ -841,9 +841,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     catch (e) { flash(`Không lưu được: ${(e as Error).message}`); if (active) loadIssues(active); }
   };
 
-  const create = async (title: string) => {
+  const create = async (title: string, assignee: string | null = null) => {
     if (!active || !canEdit()) return;
-    try { await api(base, `/api/projects/${active}/issues`, { method: "POST", body: { title, assignee: cfg.userName } }); }
+    try { await api(base, `/api/projects/${active}/issues`, { method: "POST", body: { title, assignee } }); }
     catch (e) { flash(`Không tạo được: ${(e as Error).message}`); }
   };
 
@@ -1065,6 +1065,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           : [...list, member];
         return next.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
       });
+      if (project && project.members?.length) {
+        try {
+          const updated = await api<Project>(base, `/api/projects/${encodeURIComponent(project.key)}/members`, {
+            method: "PATCH",
+            body: { add: [member.name] },
+          });
+          setProjects((l) => upsert(l, updated));
+        } catch { /* giữ nguyên nếu dự án vừa đổi */ }
+      }
       flash(`Đã thêm thành viên ${member.name}`, true);
       return null;
     } catch (e) {
@@ -1261,9 +1270,21 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     readNotifications(base).then((r) => setUnreadNotifs(r.unread)).catch(() => {});
   }, [base]);
 
+  const teamNames = useMemo(() => {
+    const set = new Set<string>();
+    if (project?.members?.length) {
+      for (const n of project.members) if (n) set.add(n);
+    } else {
+      if (meName) set.add(meName);
+      for (const m of members) if (m.name) set.add(m.name);
+    }
+    for (const i of issues) if (i.assignee) set.add(i.assignee);
+    return Array.from(set).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  }, [project?.members, members, meName, issues]);
+
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
-    return it ? <IssueDetail issue={it} items={checklists[it.id]} base={base} repoRev={repoRev.seq}
+    return it ? <IssueDetail issue={it} items={checklists[it.id]} base={base} repoRev={repoRev.seq} members={teamNames}
       onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
       onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck}
       onOpenCode={(repoId, commitSha, ref) => {
@@ -1752,7 +1773,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                 setCollapsed((c) => ({ ...c, [parentProject.key]: false }));
                 setView("board");
                 setSelIssue(null);
-              }} issues={visibleIssues} onMove={move} onCreate={create} onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
+              }} issues={visibleIssues} members={teamNames} onMove={move} onCreate={create}
+                onAssign={(id, assignee) => void patchIssue(id, { assignee })}
+                onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />
           ) : (
             <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => openNewProject(null)}><IconPlus size={17} />Thêm dự án đầu tiên</button> : "Đang kết nối trạm chủ…"}</div>
@@ -1785,6 +1808,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           taken={projects.map((p) => p.key)}
           parents={rootProjects}
           defaultParentId={newProjectParent}
+          members={members}
+          onlineUsers={onlineUsers}
+          me={meName}
           onSubmit={createProject}
           onCancel={() => { setNewProject(false); setNewProjectParent(null); }}
         />
@@ -2044,16 +2070,27 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
 // ================= board =================
 
-function Board({ project, parentProject, onOpenParent, issues, onMove, onCreate, onDelete, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
-  project: Project; parentProject: Project | null; onOpenParent: () => void; issues: Issue[];
-  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void; onDelete: (id: number) => Promise<boolean>; onImport: () => void;
+function Board({ project, parentProject, onOpenParent, issues, members, onMove, onCreate, onAssign, onDelete, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
+  project: Project; parentProject: Project | null; onOpenParent: () => void; issues: Issue[]; members: string[];
+  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string, assignee: string | null) => void;
+  onAssign: (id: number, assignee: string | null) => void; onDelete: (id: number) => Promise<boolean>; onImport: () => void;
   selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode; addSignal: number;
 }) {
   const [adding, setAdding] = useState(false);
   useEffect(() => { if (addSignal) setAdding(true); }, [addSignal]);
   const [title, setTitle] = useState("");
+  const [assignee, setAssignee] = useState<string>("");
   const [over, setOver] = useState<IssueStatus | null>(null);
   const done = issues.filter((i) => i.status === "done").length;
+
+  const submitNew = () => {
+    const t = title.trim();
+    if (!t) return;
+    onCreate(t, assignee || null);
+    setTitle("");
+    setAssignee("");
+    setAdding(false);
+  };
 
   return (
     <>
@@ -2092,16 +2129,42 @@ function Board({ project, parentProject, onOpenParent, issues, onMove, onCreate,
                   <span className="ch-cnt">{list.length}</span>
                 </div>
                 {s === "todo" && adding && (
-                  <input className="newcard" autoFocus value={title} placeholder="VD: Viết driver CAN cho board băng tải"
-                    onChange={(e) => setTitle(e.target.value)}
-                    onBlur={() => { if (!title.trim()) setAdding(false); }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") { setAdding(false); setTitle(""); }
-                      if (e.key === "Enter" && title.trim()) { onCreate(title.trim()); setTitle(""); setAdding(false); }
-                    }} />
+                  <div className="newcard-box" onKeyDown={(e) => { if (e.key === "Escape") { setAdding(false); setTitle(""); setAssignee(""); } }}>
+                    <input
+                      className="newcard"
+                      autoFocus
+                      value={title}
+                      placeholder="VD: Viết driver CAN cho board băng tải"
+                      onChange={(e) => setTitle(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter" && title.trim()) submitNew(); }}
+                    />
+                    <div className="newcard-foot">
+                      <select
+                        className="inp newcard-sel"
+                        aria-label="Phân công khi tạo việc"
+                        value={assignee}
+                        onChange={(e) => setAssignee(e.target.value)}
+                      >
+                        <option value="">Chưa phân công</option>
+                        {members.map((m) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                      <button type="button" className="btnp newcard-btn" disabled={!title.trim()} onClick={submitNew}>Tạo</button>
+                      <button type="button" className="btn2 newcard-btn" onClick={() => { setAdding(false); setTitle(""); setAssignee(""); }}>Hủy</button>
+                    </div>
+                  </div>
                 )}
                 <div className="cards">
-                  {list.map((i) => <Card key={i.id} issue={i} on={i.id === selected} onClick={() => onSelect(i.id === selected ? null : i.id)} onDelete={onDelete} />)}
+                  {list.map((i) => (
+                    <Card
+                      key={i.id}
+                      issue={i}
+                      members={members}
+                      on={i.id === selected}
+                      onClick={() => onSelect(i.id === selected ? null : i.id)}
+                      onAssign={(a) => onAssign(i.id, a)}
+                      onDelete={onDelete}
+                    />
+                  ))}
                   {s === "todo" && !adding && (
                     <button className="quickadd" onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
                   )}
@@ -2116,13 +2179,32 @@ function Board({ project, parentProject, onOpenParent, issues, onMove, onCreate,
   );
 }
 
-function Card({ issue, on, onClick, onDelete }: { issue: Issue; on: boolean; onClick: () => void; onDelete: (id: number) => Promise<boolean> }) {
+function Card({ issue, members, on, onClick, onAssign, onDelete }: {
+  issue: Issue; members: string[]; on: boolean; onClick: () => void;
+  onAssign: (assignee: string | null) => void; onDelete: (id: number) => Promise<boolean>;
+}) {
   const [confirmDel, setConfirmDel] = useState(false);
   const [delBusy, setDelBusy] = useState(false);
+  const [pickAsg, setPickAsg] = useState(false);
+  const asgRef = useRef<HTMLDivElement>(null);
   const late = lateDays(issue);
   const full = issue.checkTotal > 0 && issue.checkDone === issue.checkTotal;
+
+  useEffect(() => {
+    if (!pickAsg) return;
+    const onDoc = (e: MouseEvent) => {
+      if (asgRef.current && !asgRef.current.contains(e.target as Node)) setPickAsg(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPickAsg(false); };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDoc); window.removeEventListener("keydown", onKey); };
+  }, [pickAsg]);
+
+  const assigneeOpts = issue.assignee && !members.includes(issue.assignee) ? [issue.assignee, ...members] : members;
+
   return (
-    <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""}`} draggable={!confirmDel} onClick={onClick}
+    <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""} ${pickAsg ? "asg-open" : ""}`} draggable={!confirmDel && !pickAsg} onClick={onClick}
       onDragStart={(e) => e.dataTransfer.setData("text/plain", String(issue.id))}>
       <div className="card-top">
         <span className="key">{issue.key}</span>
@@ -2173,7 +2255,60 @@ function Card({ issue, on, onClick, onDelete }: { issue: Issue; on: boolean; onC
         )}
         <div className="grow" />
         {late ? <span className="late">Trễ {late} ngày</span> : issue.dueDate && issue.status !== "done" && <span className="due">{fmtDate(issue.dueDate)}</span>}
-        {issue.assignee && <span className="av" style={avatarStyle(issue.assignee)}>{initials(issue.assignee)}</span>}
+        <div ref={asgRef} className="card-asg-wrap" onClick={(e) => e.stopPropagation()}>
+          {issue.assignee ? (
+            <button
+              type="button"
+              className="card-asg on"
+              aria-label={`Người được phân công ${issue.key}: ${issue.assignee}`}
+              title={`Phân công: ${issue.assignee} (bấm để đổi)`}
+              onClick={() => setPickAsg((v) => !v)}
+            >
+              <span className="av xs" style={avatarStyle(issue.assignee)}>{initials(issue.assignee)}</span>
+              <span className="ell">{issue.assignee}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="card-asg"
+              aria-label={`Phân công việc ${issue.key}`}
+              title="Phân công người thực hiện"
+              onClick={() => setPickAsg((v) => !v)}
+            >
+              <IconUserPlus size={12} /><span>Phân công</span>
+            </button>
+          )}
+          {pickAsg && (
+            <div className="card-asg-pop" role="menu" aria-label="Chọn người được phân công">
+              {assigneeOpts.map((name) => {
+                const cur = issue.assignee === name;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    role="menuitem"
+                    className={`card-asg-opt ${cur ? "on" : ""}`}
+                    onClick={() => { setPickAsg(false); if (!cur) onAssign(name); }}
+                  >
+                    <span className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
+                    <span className="ell grow">{name}</span>
+                    {cur && <IconCheck size={12} />}
+                  </button>
+                );
+              })}
+              {issue.assignee && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="card-asg-opt clear"
+                  onClick={() => { setPickAsg(false); onAssign(null); }}
+                >
+                  <IconClose size={12} /><span>Bỏ phân công</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -272,6 +272,16 @@ const MIGRATIONS: string[] = [
   );
   ALTER TABLE chat_messages ADD COLUMN attachments JSONB NOT NULL DEFAULT '[]';
   `,
+  // 16: danh sách thành viên riêng của từng dự án (rỗng = mọi thành viên trên trạm chủ)
+  `
+  CREATE TABLE project_members (
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    member     TEXT NOT NULL,
+    added_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, member)
+  );
+  CREATE INDEX project_members_member ON project_members(member);
+  `,
 ];
 
 export type Db = PGlite;
@@ -309,15 +319,26 @@ const toIssue = (r: IssueRow): Issue => ({
   checkTotal: r.check_total, checkDone: r.check_done,
 });
 
-interface ProjectRow { id: number; key: string; name: string; parent_id: number | null; }
-const toProject = (r: ProjectRow): Project => ({ id: r.id, key: r.key, name: r.name, parentId: r.parent_id ?? null });
+interface ProjectRow { id: number; key: string; name: string; parent_id: number | null; members?: string[] | null; }
+const toProject = (r: ProjectRow): Project => ({
+  id: r.id, key: r.key, name: r.name, parentId: r.parent_id ?? null, members: r.members ?? [],
+});
+const PROJECT_SELECT = `
+  SELECT p.id, p.key, p.name, p.parent_id,
+         coalesce((SELECT array_agg(pm.member ORDER BY lower(pm.member)) FROM project_members pm WHERE pm.project_id = p.id), '{}'::text[]) AS members
+  FROM projects p`;
 
 export async function listProjects(db: Db): Promise<Project[]> {
-  return (await db.query<ProjectRow>(`SELECT id, key, name, parent_id FROM projects ORDER BY id`)).rows.map(toProject);
+  return (await db.query<ProjectRow>(`${PROJECT_SELECT} ORDER BY p.id`)).rows.map(toProject);
 }
 
 export async function getProjectById(db: Db, id: number): Promise<Project | null> {
-  const r = (await db.query<ProjectRow>(`SELECT id, key, name, parent_id FROM projects WHERE id = $1`, [id])).rows[0];
+  const r = (await db.query<ProjectRow>(`${PROJECT_SELECT} WHERE p.id = $1`, [id])).rows[0];
+  return r ? toProject(r) : null;
+}
+
+export async function getProjectByKey(db: Db, key: string): Promise<Project | null> {
+  const r = (await db.query<ProjectRow>(`${PROJECT_SELECT} WHERE p.key = $1`, [key])).rows[0];
   return r ? toProject(r) : null;
 }
 
@@ -336,12 +357,39 @@ export async function listProjectSubtree(db: Db, key: string): Promise<Project[]
 }
 
 /** null = mã đã có. */
-export async function createProject(db: Db, key: string, name: string, parentId: number | null = null): Promise<Project | null> {
-  const r = await db.query<ProjectRow>(
-    `INSERT INTO projects (key, name, parent_id) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING RETURNING id, key, name, parent_id`,
-    [key, name, parentId],
-  );
-  return r.rows[0] ? toProject(r.rows[0]) : null;
+export async function createProject(
+  db: Db, key: string, name: string, parentId: number | null = null, members: string[] = [],
+): Promise<Project | null> {
+  const createdId = await db.transaction(async (tx) => {
+    const r = await tx.query<{ id: number }>(
+      `INSERT INTO projects (key, name, parent_id) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING RETURNING id`,
+      [key, name, parentId],
+    );
+    const pid = r.rows[0]?.id;
+    if (pid == null) return null;
+    for (const m of members) {
+      await tx.query(`INSERT INTO project_members (project_id, member) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [pid, m]);
+    }
+    return pid;
+  });
+  return createdId == null ? null : getProjectById(db, createdId);
+}
+
+/** Thêm/bớt thành viên của một dự án. null = không có dự án. */
+export async function patchProjectMembers(
+  db: Db, key: string, add: string[] = [], remove: string[] = [],
+): Promise<Project | null> {
+  const cur = await getProjectByKey(db, key);
+  if (!cur) return null;
+  await db.transaction(async (tx) => {
+    for (const m of add) {
+      await tx.query(`INSERT INTO project_members (project_id, member) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [cur.id, m]);
+    }
+    for (const m of remove) {
+      await tx.query(`DELETE FROM project_members WHERE project_id = $1 AND member = $2`, [cur.id, m]);
+    }
+  });
+  return getProjectById(db, cur.id);
 }
 
 /** Xóa dự án cùng toàn bộ dự án con và dữ liệu liên quan (ON DELETE CASCADE). null = không có dự án. */

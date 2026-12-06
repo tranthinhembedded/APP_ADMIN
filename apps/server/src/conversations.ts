@@ -35,6 +35,7 @@ export async function deleteMember(db: Db, name: string): Promise<{ deleted: str
       `DELETE FROM conversation_members WHERE member = $1 RETURNING conversation_id`,
       [name],
     );
+    await tx.query(`DELETE FROM project_members WHERE member = $1`, [name]);
     const del = await tx.query<{ name: string }>(`DELETE FROM members WHERE name = $1 RETURNING name`, [name]);
     return {
       deleted: del.rows[0]?.name ?? null,

@@ -16,7 +16,7 @@ import {
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
 } from "@app/shared";
-import { createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, listIssues, listProjects, listProjectSubtree, openDb, seedIfEmpty, updateIssue } from "./db.js";
+import { createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, listIssues, listProjects, listProjectSubtree, openDb, patchProjectMembers, seedIfEmpty, updateIssue } from "./db.js";
 import {
   addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
   listMeetings, listProjectDocsById, projectId, setMeetingUrl, updateDoc, updateMeeting,
@@ -259,6 +259,22 @@ app.post("/api/backup", async () => { await runBackup("thủ công"); return bac
 
 app.get("/api/projects", async () => listProjects(db));
 
+const cleanMemberList = (raw: unknown): string[] => {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const x of raw) {
+    const n = typeof x === "string" ? x.trim().replace(/\s+/g, " ").slice(0, 60) : "";
+    if (!n) continue;
+    const k = n.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(n);
+    if (out.length >= 100) break;
+  }
+  return out;
+};
+
 app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
   const key = String(req.body?.key ?? "").trim().toUpperCase();
   const name = String(req.body?.name ?? "").trim();
@@ -273,12 +289,39 @@ app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
     if (parent.parentId != null) return reply.code(400).send({ error: "Chỉ hỗ trợ tạo dự án con dưới dự án chính" });
     parentId = parent.id;
   }
-  const project = await createProject(db, key, name.slice(0, 120), parentId);
+  const memberList = cleanMemberList(req.body?.members);
+  const project = await createProject(db, key, name.slice(0, 120), parentId, memberList);
   if (!project) return reply.code(409).send({ error: `Mã ${key} đã có` });
+  for (const m of memberList) {
+    const added = await touchMember(db, m);
+    if (added) {
+      const member = await getMember(db, m, onlineUsers());
+      if (member) broadcast({ type: "member.added", member });
+    }
+  }
   changed();
   broadcast({ type: "project.created", project });
   await log(project.id, actorOf(req), "project.created", project.key, { title: project.name });
   return reply.code(201).send(project);
+});
+
+app.patch<{ Params: { key: string }; Body: { add?: string[]; remove?: string[] } }>("/api/projects/:key/members", async (req, reply) => {
+  const key = String(req.params.key ?? "").trim().toUpperCase();
+  if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án không hợp lệ" });
+  const add = cleanMemberList(req.body?.add);
+  const remove = cleanMemberList(req.body?.remove);
+  for (const m of add) {
+    const added = await touchMember(db, m);
+    if (added) {
+      const member = await getMember(db, m, onlineUsers());
+      if (member) broadcast({ type: "member.added", member });
+    }
+  }
+  const project = await patchProjectMembers(db, key, add, remove);
+  if (!project) return reply.code(404).send({ error: "Không có dự án này" });
+  changed();
+  broadcast({ type: "project.updated", project });
+  return project;
 });
 
 app.delete<{ Params: { key: string } }>("/api/projects/:key", async (req, reply) => {
