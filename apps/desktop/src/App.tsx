@@ -5,12 +5,12 @@ import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL, chatSnippet, formatAssignees, hasAssignee, parseAssignees,
   type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatAttachment, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
-  type GoogleClientConfig, type GoogleStatus, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
-  type Member, type NewConversation, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
+  type GoogleClientConfig, type GoogleStatus, type IssueComment, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
+  type Member, type NewConversation, type NewIssueComment, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, onAuthLost, openExternal, osNotify, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listNotifications, onAuthLost, openExternal, osNotify, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
   setMySession, can,
 } from "./api";
@@ -364,6 +364,7 @@ function Shell({
   const [focusError, setFocusError] = useState<number | null>(null);
   const [focusMeeting, setFocusMeeting] = useState<number | null>(null);
   const [checklists, setChecklists] = useState<Record<number, ChecklistItem[]>>({});
+  const [commentsMap, setCommentsMap] = useState<Record<number, IssueComment[]>>({});
   const [errors, setErrors] = useState<ErrorLog[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -719,6 +720,20 @@ function Shell({
     if (ev.type === "checklist.changed") {
       setChecklists((c) => (ev.issueId in c ? { ...c, [ev.issueId]: ev.items } : c));
     }
+    if (ev.type === "issue.comment.added") {
+      setIssues((list) => list.map((x) => (x.id === ev.issueId ? { ...x, commentCount: ev.commentCount } : x)));
+      setCommentsMap((m) => (
+        ev.issueId in m
+          ? { ...m, [ev.issueId]: m[ev.issueId].some((c) => c.id === ev.comment.id) ? m[ev.issueId] : [...m[ev.issueId], ev.comment] }
+          : m
+      ));
+    }
+    if (ev.type === "issue.comment.deleted") {
+      setIssues((list) => list.map((x) => (x.id === ev.issueId ? { ...x, commentCount: ev.commentCount } : x)));
+      setCommentsMap((m) => (
+        ev.issueId in m ? { ...m, [ev.issueId]: m[ev.issueId].filter((c) => c.id !== ev.id) } : m
+      ));
+    }
     if (ev.type === "error.upserted") {
       setErrors((list) => {
         if (ev.error.projectId !== projectId.current) return list;
@@ -1029,13 +1044,40 @@ function Shell({
     return { created, subtasks, failed };
   };
 
-  // Mở chi tiết việc thì tải checklist; nối lại mạng thì tải lại cho chắc.
+  // Mở chi tiết việc thì tải checklist + bình luận; nối lại mạng thì tải lại cho chắc.
   useEffect(() => {
     if (selIssue == null || link !== "online") return;
     api<ChecklistItem[]>(base, `/api/issues/${selIssue}/checklist`)
       .then((items) => setChecklists((c) => ({ ...c, [selIssue]: items })))
       .catch(() => {});
+    issueComments.list(base, selIssue)
+      .then((list) => setCommentsMap((m) => ({ ...m, [selIssue]: list })))
+      .catch(() => {});
   }, [selIssue, link, base]);
+
+  const addIssueComment = async (issueId: number, input: NewIssueComment) => {
+    if (!canEdit()) return;
+    try {
+      const c = await issueComments.add(base, issueId, input);
+      setCommentsMap((m) => {
+        const cur = m[issueId] ?? [];
+        return { ...m, [issueId]: cur.some((x) => x.id === c.id) ? cur : [...cur, c] };
+      });
+      setIssues((list) => list.map((x) => (x.id === issueId ? { ...x, commentCount: (x.commentCount ?? 0) + 1 } : x)));
+    } catch (e) {
+      flash(`Không gửi được bình luận: ${(e as Error).message}`);
+    }
+  };
+  const deleteIssueComment = async (issueId: number, commentId: number) => {
+    if (!canEdit()) return;
+    try {
+      const res = await issueComments.remove(base, commentId);
+      setCommentsMap((m) => ({ ...m, [issueId]: (m[issueId] ?? []).filter((x) => x.id !== commentId) }));
+      setIssues((list) => list.map((x) => (x.id === issueId ? { ...x, commentCount: res.commentCount } : x)));
+    } catch (e) {
+      flash(`Không xóa được bình luận: ${(e as Error).message}`);
+    }
+  };
 
   const checkCall = async (path: string, method: string, body?: unknown) => {
     if (!canEdit()) return;
@@ -1428,9 +1470,13 @@ function Shell({
 
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
-    return it ? <IssueDetail issue={it} items={checklists[it.id]} base={base} repoRev={repoRev.seq} members={teamNames}
+    return it ? <IssueDetail issue={it} items={checklists[it.id]} comments={commentsMap[it.id]} base={base} repoRev={repoRev.seq} members={teamNames}
+      me={meName} isHost={cfg.role === "host"} canEdit={can("issue.edit")} canDelete={can("issue.delete")}
       onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
       onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck}
+      onAddComment={(c) => addIssueComment(it.id, c)}
+      onDeleteComment={(cid) => deleteIssueComment(it.id, cid)}
+      onOpenLink={open} onFlash={flash}
       onOpenCode={(repoId, commitSha, ref) => {
         setFocusCode((f) => ({ repoId, commitSha, ref, seq: (f?.seq ?? 0) + 1 }));
         setView("code");
@@ -1653,7 +1699,7 @@ function Shell({
                     const subCls = isSub ? "it sub sub-in click" : "it sub click";
                     if (v !== "chat") {
                       return (
-                        <div key={v} className={`${subCls} ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); setView(v); }}>
+                        <div key={v} className={`${subCls} ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); if (v === "board") setMyOnly(false); setView(v); }}>
                           {VIEW_ICON[v]}
                           <span>{VIEW_LABEL[v]}</span>
                           {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
@@ -2235,7 +2281,42 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
   const [title, setTitle] = useState("");
   const [assignees, setAssignees] = useState<string[]>([]);
   const [over, setOver] = useState<IssueStatus | null>(null);
-  const done = issues.filter((i) => i.status === "done").length;
+  // Thanh lọc Board (tìm không dấu, người làm, nhãn, trễ hạn)
+  const [q, setQ] = useState("");
+  const [filterAsg, setFilterAsg] = useState("");
+  const [filterTag, setFilterTag] = useState("");
+  const [lateOnly, setLateOnly] = useState(false);
+
+  useEffect(() => {
+    setQ(""); setFilterAsg(""); setFilterTag(""); setLateOnly(false);
+  }, [project.key]);
+
+  const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase();
+  const tags = useMemo(() => {
+    const s = new Set<string>();
+    for (const i of issues) if (i.tag?.trim()) s.add(i.tag.trim());
+    return Array.from(s).sort((a, b) => a.localeCompare(b));
+  }, [issues]);
+  const lateTotal = useMemo(() => issues.filter((i) => lateDays(i) > 0).length, [issues]);
+  const hasFilter = Boolean(q.trim() || filterAsg || filterTag || lateOnly);
+  const filteredIssues = useMemo(() => {
+    const f = fold(q.trim());
+    return issues.filter((i) => {
+      if (lateOnly && lateDays(i) <= 0) return false;
+      if (filterTag && (i.tag?.trim() ?? "") !== filterTag) return false;
+      if (filterAsg === "__unassigned__") {
+        if (parseAssignees(i.assignee).length > 0) return false;
+      } else if (filterAsg) {
+        if (!hasAssignee(i.assignee, filterAsg)) return false;
+      }
+      if (f) {
+        const hay = fold([i.key, i.title, i.description ?? "", i.tag ?? "", i.assignee ?? ""].join(" "));
+        if (!hay.includes(f)) return false;
+      }
+      return true;
+    });
+  }, [issues, q, filterAsg, filterTag, lateOnly]);
+  const done = filteredIssues.filter((i) => i.status === "done").length;
 
   const toggleNewAsg = (name: string) => {
     setAssignees((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
@@ -2263,17 +2344,60 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
       <div className="ph">
         <div>
           <div className="row" style={{ gap: 10 }}><h2>Board</h2>{filterChip}</div>
-          <div className="muted num">{done}/{issues.length} việc đã xong</div>
+          <div className="muted num">
+            {hasFilter ? `Hiện ${filteredIssues.length}/${issues.length} việc` : `${done}/${issues.length} việc đã xong`}
+          </div>
         </div>
         <div className="grow" />
         {viewSwitch}
         <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
         <button className="btnp" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
       </div>
+      <div className="board-filter" role="search" aria-label="Lọc việc trên Board">
+        <div className="bf-search">
+          <IconSearch size={13} />
+          <input
+            value={q}
+            placeholder="Tìm việc theo mã, tiêu đề, mô tả, nhãn…"
+            aria-label="Tìm việc trên Board"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") setQ(""); }}
+          />
+          {q && <button type="button" className="xbtn" aria-label="Xóa từ khóa" onClick={() => setQ("")}><IconClose size={11} /></button>}
+        </div>
+        <select className="bf-sel" aria-label="Lọc theo người được phân công" value={filterAsg} onChange={(e) => setFilterAsg(e.target.value)}>
+          <option value="">Tất cả người làm</option>
+          <option value="__unassigned__">Chưa phân công</option>
+          {members.map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+        {tags.length > 0 && (
+          <select className="bf-sel" aria-label="Lọc theo nhãn" value={filterTag} onChange={(e) => setFilterTag(e.target.value)}>
+            <option value="">Tất cả nhãn</option>
+            {tags.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        )}
+        <button
+          type="button"
+          className={`bf-pill ${lateOnly ? "on" : ""} ${lateTotal > 0 ? "has" : ""}`}
+          aria-pressed={lateOnly}
+          onClick={() => setLateOnly((v) => !v)}
+        >
+          Trễ hạn{lateTotal > 0 ? ` (${lateTotal})` : ""}
+        </button>
+        {hasFilter && (
+          <button
+            type="button"
+            className="link sm"
+            onClick={() => { setQ(""); setFilterAsg(""); setFilterTag(""); setLateOnly(false); }}
+          >
+            Xóa lọc
+          </button>
+        )}
+      </div>
       <div className="split">
         <div className="cols">
           {ISSUE_STATUSES.map((s) => {
-            const list = issues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
+            const list = filteredIssues.filter((i) => i.status === s).sort((a, b) => a.position - b.position);
             return (
               <section key={s} className={`col ${over === s ? "over" : ""}`}
                 onDragOver={(e) => { e.preventDefault(); setOver(s); }}
@@ -2432,6 +2556,12 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
       <div className="t">{issue.title}</div>
       <div className="row">
         {issue.tag && <span className="tag">{issue.tag}</span>}
+        {issue.description?.trim() && (
+          <span className="card-meta-ico" title="Có mô tả chi tiết"><IconDocs size={11} /></span>
+        )}
+        {(issue.commentCount ?? 0) > 0 && (
+          <span className="card-meta-ico num" title={`${issue.commentCount} bình luận`}><IconChat size={11} />{issue.commentCount}</span>
+        )}
         {issue.checkTotal > 0 && (
           <span className={`chk ${full ? "full" : ""}`} title="Việc con đã xong">
             <span className="mbar"><i style={{ width: `${(issue.checkDone / issue.checkTotal) * 100}%` }} /></span>{issue.checkDone}/{issue.checkTotal}

@@ -3,7 +3,7 @@ import { SEVERITY_LABEL, STATUS_LABEL, type Activity, type ErrorSeverity, type I
 import { avatarStyle, dayLabel, fmtTime, initials } from "../ui";
 
 const FIELD_LABEL: Record<string, string> = {
-  title: "tiêu đề", assignee: "người làm", tag: "nhãn", dueDate: "hạn", startDate: "ngày bắt đầu",
+  title: "tiêu đề", description: "mô tả", assignee: "người làm", tag: "nhãn", dueDate: "hạn", startDate: "ngày bắt đầu",
   symptom: "hiện tượng", cause: "nguyên nhân", fix: "cách xử lý", severity: "mức độ", issueKey: "việc liên quan",
 };
 
