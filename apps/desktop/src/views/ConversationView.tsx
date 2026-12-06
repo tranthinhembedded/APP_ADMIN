@@ -6,11 +6,11 @@ import {
 } from "@app/shared";
 import { IconCheck, IconClose, IconEdit, IconLogout, IconUserPlus, IconUsers } from "../icons";
 import { avatarStyle, convTitle, fmtDateTime, initials, otherMember } from "../ui";
-import { ChatThread, type ChatMentionSources, type ChatRefAction } from "./ChatView";
+import { ChatThread, type ChatMentionSources, type ChatRefAction, type ThreadMessage } from "./ChatView";
 
 export function ConversationView({
   conversation, messages, hasMore, me, base, projectKey, issues, meetings, docs, errors, boards, files,
-  allMembers, onlineUsers, onLoadMore, onSend, onDelete, onPatch, onRefreshMembers, onRef, onFlash,
+  allMembers, onlineUsers, onLoadMore, onSend, onDelete, onEdit, onPin, onSearch, onPatch, onRefreshMembers, onRef, onFlash,
 }: {
   conversation: Conversation;
   messages: ConversationMessage[];
@@ -29,6 +29,9 @@ export function ConversationView({
   onLoadMore: () => Promise<void>;
   onSend: (body: string, replyToId: number | null, attachments: ChatAttachment[]) => Promise<boolean>;
   onDelete: (id: number) => void;
+  onEdit?: (id: number, body: string) => Promise<boolean>;
+  onPin?: (id: number, pinned: boolean) => Promise<void>;
+  onSearch?: (opts: { q?: string; pinned?: boolean }) => Promise<ThreadMessage[]>;
   onPatch: (patch: ConversationPatch) => Promise<string | null>;
   onRefreshMembers: () => Promise<void>;
   onRef: (action: ChatRefAction) => void;
@@ -177,6 +180,9 @@ export function ConversationView({
             onLoadMore={onLoadMore}
             onSend={onSend}
             onDelete={onDelete}
+            onEdit={onEdit}
+            onPin={onPin}
+            onSearch={onSearch}
             onFlash={onFlash}
           />
         </div>

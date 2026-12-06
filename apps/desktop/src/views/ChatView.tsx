@@ -9,9 +9,9 @@ import {
 import { authHeaders, can, withToken } from "../api";
 import { downloadFromUrl } from "../downloads";
 import {
-  IconActivity, IconAt, IconBoard, IconChat, IconClose, IconCode, IconDocs, IconDownload, IconErrors,
-  IconExternal, IconFiles, IconFileText, IconImage, IconMail, IconMeetings, IconPaperclip, IconReply,
-  IconSend, IconTimeline, IconTrash, IconUserPlus, IconUsers, IconVideo, IconWhiteboard,
+  IconActivity, IconAt, IconBoard, IconChat, IconClose, IconCode, IconDocs, IconDownload, IconEdit, IconErrors,
+  IconExternal, IconFiles, IconFileText, IconImage, IconMail, IconMeetings, IconPaperclip, IconPin, IconReply,
+  IconSearch, IconSend, IconTimeline, IconTrash, IconUserPlus, IconUsers, IconVideo, IconWhiteboard,
 } from "../icons";
 import { STATUS_PILL, avatarStyle, dayLabel, fmtDateTime, fmtTime, initials } from "../ui";
 
@@ -337,7 +337,7 @@ interface StagedAttachment {
 
 /** Khung luồng tin nhắn + ô soạn tin dùng lại cho cả kênh dự án và trò chuyện nhóm/cá nhân. */
 export function ChatThread({
-  messages, hasMore, me, base, placeholder, showSender = true, sources, onRef, onLoadMore, onSend, onDelete, onFlash,
+  messages, hasMore, me, base, placeholder, showSender = true, sources, onRef, onLoadMore, onSend, onDelete, onEdit, onPin, onSearch, onFlash,
 }: {
   messages: ThreadMessage[]; hasMore: boolean; me: string; base: string; placeholder: string; showSender?: boolean;
   sources: ChatMentionSources;
@@ -345,6 +345,9 @@ export function ChatThread({
   onLoadMore: () => Promise<void>;
   onSend: (body: string, replyToId: number | null, attachments: ChatAttachment[]) => Promise<boolean>;
   onDelete: (id: number) => void;
+  onEdit?: (id: number, body: string) => Promise<boolean>;
+  onPin?: (id: number, pinned: boolean) => Promise<void>;
+  onSearch?: (opts: { q?: string; pinned?: boolean }) => Promise<ThreadMessage[]>;
   onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [text, setText] = useState("");
@@ -355,6 +358,16 @@ export function ChatThread({
   const [loadingOld, setLoadingOld] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<ChatAttachment | null>(null);
+  // Sửa tin tại chỗ + Tìm kiếm & Tin đã ghim
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchHits, setSearchHits] = useState<ThreadMessage[] | null>(null);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [pinOpen, setPinOpen] = useState(false);
+  const [pinnedList, setPinnedList] = useState<ThreadMessage[]>([]);
+  const [pinBusy, setPinBusy] = useState(false);
 
   // @ mention / cross-tab autocomplete popup
   const [pop, setPop] = useState<{ start: number; end: number; query: string } | null>(null);
@@ -669,6 +682,55 @@ export function ChatThread({
   };
   const tooLong = text.trim().length > CHAT_MAX_LEN;
 
+  // Tìm tin trong kênh/hội thoại (debounced)
+  useEffect(() => {
+    const clean = searchQ.trim();
+    if (!clean || !onSearch) { setSearchHits(null); setSearchBusy(false); return; }
+    let cancelled = false;
+    setSearchBusy(true);
+    const t = window.setTimeout(() => {
+      onSearch({ q: clean })
+        .then((res) => { if (!cancelled) setSearchHits(res); })
+        .catch(() => { if (!cancelled) setSearchHits([]); })
+        .finally(() => { if (!cancelled) setSearchBusy(false); });
+    }, 180);
+    return () => { cancelled = true; window.clearTimeout(t); };
+  }, [searchQ, onSearch]);
+
+  const togglePins = async () => {
+    if (!onSearch) return;
+    const next = !pinOpen;
+    setPinOpen(next);
+    if (next) {
+      setPinBusy(true);
+      try { setPinnedList(await onSearch({ pinned: true })); }
+      catch { setPinnedList([]); }
+      finally { setPinBusy(false); }
+    }
+  };
+
+  const handlePinToggle = async (m: ThreadMessage) => {
+    if (!onPin) return;
+    const nextPinned = !m.pinnedAt;
+    await onPin(m.id, nextPinned);
+    if (pinOpen && onSearch) {
+      onSearch({ pinned: true }).then(setPinnedList).catch(() => {});
+    }
+  };
+
+  const saveEdit = async () => {
+    if (editingId == null || !onEdit || editBusy) return;
+    const clean = editDraft.trim();
+    if (!clean) return;
+    setEditBusy(true);
+    const ok = await onEdit(editingId, clean);
+    setEditBusy(false);
+    if (ok) { setEditingId(null); setEditDraft(""); }
+  };
+
+  const displayMessages = searchHits !== null ? searchHits : messages;
+  const loadedPinCount = messages.filter((m) => Boolean(m.pinnedAt)).length;
+
   return (
     <div
       className={`chat-thread-wrap ${dragOver ? "drop-on" : ""}`}
@@ -695,21 +757,90 @@ export function ChatThread({
         </div>
       )}
 
+      {onSearch && (
+        <div className="chat-tools">
+          <div className="chat-search-in">
+            <IconSearch size={13} />
+            <input
+              value={searchQ}
+              placeholder="Tìm tin nhắn cũ (hỗ trợ gõ không dấu)…"
+              aria-label="Tìm tin nhắn trong cuộc trò chuyện"
+              onChange={(e) => setSearchQ(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape") setSearchQ(""); }}
+            />
+            {searchBusy && <span className="muted sm">…</span>}
+            {searchQ && (
+              <button type="button" className="xbtn" aria-label="Xóa tìm kiếm" onClick={() => setSearchQ("")}>
+                <IconClose size={11} />
+              </button>
+            )}
+          </div>
+          {searchHits !== null && (
+            <span className="muted sm num">{searchHits.length} kết quả</span>
+          )}
+          <button
+            type="button"
+            className={`btn2 chat-xsbtn ${pinOpen ? "on" : ""}`}
+            onClick={() => void togglePins()}
+            title="Xem các tin đã ghim"
+          >
+            <IconPin size={12} />Tin ghim{loadedPinCount > 0 ? ` (${loadedPinCount})` : ""}
+          </button>
+        </div>
+      )}
+
+      {pinOpen && (
+        <div className="chat-pin-drawer" role="region" aria-label="Tin nhắn đã ghim">
+          <div className="row" style={{ marginBottom: 6 }}>
+            <IconPin size={13} />
+            <b>Tin nhắn đã ghim ({pinnedList.length})</b>
+            <div className="grow" />
+            <button type="button" className="xbtn" aria-label="Đóng tin ghim" onClick={() => setPinOpen(false)}>
+              <IconClose size={13} />
+            </button>
+          </div>
+          {pinBusy ? (
+            <div className="muted sm">Đang tải…</div>
+          ) : pinnedList.length === 0 ? (
+            <div className="muted sm">Chưa có tin nhắn nào được ghim.</div>
+          ) : (
+            <div className="chat-pin-list">
+              {pinnedList.map((pm) => (
+                <div key={pm.id} className="chat-pin-item">
+                  <div className="ell grow">
+                    <b>{pm.sender}: </b>
+                    <span>{stripChatTokens(pm.body) || chatSnippet(pm.body, pm.attachments)}</span>
+                    <div className="muted sm num">
+                      {fmtDateTime(pm.createdAt)}{pm.pinnedBy ? ` · Ghim bởi ${pm.pinnedBy}` : ""}
+                    </div>
+                  </div>
+                  {onPin && (
+                    <button type="button" className="link sm" onClick={() => void handlePinToggle(pm)}>
+                      Bỏ ghim
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div ref={box} className="chat-list"
         onScroll={(e) => {
           const el = e.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-          if (el.scrollTop < 40 && hasMore) void loadOld();
+          if (el.scrollTop < 40 && hasMore && searchHits === null) void loadOld();
         }}>
-        {hasMore && (
+        {hasMore && searchHits === null && (
           <div className="chat-more">
             <button className="btn2" disabled={loadingOld} onClick={() => void loadOld()}>{loadingOld ? "Đang tải…" : "Tải tin cũ hơn"}</button>
           </div>
         )}
-        {!messages.length && <div className="empty-row">Chưa có tin nhắn</div>}
-        {messages.map((m, i) => {
-          const prev = messages[i - 1];
-          const next = messages[i + 1];
+        {!displayMessages.length && <div className="empty-row">{searchHits !== null ? `Không tìm thấy tin nào khớp “${searchQ}”` : "Chưa có tin nhắn"}</div>}
+        {displayMessages.map((m, i) => {
+          const prev = displayMessages[i - 1];
+          const next = displayMessages[i + 1];
           const newDay = !prev || dayLabel(prev.createdAt) !== dayLabel(m.createdAt);
           const grouped = !newDay && sameGroup(prev, m);
           const lastInGroup = !next || !sameGroup(m, next);
@@ -736,11 +867,36 @@ export function ChatThread({
                       <span className="ell">{stripChatTokens(m.reply.body)}</span>
                     </div>
                   )}
-                  {m.body && (
+                  {m.pinnedAt && (
+                    <div className="chat-pinned-tag">
+                      <IconPin size={10} />Đã ghim{m.pinnedBy ? ` bởi ${m.pinnedBy}` : ""}
+                    </div>
+                  )}
+                  {editingId === m.id ? (
+                    <div className="chat-edit-box">
+                      <textarea
+                        className="inp"
+                        autoFocus
+                        rows={2}
+                        maxLength={CHAT_MAX_LEN}
+                        value={editDraft}
+                        disabled={editBusy}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void saveEdit(); }
+                          if (e.key === "Escape") { setEditingId(null); setEditDraft(""); }
+                        }}
+                      />
+                      <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                        <button type="button" className="btnp chat-xsbtn" disabled={editBusy || !editDraft.trim()} onClick={() => void saveEdit()}>Lưu</button>
+                        <button type="button" className="btn2 chat-xsbtn" disabled={editBusy} onClick={() => { setEditingId(null); setEditDraft(""); }}>Hủy</button>
+                      </div>
+                    </div>
+                  ) : m.body ? (
                     <div className="chat-body">
                       {renderRichBody(m.body, me, sources, onRef)}
                     </div>
-                  )}
+                  ) : null}
                   {imgs.length > 0 && (
                     <div className={`chat-imgs ${imgs.length > 1 ? "multi" : ""}`}>
                       {imgs.map((img) => (
@@ -783,7 +939,11 @@ export function ChatThread({
                       ))}
                     </div>
                   )}
-                  {lastInGroup && <div className="chat-time num">{fmtTime(m.createdAt)}</div>}
+                  {(lastInGroup || m.editedAt) && (
+                    <div className="chat-time num">
+                      {fmtTime(m.createdAt)}{m.editedAt ? " · đã sửa" : ""}
+                    </div>
+                  )}
                 </div>
                 <div className="chat-act">
                   {confirming ? (
@@ -796,6 +956,26 @@ export function ChatThread({
                       <button className="xbtn" title="Trả lời" aria-label="Trả lời" onClick={() => { setReplyTo(m); input.current?.focus(); }}>
                         <IconReply size={14} />
                       </button>
+                      {onPin && (
+                        <button
+                          className={`xbtn ${m.pinnedAt ? "pin-on" : ""}`}
+                          title={m.pinnedAt ? "Bỏ ghim" : "Ghim tin"}
+                          aria-label={m.pinnedAt ? "Bỏ ghim" : "Ghim tin"}
+                          onClick={() => void handlePinToggle(m)}
+                        >
+                          <IconPin size={13} />
+                        </button>
+                      )}
+                      {mine && onEdit && (
+                        <button
+                          className="xbtn"
+                          title="Sửa tin"
+                          aria-label="Sửa tin"
+                          onClick={() => { setEditingId(m.id); setEditDraft(m.body); }}
+                        >
+                          <IconEdit size={13} />
+                        </button>
+                      )}
                       {mine && (
                         <button className="xbtn" title="Xóa tin" aria-label="Xóa tin" onClick={() => setConfirmId(m.id)}>
                           <IconTrash size={14} />
@@ -1005,7 +1185,7 @@ export function ChatThread({
 
 export function ChatView({
   project, messages, hasMore, me, isHost = false, base, issues, meetings, docs, errors, boards, files, allMembers, onlineUsers,
-  onLoadMore, onSend, onDelete, onRef, onAddMember, onRemoveMember, onCreateGroup, onStartDirect, onFlash,
+  onLoadMore, onSend, onDelete, onEdit, onPin, onSearch, onRef, onAddMember, onRemoveMember, onCreateGroup, onStartDirect, onFlash,
 }: {
   project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; isHost?: boolean; base: string;
   issues: Issue[]; meetings: Meeting[]; docs: Doc[]; errors: ErrorLog[]; boards: BoardInfo[]; files: FileInfo[];
@@ -1013,6 +1193,9 @@ export function ChatView({
   onLoadMore: () => Promise<void>;
   onSend: (body: string, replyToId: number | null, attachments: ChatAttachment[]) => Promise<boolean>;
   onDelete: (id: number) => void;
+  onEdit?: (id: number, body: string) => Promise<boolean>;
+  onPin?: (id: number, pinned: boolean) => Promise<void>;
+  onSearch?: (opts: { q?: string; pinned?: boolean }) => Promise<ThreadMessage[]>;
   onRef: (action: ChatRefAction) => void;
   onAddMember?: (name: string) => Promise<string | null>;
   onRemoveMember?: (name: string) => Promise<string | null>;
@@ -1145,6 +1328,9 @@ export function ChatView({
               onLoadMore={onLoadMore}
               onSend={onSend}
               onDelete={onDelete}
+              onEdit={onEdit}
+              onPin={onPin}
+              onSearch={onSearch}
               onFlash={onFlash}
             />
           ) : (

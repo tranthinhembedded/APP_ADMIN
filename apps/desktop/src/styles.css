@@ -1609,6 +1609,39 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .id-at-opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; font-size: 12.5px; text-align: left; }
 .id-at-opt.on, .id-at-opt:hover { background: rgba(99, 102, 241, 0.22); }
 
+/* ---- Đợt 3: Việc của tôi toàn cục, Ctrl+K toàn cục, tách Trò chuyện, Tìm/Ghim/Sửa tin ---- */
+.side-chat-sec { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--split); }
+.side-chat-toggle { gap: 5px; font: inherit; color: inherit; text-align: left; }
+.side-chat-list { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 6px; }
+
+.my-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.my-body { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 16px; }
+.my-grp { display: flex; flex-direction: column; gap: 6px; }
+.my-ghd { display: flex; align-items: center; gap: 7px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+.my-list { display: flex; flex-direction: column; gap: 6px; }
+.my-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
+.my-row:hover { border-color: var(--acc-ring); background: rgba(99, 102, 241, 0.07); }
+.my-row.late { border-color: rgba(239, 68, 68, 0.32); }
+.my-proj { font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 6px; background: rgba(99, 102, 241, 0.16); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.35); flex: none; }
+.my-proj.sm { font-size: 10px; padding: 1px 5px; }
+.my-title { display: flex; align-items: center; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.my-stat-sel { font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 99px; border: 1px solid var(--line); cursor: pointer; background: var(--surface-solid, #0d1527); color: var(--ink); flex: none; }
+
+.cmd-main { display: flex; flex-direction: column; min-width: 0; text-align: left; }
+.cmd-snip { font-size: 11.5px; color: var(--muted); font-weight: 400; }
+.cmd-meta { flex: none; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.chat-tools { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, 0.015); flex: none; }
+.chat-search-in { display: flex; align-items: center; gap: 6px; flex: 1; max-width: 360px; height: 30px; padding: 0 9px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line); color: var(--muted); }
+.chat-search-in:focus-within { border-color: var(--acc); color: var(--ink); }
+.chat-search-in input { flex: 1; min-width: 0; border: none; background: transparent; outline: none; font-size: 12.5px; color: var(--ink); }
+.chat-pin-drawer { padding: 10px 14px; border-bottom: 1px solid var(--line); background: rgba(99, 102, 241, 0.07); max-height: 190px; overflow-y: auto; flex: none; }
+.chat-pin-list { display: flex; flex-direction: column; gap: 6px; }
+.chat-pin-item { display: flex; align-items: center; gap: 10px; padding: 6px 9px; border-radius: 8px; background: rgba(12, 20, 38, 0.72); border: 1px solid var(--line); font-size: 12.5px; }
+.chat-pinned-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; color: #fde047; margin-bottom: 3px; }
+.chat-act .xbtn.pin-on { color: #fde047; }
+.chat-edit-box textarea { width: 100%; min-width: 220px; resize: vertical; font-size: 13px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

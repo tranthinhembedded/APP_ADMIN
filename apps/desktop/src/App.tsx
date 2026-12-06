@@ -6,11 +6,11 @@ import {
   type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatAttachment, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
   type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
   type GoogleClientConfig, type GoogleStatus, type IssueComment, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
-  type Member, type NewConversation, type NewIssueComment, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
+  type Member, type MyIssue, type NewConversation, type NewIssueComment, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listNotifications, onAuthLost, openExternal, osNotify, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
   setMySession, can,
 } from "./api";
@@ -43,18 +43,20 @@ import { ReportView, sortMails } from "./views/ReportView";
 import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
 import { ImportKanbanModal } from "./views/ImportKanbanModal";
 import { DailyTasksView, localTodayYmd } from "./views/DailyTasksView";
+import { MyTasksView } from "./views/MyTasksView";
 import { PinGate, type AuthCheckState } from "./views/PinGate";
 import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
-type View = "today" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
-const VIEWS: Exclude<View, "today">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
+type View = "today" | "my" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
+const VIEWS: Exclude<View, "today" | "my">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
 const VIEW_LABEL: Record<View, string> = {
-  today: "Việc hôm nay", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
+  today: "Việc hôm nay", my: "Việc của tôi", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   today: <IconCheck size={15} />,
+  my: <IconUserCheck size={15} />,
   board: <IconBoard size={15} />,
   timeline: <IconTimeline size={15} />,
   chat: <IconChat size={15} />,
@@ -365,6 +367,8 @@ function Shell({
   const [focusMeeting, setFocusMeeting] = useState<number | null>(null);
   const [checklists, setChecklists] = useState<Record<number, ChecklistItem[]>>({});
   const [commentsMap, setCommentsMap] = useState<Record<number, IssueComment[]>>({});
+  const [myIssues, setMyIssues] = useState<MyIssue[]>([]);
+  const [myLoading, setMyLoading] = useState(false);
   const [errors, setErrors] = useState<ErrorLog[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -602,6 +606,15 @@ function Shell({
     if (list) setMembers(list);
   }, [base]);
 
+  const loadMyIssues = useCallback(async () => {
+    setMyLoading(true);
+    try {
+      const list = await listMyIssues(base);
+      setMyIssues(list);
+    } catch { /* bỏ qua khi offline */ }
+    finally { setMyLoading(false); }
+  }, [base]);
+
   const loadNotifications = useCallback(async () => {
     const res = await listNotifications(base).catch(() => null);
     if (res) {
@@ -706,6 +719,7 @@ function Shell({
         const i = list.findIndex((x) => x.id === ev.issue.id);
         return i < 0 ? [...list, ev.issue] : list.map((x) => (x.id === ev.issue.id ? ev.issue : x));
       });
+      void loadMyIssues();
     }
     if (ev.type === "issue.deleted" && ev.projectId === projectId.current) {
       setIssues((list) => list.filter((x) => x.id !== ev.id));
@@ -716,6 +730,9 @@ function Shell({
         return next;
       });
       setSelIssue((cur) => (cur === ev.id ? null : cur));
+    }
+    if (ev.type === "issue.deleted") {
+      setMyIssues((list) => list.filter((x) => x.id !== ev.id));
     }
     if (ev.type === "checklist.changed") {
       setChecklists((c) => (ev.issueId in c ? { ...c, [ev.issueId]: ev.items } : c));
@@ -789,6 +806,9 @@ function Shell({
     if (ev.type === "chat.added" && mine(ev.message.projectId)) {
       setMessages((l) => (l.some((x) => x.id === ev.message.id) ? l : [...l, ev.message]));
       if (viewRef.current === "chat" && activeConvIdRef.current === null) seenUpTo(ev.message.id);
+    }
+    if (ev.type === "chat.updated" && mine(ev.message.projectId)) {
+      setMessages((l) => l.map((x) => (x.id === ev.message.id ? ev.message : x)));
     }
     if (ev.type === "chat.deleted" && mine(ev.projectId)) {
       setMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
@@ -882,6 +902,11 @@ function Shell({
         });
       }
     }
+    if (ev.type === "dm.updated") {
+      if (activeConvIdRef.current === ev.message.conversationId) {
+        setConvMessages((l) => l.map((x) => (x.id === ev.message.id ? ev.message : x)));
+      }
+    }
     if (ev.type === "dm.deleted") {
       if (activeConvIdRef.current === ev.conversationId) {
         setConvMessages((l) => l.filter((x) => x.id !== ev.id).map((x) => (x.replyToId === ev.id ? { ...x, replyToId: null, reply: null } : x)));
@@ -948,8 +973,9 @@ function Shell({
       void loadConversations();
       void loadMembers();
       void loadNotifications();
+      void loadMyIssues();
     }
-  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, markConvRead, pushPopup]);
+  }), [base, meName, loadProjects, loadConversations, loadMembers, loadNotifications, loadMyIssues, markConvRead, pushPopup]);
 
   useEffect(() => { if (active && link === "online") loadIssues(active).catch(() => {}); }, [active, link, loadIssues]);
   useEffect(() => { if (view === "chat" && activeConvId === null) seenUpTo(messages.at(-1)?.id ?? 0); }, [view, activeConvId, messages]);
@@ -1111,7 +1137,7 @@ function Shell({
   };
 
   const openErrors = errors.filter((e) => e.status === "open").length;
-  const myCount = issues.filter((i) => hasAssignee(i.assignee, cfg.userName) && i.status !== "done").length;
+  const myCount = myIssues.filter((i) => i.status !== "done").length;
   const visibleIssues = useMemo(
     () => (myOnly ? issues.filter((i) => hasAssignee(i.assignee, cfg.userName)) : issues),
     [issues, myOnly, cfg.userName],
@@ -1235,6 +1261,29 @@ function Shell({
   const deleteMessage = async (id: number) => {
     if (await call(`/api/messages/${id}`, "DELETE")) {
       setMessages((l) => l.filter((x) => x.id !== id).map((x) => (x.replyToId === id ? { ...x, replyToId: null, reply: null } : x)));
+    }
+  };
+  const editMessage = async (id: number, body: string): Promise<boolean> => {
+    if (!canEdit()) return false;
+    try {
+      const updated = await editChatMessage(base, id, body);
+      setMessages((l) => l.map((x) => (x.id === id ? (updated as ChatMessage) : x)));
+      setConvMessages((l) => l.map((x) => (x.id === id ? (updated as ConversationMessage) : x)));
+      return true;
+    } catch (e) {
+      flash(`Không sửa được tin: ${(e as Error).message}`);
+      return false;
+    }
+  };
+  const pinMessage = async (id: number, pinned: boolean) => {
+    if (!canEdit()) return;
+    try {
+      const updated = await pinChatMessage(base, id, pinned);
+      setMessages((l) => l.map((x) => (x.id === id ? (updated as ChatMessage) : x)));
+      setConvMessages((l) => l.map((x) => (x.id === id ? (updated as ConversationMessage) : x)));
+      flash(pinned ? "Đã ghim tin nhắn" : "Đã bỏ ghim tin nhắn", true);
+    } catch (e) {
+      flash(`Không ghim được tin: ${(e as Error).message}`);
     }
   };
   const addMember = async (name: string): Promise<string | null> => {
@@ -1504,11 +1553,13 @@ function Shell({
 
   const titleTab = view === "today"
     ? `Việc hôm nay · ${cfg.userName}`
-    : view === "chat" && activeConv
-      ? `Chat · ${convTitle(activeConv, cfg.userName)}`
-      : project
-        ? `${parentProject ? `${parentProject.name.split(" –")[0]} / ` : ""}${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}`
-        : undefined;
+    : view === "my"
+      ? `Việc của tôi · ${cfg.userName}`
+      : view === "chat" && activeConv
+        ? `Chat · ${convTitle(activeConv, cfg.userName)}`
+        : project
+          ? `${parentProject ? `${parentProject.name.split(" –")[0]} / ` : ""}${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}`
+          : undefined;
 
   const todayBadge = useMemo(() => {
     if (dailyDate === todayYmd) return { done: dailyItems.filter((i) => i.done).length, total: dailyItems.length };
@@ -1665,16 +1716,16 @@ function Shell({
             <span className="kbd">Ctrl K</span>
           </button>
           <div className={`it click ${view === "today" ? "on" : ""}`}
-            onClick={() => { setMyOnly(false); setView("today"); setSelIssue(null); }}>
+            onClick={() => { setMyOnly(false); setActiveConvId(null); setView("today"); setSelIssue(null); }}>
             <IconCheck size={15} />
             <span>Việc hôm nay</span>
             <span className="r num">{todayBadge.total > 0 ? `${todayBadge.done}/${todayBadge.total}` : "0"}</span>
           </div>
-          <div className={`it click ${myOnly && view !== "today" ? "on" : ""}`}
-            onClick={() => { setMyOnly((v) => !v); if (view !== "board" && view !== "timeline") setView("board"); }}>
+          <div className={`it click ${view === "my" ? "on" : ""}`}
+            onClick={() => { setMyOnly(false); setActiveConvId(null); setView("my"); setSelIssue(null); void loadMyIssues(); }}>
             <IconUserCheck size={15} />
             <span>Việc của tôi</span>
-            <span className="r">{myCount}</span>
+            <span className="r num">{myCount}</span>
           </div>
           <div className="sec row">DỰ ÁN<div className="grow" />
             <button className="addp" disabled={!can("project.manage")} onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title={can("project.manage") ? "Thêm dự án" : "Chưa có quyền tạo dự án"}>
@@ -1697,82 +1748,27 @@ function Shell({
                 <>
                   {VIEWS.map((v) => {
                     const subCls = isSub ? "it sub sub-in click" : "it sub click";
-                    if (v !== "chat") {
+                    if (v === "chat") {
                       return (
-                        <div key={v} className={`${subCls} ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); if (v === "board") setMyOnly(false); setView(v); }}>
+                        <div key={v} className={`${subCls} ${view === "chat" && activeConvId === null ? "on" : ""}`}
+                          onClick={() => { setView("chat"); setActiveConvId(null); }}>
                           {VIEW_ICON[v]}
-                          <span>{VIEW_LABEL[v]}</span>
-                          {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
-                          {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
-                          {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
-                          {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
-                          {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
-                          {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
-                          {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
+                          <span className="ell">Chat nhóm {p.key}</span>
+                          {chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
                         </div>
                       );
                     }
                     return (
-                      <div key={v}>
-                        <div className={`${subCls} ${view === "chat" && !chatOpen ? "on" : ""}`} onClick={() => {
-                          if (view !== "chat") { setView("chat"); setChatOpen(true); }
-                          else setChatOpen((o) => !o);
-                        }}>
-                          <span className={`chev ${chatOpen ? "open" : ""}`} onClick={(e) => { e.stopPropagation(); setChatOpen((o) => !o); }}>
-                            <IconChevron size={11} />
-                          </span>
-                          {VIEW_ICON[v]}
-                          <span>{VIEW_LABEL[v]}</span>
-                          {!chatOpen && totalChatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{totalChatUnread}</span>}
-                        </div>
-                        {chatOpen && (
-                          <div className={`chat-tree ${isSub ? "chat-tree-in" : ""}`}>
-                            <div className={`it sub2 click ${view === "chat" && activeConvId === null ? "on" : ""}`}
-                              onClick={() => { setView("chat"); setActiveConvId(null); }}>
-                              <span className="ell"><span className="chat-hash"># </span>Nhóm dự án {p.key}</span>
-                              {chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
-                            </div>
-
-                            {groupConvs.length > 0 && (
-                              <>
-                                <div className="chat-subsec">NHÓM</div>
-                                {groupConvs.map((c) => (
-                                  <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
-                                    onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
-                                    <IconUsers size={13} />
-                                    <span className="ell">{c.name}</span>
-                                    {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
-                                  </div>
-                                ))}
-                              </>
-                            )}
-
-                            {directConvs.length > 0 && (
-                              <>
-                                <div className="chat-subsec">CÁ NHÂN</div>
-                                {directConvs.map((c) => {
-                                  const other = otherMember(c, meName);
-                                  const isOn = onlineUsers.has(other);
-                                  return (
-                                    <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
-                                      onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
-                                      <span className="chat-avwrap">
-                                        <span className="av xs" style={avatarStyle(other)}>{initials(other)}</span>
-                                        <i className={`chat-presence ${isOn ? "on" : ""}`} />
-                                      </span>
-                                      <span className="ell">{other}</span>
-                                      {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
-                                    </div>
-                                  );
-                                })}
-                              </>
-                            )}
-
-                            <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
-                              <IconPlus size={12} />Cuộc trò chuyện mới
-                            </button>
-                          </div>
-                        )}
+                      <div key={v} className={`${subCls} ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); if (v === "board") setMyOnly(false); setActiveConvId(null); setView(v); }}>
+                        {VIEW_ICON[v]}
+                        <span>{VIEW_LABEL[v]}</span>
+                        {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                        {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
+                        {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
+                        {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
+                        {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
+                        {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
+                        {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
                       </div>
                     );
                   })}
@@ -1856,6 +1852,67 @@ function Shell({
                 );
               });
             })()}
+
+            <div className="side-chat-sec">
+              <div className="sec row" style={{ paddingLeft: 2, paddingRight: 0 }}>
+                <button type="button" className="side-chat-toggle row grow" onClick={() => setChatOpen((o) => !o)}>
+                  <span className={`chev ${chatOpen ? "open" : ""}`}><IconChevron size={11} /></span>
+                  <span>TRÒ CHUYỆN</span>
+                  {!chatOpen && totalChatUnread - chatUnread > 0 && (
+                    <span className="r unread" style={{ marginLeft: "auto" }}>{totalChatUnread - chatUnread}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="addp"
+                  title="Cuộc trò chuyện mới"
+                  aria-label="Cuộc trò chuyện mới"
+                  onClick={() => canEdit() && setNewConvMode("direct")}
+                >
+                  <IconPlus size={13} />
+                </button>
+              </div>
+              {chatOpen && (
+                <div className="side-chat-list">
+                  {groupConvs.length > 0 && (
+                    <>
+                      <div className="chat-subsec">NHÓM RIÊNG</div>
+                      {groupConvs.map((c) => (
+                        <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                          onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                          <IconUsers size={13} />
+                          <span className="ell">{c.name}</span>
+                          {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                        </div>
+                      ))}
+                    </>
+                  )}
+                  {directConvs.length > 0 && (
+                    <>
+                      <div className="chat-subsec">CÁ NHÂN</div>
+                      {directConvs.map((c) => {
+                        const other = otherMember(c, meName);
+                        const isOn = onlineUsers.has(other);
+                        return (
+                          <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                            onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                            <span className="chat-avwrap">
+                              <span className="av xs" style={avatarStyle(other)}>{initials(other)}</span>
+                              <i className={`chat-presence ${isOn ? "on" : ""}`} />
+                            </span>
+                            <span className="ell">{other}</span>
+                            {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                  <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
+                    <IconPlus size={12} />Cuộc trò chuyện mới
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
@@ -1875,12 +1932,30 @@ function Shell({
               items={dailyItems}
               dates={dailyDates}
               loading={dailyLoading}
-              myIssues={myAssignedIssues}
+              myIssues={myIssues}
               onSelectDate={(d) => setDailyDate(d)}
               onAdd={addDailyTask}
               onPatch={patchDailyTask}
               onDelete={deleteDailyTask}
               onCarryOver={carryOverDaily}
+            />
+          ) : view === "my" ? (
+            <MyTasksView
+              me={meName || cfg.userName}
+              items={myIssues}
+              loading={myLoading}
+              canEdit={can("issue.edit")}
+              onOpenIssue={(projectKey, issueId) => {
+                setActive(projectKey);
+                setCollapsed((c) => ({ ...c, [projectKey]: false }));
+                setMyOnly(false);
+                setActiveConvId(null);
+                setView("board");
+                setSelIssue(issueId);
+              }}
+              onChangeStatus={(issueId, status) => {
+                void patchIssue(issueId, { status }).then(() => loadMyIssues());
+              }}
             />
           ) : view === "chat" && activeConv ? (
             <ConversationView
@@ -1901,6 +1976,9 @@ function Shell({
               onLoadMore={loadOlderConvMessages}
               onSend={sendConvMessage}
               onDelete={deleteConvMessage}
+              onEdit={editMessage}
+              onPin={pinMessage}
+              onSearch={(opts) => queryConvMessages(base, activeConv.id, opts)}
               onPatch={(patch) => patchConversation(activeConv.id, patch)}
               onRefreshMembers={loadMembers}
               onRef={handleChatRef}
@@ -1913,6 +1991,9 @@ function Shell({
                 issues={issues} meetings={meetings} docs={docs} errors={errors} boards={boards} files={files}
                 allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
+                onEdit={editMessage}
+                onPin={pinMessage}
+                onSearch={(opts) => queryProjectMessages(base, project.key, opts)}
                 onRef={handleChatRef}
                 onAddMember={cfg.role === "host" ? addMember : undefined}
                 onRemoveMember={cfg.role === "host" ? removeMember : undefined}
@@ -2072,13 +2153,16 @@ function Shell({
       )}
       {searchOpen && (
         <CommandPalette
+          base={base}
           projects={projects} activeKey={active} issues={issues} docs={docs} files={files} errors={errors} meetings={meetings}
-          onSelectProject={(k) => { setActive(k); setView("board"); setSelIssue(null); }}
-          onJumpIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
-          onJumpDoc={(id) => { setFocusDoc(id); setView("docs"); }}
-          onJumpFiles={() => setView("files")}
-          onJumpError={(id) => { setFocusError(id); setView("errors"); }}
-          onJumpMeeting={(id) => { setFocusMeeting(id); setView("meetings"); }}
+          onSelectProject={(k) => { setActive(k); setCollapsed((c) => ({ ...c, [k]: false })); setActiveConvId(null); setView("board"); setSelIssue(null); }}
+          onJumpIssue={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setMyOnly(false); setActiveConvId(null); setView("board"); setSelIssue(id); }}
+          onJumpDoc={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusDoc(id); setView("docs"); }}
+          onJumpFiles={(pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setView("files"); }}
+          onJumpError={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusError(id); setView("errors"); }}
+          onJumpMeeting={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusMeeting(id); setView("meetings"); }}
+          onJumpChat={(pk) => { if (pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setView("chat"); }}
+          onJumpConv={(cid) => { setActiveConvId(cid); setView("chat"); }}
           onClose={() => setSearchOpen(false)}
         />
       )}

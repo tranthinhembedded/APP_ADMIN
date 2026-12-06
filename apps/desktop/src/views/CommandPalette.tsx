@@ -1,42 +1,88 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { STATUS_LABEL, type Doc, type ErrorLog, type FileInfo, type Issue, type Meeting, type Project } from "@app/shared";
-import { IconBoard, IconDocs, IconErrors, IconFiles, IconMeetings, IconSearch } from "../icons";
+import {
+  STATUS_LABEL, foldVi,
+  type Doc, type ErrorLog, type FileInfo, type GlobalSearchHit, type Issue, type Meeting, type Project,
+} from "@app/shared";
+import { globalSearch } from "../api";
+import { IconBoard, IconChat, IconDocs, IconErrors, IconFiles, IconMeetings, IconSearch, IconUsers } from "../icons";
 import { fmtDateTime } from "../ui";
 
 export interface SearchHit {
   id: string;
   group: string;
   title: string;
+  snippet?: string;
   meta?: string;
   key?: string;
+  projKey?: string;
   icon: ReactNode;
   run: () => void;
 }
 
+const GROUP_LABEL: Record<GlobalSearchHit["kind"], string> = {
+  issue: "Việc trên Board",
+  doc: "Tài liệu",
+  error: "Error log",
+  file: "File Drive",
+  meeting: "Lịch họp",
+  chat: "Chat nhóm dự án",
+  dm: "Chat cá nhân / nhóm riêng",
+};
+
+const KIND_ICON: Record<GlobalSearchHit["kind"], ReactNode> = {
+  issue: <IconBoard size={15} />,
+  doc: <IconDocs size={15} />,
+  error: <IconErrors size={15} />,
+  file: <IconFiles size={15} />,
+  meeting: <IconMeetings size={15} />,
+  chat: <IconChat size={15} />,
+  dm: <IconUsers size={15} />,
+};
+
 export function CommandPalette({
-  projects, activeKey, issues, docs, files, errors, meetings,
-  onSelectProject, onJumpIssue, onJumpDoc, onJumpFiles, onJumpError, onJumpMeeting, onClose,
+  base, projects, activeKey, issues, docs, files, errors, meetings,
+  onSelectProject, onJumpIssue, onJumpDoc, onJumpFiles, onJumpError, onJumpMeeting, onJumpChat, onJumpConv, onClose,
 }: {
+  base: string;
   projects: Project[]; activeKey: string | null;
   issues: Issue[]; docs: Doc[]; files: FileInfo[]; errors: ErrorLog[]; meetings: Meeting[];
   onSelectProject: (key: string) => void;
-  onJumpIssue: (id: number) => void;
-  onJumpDoc: (id: number) => void;
-  onJumpFiles: () => void;
-  onJumpError: (id: number) => void;
-  onJumpMeeting: (id: number) => void;
+  onJumpIssue: (id: number, projectKey?: string) => void;
+  onJumpDoc: (id: number, projectKey?: string) => void;
+  onJumpFiles: (projectKey?: string) => void;
+  onJumpError: (id: number, projectKey?: string) => void;
+  onJumpMeeting: (id: number, projectKey?: string) => void;
+  onJumpChat: (projectKey: string) => void;
+  onJumpConv: (conversationId: number) => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
+  const [remote, setRemote] = useState<GlobalSearchHit[] | null>(null);
+  const [loading, setLoading] = useState(false);
 
-  const hits = useMemo<SearchHit[]>(() => {
-    const s = q.trim().toLowerCase();
-    const match = (...parts: (string | null | undefined)[]) => !s || parts.some((p) => p && p.toLowerCase().includes(s));
+  // Khi có từ khóa -> gọi GET /api/search tìm không dấu xuyên mọi dự án & cả Chat/DM.
+  useEffect(() => {
+    const clean = q.trim();
+    if (!clean) { setRemote(null); setLoading(false); return; }
+    let cancelled = false;
+    setLoading(true);
+    const t = window.setTimeout(() => {
+      globalSearch(base, clean, 48)
+        .then((res) => { if (!cancelled) setRemote(res.hits); })
+        .catch(() => { if (!cancelled) setRemote(null); })
+        .finally(() => { if (!cancelled) setLoading(false); });
+    }, 150);
+    return () => { cancelled = true; window.clearTimeout(t); };
+  }, [base, q]);
+
+  const localHits = useMemo<SearchHit[]>(() => {
+    const s = foldVi(q.trim());
+    const match = (...parts: (string | null | undefined)[]) => !s || parts.some((p) => p && foldVi(p).includes(s));
     const out: SearchHit[] = [];
 
     for (const i of issues) {
-      if (match(i.key, i.title, i.assignee, i.tag)) {
+      if (match(i.key, i.title, i.description, i.assignee, i.tag)) {
         out.push({
           id: `i-${i.id}`, group: "Việc trên Board", key: i.key, title: i.title,
           meta: [STATUS_LABEL[i.status], i.assignee].filter(Boolean).join(" · "),
@@ -99,7 +145,53 @@ export function CommandPalette({
     return out.slice(0, 30);
   }, [q, issues, docs, errors, files, meetings, projects, activeKey, onJumpIssue, onJumpDoc, onJumpError, onJumpFiles, onJumpMeeting, onSelectProject, onClose]);
 
-  useEffect(() => { setIdx(0); }, [q]);
+  const hits = useMemo<SearchHit[]>(() => {
+    if (!q.trim() || remote === null) return localHits;
+    const out: SearchHit[] = [];
+    const f = foldVi(q.trim());
+    for (const p of projects) {
+      if (foldVi(`${p.key} ${p.name}`).includes(f)) {
+        out.push({
+          id: `p-${p.id}`, group: "Dự án", key: p.key, title: p.name,
+          icon: <IconBoard size={15} />,
+          run: () => { onSelectProject(p.key); onClose(); },
+        });
+      }
+    }
+    for (const h of remote) {
+      const id = `r-${h.kind}-${h.id}`;
+      const projKey = h.projectKey;
+      const run = () => {
+        if (h.kind === "issue") onJumpIssue(h.id, projKey);
+        else if (h.kind === "doc") onJumpDoc(h.id, projKey);
+        else if (h.kind === "error") onJumpError(h.id, projKey);
+        else if (h.kind === "file") onJumpFiles(projKey);
+        else if (h.kind === "meeting") onJumpMeeting(h.id, projKey);
+        else if (h.kind === "chat" && projKey) onJumpChat(projKey);
+        else if (h.kind === "dm" && h.conversationId != null) onJumpConv(h.conversationId);
+        onClose();
+      };
+      const metaParts = [
+        h.kind === "dm" ? h.conversationTitle : (h.projectKey && !h.key ? h.projectKey : undefined),
+        h.meta,
+        h.createdAt && (h.kind === "chat" || h.kind === "dm") ? fmtDateTime(h.createdAt) : undefined,
+      ].filter(Boolean);
+      out.push({
+        id,
+        group: GROUP_LABEL[h.kind],
+        key: h.key,
+        projKey: h.projectKey,
+        title: h.kind === "chat" || h.kind === "dm" ? `${h.title}: ${h.snippet ?? ""}` : h.title,
+        snippet: h.kind !== "chat" && h.kind !== "dm" ? h.snippet : undefined,
+        meta: metaParts.join(" · "),
+        icon: KIND_ICON[h.kind],
+        run,
+      });
+    }
+    return out;
+  }, [q, remote, localHits, projects, onSelectProject, onJumpIssue, onJumpDoc, onJumpError, onJumpFiles, onJumpMeeting, onJumpChat, onJumpConv, onClose]);
+
+  useEffect(() => { setIdx(0); }, [q, remote]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); onClose(); }
@@ -111,10 +203,11 @@ export function CommandPalette({
   let lastGroup = "";
   return (
     <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="cmdbox" role="dialog" aria-label="Tìm kiếm nhanh" onKeyDown={onKeyDown}>
+      <div className="cmdbox" role="dialog" aria-label="Tìm kiếm nhanh toàn cục" onKeyDown={onKeyDown}>
         <div className="cmdin">
           <IconSearch size={17} />
-          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm việc, tài liệu, lỗi, file, cuộc họp…" />
+          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm xuyên mọi dự án & Chat (hỗ trợ gõ không dấu)…" />
+          {loading && <span className="muted sm">Đang tìm…</span>}
           <span className="kbd">Esc</span>
         </div>
         <div className="cmdlist">
@@ -127,18 +220,22 @@ export function CommandPalette({
                 <button className={`cmdrow ${i === idx ? "on" : ""}`} style={{ width: "100%" }}
                   onMouseEnter={() => setIdx(i)} onClick={h.run}>
                   {h.icon}
-                  {h.key && <span className="key">{h.key}</span>}
-                  <span className="ell grow">{h.title}</span>
-                  {h.meta && <span className="muted sm">{h.meta}</span>}
+                  {h.key ? <span className="key">{h.key}</span> : h.projKey ? <span className="my-proj sm">{h.projKey}</span> : null}
+                  <div className="cmd-main ell grow">
+                    <span className="ell">{h.title}</span>
+                    {h.snippet && <span className="cmd-snip ell">{h.snippet}</span>}
+                  </div>
+                  {h.meta && <span className="muted sm cmd-meta">{h.meta}</span>}
                 </button>
               </div>
             );
           })}
-          {!hits.length && <div className="empty-row">Không tìm thấy kết quả phù hợp cho “{q}”</div>}
+          {!hits.length && !loading && <div className="empty-row">Không tìm thấy kết quả phù hợp cho “{q}”</div>}
         </div>
         <div className="cmdfoot">
           <span>↑↓ di chuyển</span>
           <span>Enter mở nhanh</span>
+          <span>Tìm xuyên mọi dự án + Chat</span>
           <span>Esc đóng</span>
         </div>
       </div>
