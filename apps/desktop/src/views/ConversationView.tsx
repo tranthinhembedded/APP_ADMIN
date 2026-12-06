@@ -1,27 +1,38 @@
 // Khung trò chuyện nhóm và cá nhân (kiểu Teams), dùng lại bong bóng của ChatView.
 import { useMemo, useState } from "react";
 import {
-  CONVERSATION_NAME_MAX, type Conversation, type ConversationMessage, type ConversationPatch, type Member,
+  CONVERSATION_NAME_MAX, type BoardInfo, type ChatAttachment, type Conversation, type ConversationMessage,
+  type ConversationPatch, type Doc, type ErrorLog, type FileInfo, type Issue, type Meeting, type Member,
 } from "@app/shared";
 import { IconCheck, IconClose, IconEdit, IconLogout, IconUserPlus, IconUsers } from "../icons";
 import { avatarStyle, convTitle, fmtDateTime, initials, otherMember } from "../ui";
-import { ChatThread, renderMentions } from "./ChatView";
+import { ChatThread, type ChatMentionSources, type ChatRefAction } from "./ChatView";
 
 export function ConversationView({
-  conversation, messages, hasMore, me, allMembers, onlineUsers,
-  onLoadMore, onSend, onDelete, onPatch, onRefreshMembers,
+  conversation, messages, hasMore, me, base, projectKey, issues, meetings, docs, errors, boards, files,
+  allMembers, onlineUsers, onLoadMore, onSend, onDelete, onPatch, onRefreshMembers, onRef, onFlash,
 }: {
   conversation: Conversation;
   messages: ConversationMessage[];
   hasMore: boolean;
   me: string;
+  base: string;
+  projectKey?: string;
+  issues: Issue[];
+  meetings: Meeting[];
+  docs: Doc[];
+  errors: ErrorLog[];
+  boards: BoardInfo[];
+  files: FileInfo[];
   allMembers: Member[];
   onlineUsers: Set<string>;
   onLoadMore: () => Promise<void>;
-  onSend: (body: string, replyToId: number | null) => Promise<boolean>;
+  onSend: (body: string, replyToId: number | null, attachments: ChatAttachment[]) => Promise<boolean>;
   onDelete: (id: number) => void;
   onPatch: (patch: ConversationPatch) => Promise<string | null>;
   onRefreshMembers: () => Promise<void>;
+  onRef: (action: ChatRefAction) => void;
+  onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const isGroup = conversation.kind === "group";
   const other = otherMember(conversation, me);
@@ -48,6 +59,18 @@ export function ConversationView({
     () => allMembers.filter((m) => !conversation.members.includes(m.name)),
     [allMembers, conversation.members],
   );
+
+  const mentionSources = useMemo<ChatMentionSources>(() => ({
+    projectKey,
+    members: conversation.members,
+    onlineUsers,
+    issues,
+    meetings,
+    docs,
+    errors,
+    boards,
+    files,
+  }), [projectKey, conversation.members, onlineUsers, issues, meetings, docs, errors, boards, files]);
 
   const saveRename = async () => {
     const next = nameDraft.trim();
@@ -146,12 +169,15 @@ export function ConversationView({
             messages={messages}
             hasMore={hasMore}
             me={me}
+            base={base}
             showSender={isGroup}
-            placeholder={isGroup ? `Nhập tin nhắn tới nhóm ${title}…` : `Nhắn tin cho ${other}…`}
-            renderText={(body) => renderMentions(body, me)}
+            placeholder={isGroup ? `Nhắn nhóm ${title}… (gõ @ nhắc người/lịch họp/tab, Ctrl+V dán ảnh)` : `Nhắn ${other}… (gõ @ nhắc lịch họp/việc, Ctrl+V dán ảnh)`}
+            sources={mentionSources}
+            onRef={onRef}
             onLoadMore={onLoadMore}
             onSend={onSend}
             onDelete={onDelete}
+            onFlash={onFlash}
           />
         </div>
 

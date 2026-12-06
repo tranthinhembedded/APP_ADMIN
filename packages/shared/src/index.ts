@@ -118,16 +118,39 @@ export interface GoogleClientConfig { clientId: string; clientSecret: string }
 // ---- Chat: kênh chung của từng dự án ----
 export const CHAT_MAX_LEN = 4000; // ký tự mỗi tin
 export const CHAT_PAGE = 50; // số tin mỗi lần tải
+export const CHAT_MAX_ATTACHMENTS = 8;
+export const CHAT_FILE_MAX_MB = 50;
+export const CHAT_MIME_HEADER = "x-file-mime";
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  isImage: boolean;
+}
+export const CHAT_REF_RE = /@\[([^\]\r\n]{1,160})\]\((meet|issue|doc|err|wb|file|tab):([a-zA-Z0-9_-]{1,40})\)/g;
+export function stripChatTokens(text: string): string {
+  return text.replace(CHAT_REF_RE, "@$1");
+}
+export function chatSnippet(body: string, attachments?: ChatAttachment[] | null): string {
+  const clean = stripChatTokens(body).replace(/\s+/g, " ").trim();
+  if (clean) return clean.slice(0, 140);
+  const first = attachments?.[0];
+  if (!first) return "";
+  const more = (attachments?.length ?? 0) > 1 ? ` (+${attachments!.length - 1})` : "";
+  return `${first.isImage ? "[Ảnh]" : "[Tệp]"} ${first.name}${more}`.slice(0, 140);
+}
 export interface ChatMessage {
   id: number; // tăng dần theo thời gian gửi
   projectId: number;
   sender: string;
   body: string;
+  attachments: ChatAttachment[];
   replyToId: number | null; // trả lời tin nào
   reply: { sender: string; body: string } | null; // trích tin được trả lời (140 ký tự đầu); null khi không trả lời hoặc tin gốc đã xóa
   createdAt: string;
 }
-export interface NewChatMessage { body: string; replyToId?: number | null }
+export interface NewChatMessage { body: string; replyToId?: number | null; attachments?: ChatAttachment[] }
 
 // ---- Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án ----
 // Chưa có đăng nhập: người dùng nhận biết qua tên gửi kèm (USER_HEADER), nên "riêng tư" chỉ ở mức app,

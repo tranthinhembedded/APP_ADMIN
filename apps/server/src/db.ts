@@ -259,6 +259,19 @@ const MIGRATIONS: string[] = [
   ALTER TABLE projects ADD COLUMN parent_id INT REFERENCES projects(id) ON DELETE CASCADE;
   CREATE INDEX projects_parent ON projects(parent_id);
   `,
+  // 15: ảnh và tệp đính kèm trong tin nhắn chat
+  `
+  CREATE TABLE chat_uploads (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    mime       TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size       INT  NOT NULL,
+    stored     TEXT NOT NULL,
+    uploader   TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  ALTER TABLE chat_messages ADD COLUMN attachments JSONB NOT NULL DEFAULT '[]';
+  `,
 ];
 
 export type Db = PGlite;

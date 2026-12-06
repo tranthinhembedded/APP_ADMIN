@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_MAX_LEN, CHAT_PAGE, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
   MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
   type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
@@ -24,7 +24,7 @@ import {
 import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
-import { addMessage, deleteMessage, getMessage, listMessages } from "./chat.js";
+import { addChatUpload, addMessage, deleteMessage, getChatUpload, getMessage, isChatImageMime, listMessages, resolveChatAttachments } from "./chat.js";
 import {
   addConversationMessage, addMembers, createGroup, deleteMember, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
   listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, touchMember, unknownMembers,
@@ -969,6 +969,50 @@ app.post("/api/google/disconnect", async (req, reply) => {
 
 // ---- chat ----
 // Không ghi nhật ký hoạt động cho tin nhắn để nhật ký khỏi bị ngập.
+app.post("/api/chat/files", async (req, reply) => {
+  let name = "";
+  try { name = decodeURIComponent(String(req.headers[FILE_NAME_HEADER] ?? "")).trim(); } catch { /* tên hỏng */ }
+  if (!name) name = `tep_${stamp()}`;
+  const rawMime = String(req.headers[CHAT_MIME_HEADER] ?? "application/octet-stream").trim().slice(0, 120);
+  const mime = /^[a-z0-9.+-]+\/[a-z0-9.+_-]+$/i.test(rawMime.split(";")[0].trim())
+    ? rawMime.split(";")[0].trim().toLowerCase()
+    : "application/octet-stream";
+  const id = `${stamp()}_${Math.random().toString(36).slice(2, 8)}`;
+  const rel = join("_CHAT", `${id}_${safeName(name)}`);
+  const full = join(FILES_DIR, rel);
+  mkdirSync(dirname(full), { recursive: true });
+  const max = CHAT_FILE_MAX_MB * 1024 * 1024;
+  let size = 0;
+  const counter = new Transform({
+    transform(chunk: Buffer, _e, cb) { size += chunk.length; cb(size > max ? new Error(`Tệp quá ${CHAT_FILE_MAX_MB} MB`) : null, chunk); },
+  });
+  try {
+    await pipeline(req.body as Readable, counter, createWriteStream(full + ".tmp"));
+    renameSync(full + ".tmp", full);
+  } catch (e) {
+    try { unlinkSync(full + ".tmp"); } catch { /* đã xóa */ }
+    const code = (e as NodeJS.ErrnoException).code;
+    return reply.code(code ? 500 : 413).send({ error: code ? `Không ghi được vào ${FILES_DIR} (${code})` : (e as Error).message });
+  }
+  const att = await addChatUpload(db, id, name.slice(0, 180), mime, size, rel, actorOf(req));
+  changed();
+  return reply.code(201).send(att);
+});
+
+app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/chat/files/:id", async (req, reply) => {
+  const id = String(req.params.id ?? "").trim();
+  if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) return reply.code(400).send({ error: "Mã tệp không hợp lệ" });
+  const f = await getChatUpload(db, id);
+  const full = f && join(FILES_DIR, f.stored);
+  if (!f || !full || !existsSync(full)) return reply.code(404).send({ error: "Không thấy tệp trên trạm chủ" });
+  const inline = isChatImageMime(f.mime) && req.query.download !== "1";
+  reply.header("content-type", inline ? f.mime : "application/octet-stream");
+  reply.header("content-length", statSync(full).size);
+  reply.header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.name)}`);
+  if (inline) reply.header("cache-control", "private, max-age=86400");
+  return reply.send(createReadStream(full));
+});
+
 app.get<{ Params: { key: string }; Querystring: { before?: string; limit?: string } }>("/api/projects/:key/messages", async (req) => {
   const before = Number(req.query.before);
   return listMessages(db, req.params.key, Number.isInteger(before) && before > 0 ? before : null, Number(req.query.limit ?? CHAT_PAGE) || CHAT_PAGE);
@@ -976,21 +1020,23 @@ app.get<{ Params: { key: string }; Querystring: { before?: string; limit?: strin
 
 app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/messages", async (req, reply) => {
   const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
-  if (!body) return reply.code(400).send({ error: "Tin nhắn trống" });
   if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Tin nhắn quá ${CHAT_MAX_LEN} ký tự` });
+  const attachments = await resolveChatAttachments(db, req.body?.attachments);
+  if (!body && !attachments.length) return reply.code(400).send({ error: "Tin nhắn trống" });
   const pid = await projectId(db, req.params.key);
   if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
   const replyToId = req.body?.replyToId == null ? null : Number(req.body.replyToId);
   if (replyToId != null && (await getMessage(db, replyToId))?.projectId !== pid) {
     return reply.code(400).send({ error: "Tin được trả lời không có hoặc đã bị xóa" });
   }
-  const message = await addMessage(db, pid, actorOf(req), body, replyToId);
+  const message = await addMessage(db, pid, actorOf(req), body, replyToId, attachments);
   changed();
   broadcast({ type: "chat.added", message });
-  const mentioned = findMentions(body, await memberNames());
+  const mentioned = body ? findMentions(body, await memberNames()) : [];
   if (mentioned.length) {
+    const preview = chatSnippet(body, attachments);
     await notify(mentioned, {
-      kind: "mention", title: message.sender, body: `nhắc bạn trong chat ${req.params.key}: ${body}`, actor: message.sender, projectId: pid,
+      kind: "mention", title: message.sender, body: `nhắc bạn trong chat ${req.params.key}: ${preview}`, actor: message.sender, projectId: pid,
       link: { projectKey: req.params.key, messageId: message.id, view: "chat" },
     });
   }
@@ -1138,14 +1184,15 @@ app.post<{ Params: { id: string }; Body: NewChatMessage }>("/api/conversations/:
   const r = await myConversation(req);
   if (!r.ok) return reply.code(r.code).send({ error: r.error });
   const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
-  if (!body) return reply.code(400).send({ error: "Tin nhắn trống" });
   if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Tin nhắn quá ${CHAT_MAX_LEN} ký tự` });
+  const attachments = await resolveChatAttachments(db, req.body?.attachments);
+  if (!body && !attachments.length) return reply.code(400).send({ error: "Tin nhắn trống" });
   const replyToId = req.body?.replyToId == null ? null : Number(req.body.replyToId);
   if (replyToId != null && (await getConversationMessage(db, replyToId))?.conversationId !== r.conv.id) {
     return reply.code(400).send({ error: "Tin được trả lời không có hoặc đã bị xóa" });
   }
   const me = actorOf(req);
-  const message = await addConversationMessage(db, r.conv.id, me, body, replyToId);
+  const message = await addConversationMessage(db, r.conv.id, me, body, replyToId, attachments);
   await markRead(db, r.conv.id, me, message.id); // tin mình gửi coi như đã đọc
   changed();
   // Nếu là tin nhắn đầu tiên trong cuộc trò chuyện, đẩy kèm conversation.upserted (lastMessage: null)
@@ -1154,13 +1201,14 @@ app.post<{ Params: { id: string }; Body: NewChatMessage }>("/api/conversations/:
   sendTo(r.conv.members, { type: "dm.added", message });
   // Nhóm: người được @tên nhận "nhắc tên", người khác nhận "tin nhắn" (gộp theo cuộc trò chuyện).
   const others = r.conv.members.filter((m) => m !== me);
-  const mentioned = r.conv.kind === "group" ? findMentions(body, others) : [];
+  const mentioned = r.conv.kind === "group" && body ? findMentions(body, others) : [];
+  const preview = chatSnippet(body, attachments);
   const link = { conversationId: r.conv.id, messageId: message.id, view: "chat" as const };
   if (mentioned.length) {
-    await notify(mentioned, { kind: "mention", title: me, body: `nhắc bạn trong ${r.conv.name}: ${body}`, actor: me, link });
+    await notify(mentioned, { kind: "mention", title: me, body: `nhắc bạn trong ${r.conv.name}: ${preview}`, actor: me, link });
   }
   await notify(others.filter((m) => !mentioned.includes(m)), {
-    kind: "chat", title: r.conv.kind === "group" ? r.conv.name : me, body: r.conv.kind === "group" ? `${me}: ${body}` : body,
+    kind: "chat", title: r.conv.kind === "group" ? r.conv.name : me, body: r.conv.kind === "group" ? `${me}: ${preview}` : preview,
     actor: me, link, groupKey: `conv:${r.conv.id}`,
   });
   return reply.code(201).send(message);

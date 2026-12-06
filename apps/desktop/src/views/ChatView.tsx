@@ -1,66 +1,368 @@
-// Chat kênh chung của dự án — bố cục kiểu Zalo (người khác trái, mình phải) trong hệ màu Obsidian Violet Neon.
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CHAT_MAX_LEN, STATUS_LABEL, type ChatMessage, type Issue, type Member, type Project } from "@app/shared";
-import { IconChat, IconClose, IconReply, IconSend, IconTrash, IconUserPlus, IconUsers } from "../icons";
-import { STATUS_PILL, avatarStyle, dayLabel, fmtTime, initials } from "../ui";
+// Chat kênh chung của dự án và khung ChatThread dùng chung (dự án / nhóm / cá nhân)
+// Hỗ trợ paste ảnh, đính kèm tệp, xem ảnh phóng to, và @ mention người + lịch họp + việc/tài liệu/lỗi/tab chức năng.
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import {
+  CHAT_FILE_MAX_MB, CHAT_MAX_ATTACHMENTS, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_REF_RE, FILE_NAME_HEADER,
+  STATUS_LABEL, USER_HEADER, chatSnippet, stripChatTokens,
+  type BoardInfo, type ChatAttachment, type ChatMessage, type Doc, type ErrorLog, type FileInfo, type Issue, type Meeting, type Member, type Project,
+} from "@app/shared";
+import { downloadFromUrl } from "../downloads";
+import {
+  IconActivity, IconAt, IconBoard, IconChat, IconClose, IconCode, IconDocs, IconDownload, IconErrors,
+  IconExternal, IconFiles, IconFileText, IconImage, IconMail, IconMeetings, IconPaperclip, IconReply,
+  IconSend, IconTimeline, IconTrash, IconUserPlus, IconUsers, IconVideo, IconWhiteboard,
+} from "../icons";
+import { STATUS_PILL, avatarStyle, dayLabel, fmtDateTime, fmtTime, initials } from "../ui";
 
 /** Kiểu tin tối thiểu dùng chung giữa chat dự án và trò chuyện nhóm/cá nhân. */
 export type ThreadMessage = Omit<ChatMessage, "projectId">;
+
+export type ChatNavTab =
+  | "board" | "timeline" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
+
+export type ChatRefAction =
+  | { kind: "issue"; id: number }
+  | { kind: "meeting"; id: number }
+  | { kind: "doc"; id: number }
+  | { kind: "error"; id: number }
+  | { kind: "whiteboard"; id?: number }
+  | { kind: "file"; id?: number }
+  | { kind: "tab"; tab: ChatNavTab }
+  | { kind: "url"; url: string };
+
+export interface ChatMentionSources {
+  projectKey?: string;
+  members: string[];
+  onlineUsers: Set<string>;
+  issues: Issue[];
+  meetings: Meeting[];
+  docs: Doc[];
+  errors: ErrorLog[];
+  boards: BoardInfo[];
+  files: FileInfo[];
+}
+
+const NAV_TABS: Array<{ id: ChatNavTab; label: string; desc: string }> = [
+  { id: "board", label: "Board", desc: "Bảng việc Kanban" },
+  { id: "timeline", label: "Timeline", desc: "Tiến độ công việc" },
+  { id: "meetings", label: "Lịch họp", desc: "Lịch họp & Google Meet" },
+  { id: "docs", label: "Tài liệu", desc: "Tài liệu dự án" },
+  { id: "errors", label: "Error log", desc: "Sổ ghi lỗi" },
+  { id: "whiteboard", label: "Bảng trắng", desc: "Sơ đồ & phác thảo" },
+  { id: "files", label: "File Drive", desc: "Kho tệp dự án" },
+  { id: "code", label: "Mã nguồn", desc: "Kho Git dự án" },
+  { id: "report", label: "Báo cáo", desc: "Báo cáo ngày / tuần / tháng" },
+  { id: "activity", label: "Nhật ký", desc: "Nhật ký hoạt động" },
+];
+
+const TAB_ICON: Record<ChatNavTab, ReactNode> = {
+  board: <IconBoard size={13} />,
+  timeline: <IconTimeline size={13} />,
+  code: <IconCode size={13} />,
+  docs: <IconDocs size={13} />,
+  whiteboard: <IconWhiteboard size={13} />,
+  files: <IconFiles size={13} />,
+  meetings: <IconMeetings size={13} />,
+  errors: <IconErrors size={13} />,
+  report: <IconMail size={13} />,
+  activity: <IconActivity size={13} />,
+};
+
+const norm = (s: string) =>
+  s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().trim();
+
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const fmtBytes = (n: number) =>
+  n < 1024 ? `${n} B`
+  : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`
+  : `${(n / (1024 * 1024)).toFixed(1)} MB`;
+
+const fileExt = (name: string) => {
+  const i = name.lastIndexOf(".");
+  if (i < 0 || i === name.length - 1) return "FILE";
+  return name.slice(i + 1, i + 6).toUpperCase();
+};
+
+export const chatFileUrl = (base: string, id: string, download = false) =>
+  `${base}/api/chat/files/${encodeURIComponent(id)}${download ? "?download=1" : ""}`;
+
+async function uploadChatFile(base: string, file: File, userName: string): Promise<ChatAttachment> {
+  if (file.size > CHAT_FILE_MAX_MB * 1024 * 1024) {
+    throw new Error(`Tệp "${file.name}" vượt quá ${CHAT_FILE_MAX_MB} MB`);
+  }
+  const r = await fetch(`${base}/api/chat/files`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      [FILE_NAME_HEADER]: encodeURIComponent(file.name || "tep-dinh-kem"),
+      [CHAT_MIME_HEADER]: file.type || "application/octet-stream",
+      ...(userName ? { [USER_HEADER]: encodeURIComponent(userName) } : {}),
+    },
+    body: file,
+  });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(data?.error ?? `Tải tệp thất bại (HTTP ${r.status})`);
+  return data as ChatAttachment;
+}
 
 /** Gom tin liên tiếp của cùng một người trong 5 phút để bớt lặp tên và avatar. */
 const sameGroup = (a: ThreadMessage | undefined, b: ThreadMessage | undefined) =>
   !!a && !!b && a.sender === b.sender && dayLabel(a.createdAt) === dayLabel(b.createdAt)
   && new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() < 5 * 60_000;
 
-/** Tô nổi @tên trong tin nhắn (dùng cho trò chuyện nhóm/cá nhân). */
-export function renderMentions(body: string, me: string): ReactNode[] {
-  const re = /@([\p{L}\d_]+)/gu;
+/** Tách và hiển thị @tên (kể cả tên nhiều từ) + URL thuần trong một đoạn văn bản thường. */
+function renderPlainSegment(
+  seg: string,
+  keyPrefix: string,
+  me: string,
+  sources: ChatMentionSources,
+  onRef: (action: ChatRefAction) => void,
+): ReactNode[] {
+  const parts: string[] = [];
+  if (sources.projectKey) {
+    parts.push(`\\b${escRe(sources.projectKey)}-E\\d+\\b`);
+    parts.push(`\\b${escRe(sources.projectKey)}-\\d+\\b`);
+  }
+  parts.push("https?:\\/\\/[^\\s<>()\"']+");
+  const sortedMembers = [...sources.members].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (sortedMembers.length) {
+    parts.push(`@(?:${sortedMembers.map(escRe).join("|")})(?![\\p{L}\\p{N}])`);
+  }
+  parts.push("@[\\p{L}\\d_]+");
+
+  const re = new RegExp(`(${parts.join("|")})`, "giu");
   const out: ReactNode[] = [];
   let last = 0;
-  for (const m of body.matchAll(re)) {
-    if (m.index > last) out.push(body.slice(last, m.index));
-    const isMe = me.toLowerCase().split(/\s+/).includes(m[1].toLowerCase());
-    out.push(<span key={m.index} className={`chat-mention ${isMe ? "chat-mention-me" : ""}`}>{m[0]}</span>);
-    last = m.index + m[0].length;
+  let idx = 0;
+  for (const m of seg.matchAll(re)) {
+    const pos = m.index ?? 0;
+    if (pos > last) out.push(seg.slice(last, pos));
+    const tok = m[0];
+    const k = `${keyPrefix}-${idx++}`;
+
+    if (/^https?:\/\//i.test(tok)) {
+      const cleaned = tok.replace(/[.,;:!?)]+$/, "");
+      const tail = tok.slice(cleaned.length);
+      out.push(
+        <button key={k} type="button" className="chat-link" title={cleaned} onClick={() => onRef({ kind: "url", url: cleaned })}>
+          {cleaned}
+        </button>,
+      );
+      if (tail) out.push(tail);
+    } else if (tok.startsWith("@")) {
+      const name = tok.slice(1);
+      const isMe = name.toLowerCase() === me.toLowerCase() || me.toLowerCase().split(/\s+/).includes(name.toLowerCase());
+      out.push(<span key={k} className={`chat-mention ${isMe ? "chat-mention-me" : ""}`}>{tok}</span>);
+    } else {
+      const up = tok.toUpperCase();
+      const err = sources.errors.find((e) => e.key.toUpperCase() === up);
+      if (err) {
+        out.push(
+          <button key={k} type="button" className="chat-ref-chip err" title={`Lỗi: ${err.title}`} onClick={() => onRef({ kind: "error", id: err.id })}>
+            <IconErrors size={12} /><span>{err.key}</span>
+          </button>,
+        );
+      } else {
+        const issue = sources.issues.find((i) => i.key.toUpperCase() === up);
+        if (issue) {
+          out.push(
+            <button key={k} type="button" className="chat-issue" title={issue.title} onClick={() => onRef({ kind: "issue", id: issue.id })}>
+              {issue.key}
+            </button>,
+          );
+        } else {
+          out.push(tok);
+        }
+      }
+    }
+    last = pos + tok.length;
   }
-  if (last < body.length) out.push(body.slice(last));
+  if (last < seg.length) out.push(seg.slice(last));
   return out;
 }
 
-/** Mã việc (VD: DSP-4) thành liên kết, @tên được tô nổi. */
-function renderBody(body: string, projectKey: string, issues: Issue[], me: string, onOpenIssue: (id: number) => void): ReactNode[] {
-  const re = new RegExp(`\\b(${projectKey}-\\d+)\\b|@([\\p{L}\\d_]+)`, "gu");
+/** Hiển thị tin nhắn giàu tương tác: @người, lịch họp (+ mở Meet), việc, tài liệu, lỗi, bảng trắng, file, tab. */
+export function renderRichBody(
+  body: string,
+  me: string,
+  sources: ChatMentionSources,
+  onRef: (action: ChatRefAction) => void,
+): ReactNode[] {
+  const re = new RegExp(CHAT_REF_RE.source, "g");
   const out: ReactNode[] = [];
   let last = 0;
+  let idx = 0;
   for (const m of body.matchAll(re)) {
-    if (m.index > last) out.push(body.slice(last, m.index));
-    const issue = m[1] ? issues.find((i) => i.key === m[1]) : undefined;
-    if (issue) {
-      out.push(<button key={m.index} className="chat-issue" title={issue.title} onClick={() => onOpenIssue(issue.id)}>{m[0]}</button>);
-    } else if (m[2]) {
-      const isMe = me.toLowerCase().split(/\s+/).includes(m[2].toLowerCase());
-      out.push(<span key={m.index} className={`chat-mention ${isMe ? "chat-mention-me" : ""}`}>{m[0]}</span>);
-    } else out.push(m[0]);
-    last = m.index + m[0].length;
+    const pos = m.index ?? 0;
+    if (pos > last) {
+      out.push(...renderPlainSegment(body.slice(last, pos), `p${idx++}`, me, sources, onRef));
+    }
+    const label = m[1];
+    const kind = m[2];
+    const refId = m[3];
+    const k = `r${idx++}`;
+
+    if (kind === "meet") {
+      const id = Number(refId);
+      const meet = sources.meetings.find((x) => x.id === id);
+      const timeStr = meet ? fmtDateTime(meet.startsAt) : "";
+      const hasUrl = !!meet?.meetUrl;
+      out.push(
+        <span key={k} className="chat-meet-wrap">
+          <button
+            type="button"
+            className="chat-ref-chip meet"
+            title={meet ? `Mở lịch họp: ${meet.title} (${timeStr})` : `Mở lịch họp: ${label}`}
+            onClick={() => onRef({ kind: "meeting", id })}
+          >
+            {meet?.mode === "meet" ? <IconVideo size={12} /> : <IconMeetings size={12} />}
+            <span className="chat-ref-lbl">{meet?.title ?? label}</span>
+            {timeStr && <span className="chat-ref-meta num">{timeStr}</span>}
+          </button>
+          {hasUrl && (
+            <button
+              type="button"
+              className="chat-meet-go"
+              title="Mở phòng Google Meet"
+              onClick={() => onRef({ kind: "url", url: meet!.meetUrl })}
+            >
+              <IconExternal size={11} />Meet
+            </button>
+          )}
+        </span>,
+      );
+    } else if (kind === "doc") {
+      const id = Number(refId);
+      const doc = sources.docs.find((x) => x.id === id);
+      out.push(
+        <button key={k} type="button" className="chat-ref-chip doc" title={`Mở tài liệu: ${doc?.title ?? label}`} onClick={() => onRef({ kind: "doc", id })}>
+          <IconDocs size={12} /><span className="chat-ref-lbl">{doc?.title ?? label}</span>
+        </button>,
+      );
+    } else if (kind === "err") {
+      const id = Number(refId);
+      const err = sources.errors.find((x) => x.id === id);
+      out.push(
+        <button key={k} type="button" className="chat-ref-chip err" title={`Mở lỗi: ${err?.title ?? label}`} onClick={() => onRef({ kind: "error", id })}>
+          <IconErrors size={12} /><span className="chat-ref-lbl">{err ? `${err.key} · ${err.title}` : label}</span>
+        </button>,
+      );
+    } else if (kind === "issue") {
+      const id = Number(refId);
+      const issue = sources.issues.find((x) => x.id === id);
+      out.push(
+        <button key={k} type="button" className="chat-issue" title={issue?.title ?? label} onClick={() => onRef({ kind: "issue", id })}>
+          {issue ? issue.key : label}
+        </button>,
+      );
+    } else if (kind === "wb") {
+      const id = Number(refId);
+      const wb = sources.boards.find((x) => x.id === id);
+      out.push(
+        <button key={k} type="button" className="chat-ref-chip wb" title={`Mở bảng trắng: ${wb?.title ?? label}`} onClick={() => onRef({ kind: "whiteboard", id })}>
+          <IconWhiteboard size={12} /><span className="chat-ref-lbl">{wb?.title ?? label}</span>
+        </button>,
+      );
+    } else if (kind === "file") {
+      const id = Number(refId);
+      const fi = sources.files.find((x) => x.id === id);
+      out.push(
+        <button key={k} type="button" className="chat-ref-chip file" title={`Mở kho file: ${fi?.name ?? label}`} onClick={() => onRef({ kind: "file", id })}>
+          <IconFiles size={12} /><span className="chat-ref-lbl">{fi?.name ?? label}</span>
+        </button>,
+      );
+    } else if (kind === "tab") {
+      const tab = NAV_TABS.find((t) => t.id === refId);
+      if (tab) {
+        out.push(
+          <button key={k} type="button" className="chat-ref-chip tab" title={`Chuyển tới tab ${tab.label}`} onClick={() => onRef({ kind: "tab", tab: tab.id })}>
+            {TAB_ICON[tab.id]}<span className="chat-ref-lbl">{tab.label}</span>
+          </button>,
+        );
+      } else {
+        out.push(label);
+      }
+    } else {
+      out.push(m[0]);
+    }
+    last = pos + m[0].length;
   }
-  if (last < body.length) out.push(body.slice(last));
+  if (last < body.length) {
+    out.push(...renderPlainSegment(body.slice(last), `p${idx++}`, me, sources, onRef));
+  }
   return out;
+}
+
+// ---- Mục gợi ý trong popup @ ----
+type PopCat = "all" | "member" | "meeting" | "issue" | "doc" | "error" | "other";
+interface MentionOption {
+  uid: string;
+  cat: Exclude<PopCat, "all">;
+  label: string;
+  sub?: string;
+  badge?: string;
+  insert: string;
+  icon: ReactNode;
+  search: string;
+}
+
+const POP_TABS: Array<{ id: PopCat; label: string }> = [
+  { id: "all", label: "Tất cả" },
+  { id: "member", label: "Người" },
+  { id: "meeting", label: "Lịch họp" },
+  { id: "issue", label: "Việc" },
+  { id: "doc", label: "Tài liệu" },
+  { id: "error", label: "Lỗi" },
+  { id: "other", label: "Tab & tệp" },
+];
+
+const cleanTokenLabel = (s: string) => s.replace(/[\[\]()\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+
+interface StagedAttachment {
+  localId: string;
+  name: string;
+  size: number;
+  isImage: boolean;
+  previewUrl?: string;
+  uploading: boolean;
+  att?: ChatAttachment;
 }
 
 /** Khung luồng tin nhắn + ô soạn tin dùng lại cho cả kênh dự án và trò chuyện nhóm/cá nhân. */
-export function ChatThread({ messages, hasMore, me, placeholder, showSender = true, renderText, onLoadMore, onSend, onDelete }: {
-  messages: ThreadMessage[]; hasMore: boolean; me: string; placeholder: string; showSender?: boolean;
-  renderText: (body: string) => ReactNode[];
-  onLoadMore: () => Promise<void>; onSend: (body: string, replyToId: number | null) => Promise<boolean>;
+export function ChatThread({
+  messages, hasMore, me, base, placeholder, showSender = true, sources, onRef, onLoadMore, onSend, onDelete, onFlash,
+}: {
+  messages: ThreadMessage[]; hasMore: boolean; me: string; base: string; placeholder: string; showSender?: boolean;
+  sources: ChatMentionSources;
+  onRef: (action: ChatRefAction) => void;
+  onLoadMore: () => Promise<void>;
+  onSend: (body: string, replyToId: number | null, attachments: ChatAttachment[]) => Promise<boolean>;
   onDelete: (id: number) => void;
+  onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState<ThreadMessage | null>(null);
+  const [staged, setStaged] = useState<StagedAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [loadingOld, setLoadingOld] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [lightbox, setLightbox] = useState<ChatAttachment | null>(null);
+
+  // @ mention / cross-tab autocomplete popup
+  const [pop, setPop] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [popCat, setPopCat] = useState<PopCat>("all");
+  const [popIdx, setPopIdx] = useState(0);
+
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const imgInput = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
+  const stagedRef = useRef<StagedAttachment[]>(staged);
+  stagedRef.current = staged;
+
   // Giữ vị trí cuộn: tin mới tới mà đang ở cuối thì cuộn theo; tải tin cũ thì giữ nguyên chỗ đang đọc.
   const atBottom = useRef(true);
   const oldHeight = useRef<number | null>(null);
@@ -73,11 +375,264 @@ export function ChatThread({ messages, hasMore, me, placeholder, showSender = tr
     else if (atBottom.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
   useEffect(() => { input.current?.focus(); }, []);
-  // Tin của chính mình thì luôn cuộn xuống.
   useEffect(() => {
     const m = messages.at(-1);
     if (m?.sender === me && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [lastId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Đóng lightbox bằng Esc
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setLightbox(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightbox]);
+
+  // Dọn ObjectURL khi gỡ component
+  useEffect(() => () => {
+    for (const s of stagedRef.current) if (s.previewUrl) URL.revokeObjectURL(s.previewUrl);
+  }, []);
+
+  // Danh sách toàn bộ mục có thể @ mention
+  const allOptions = useMemo<MentionOption[]>(() => {
+    const list: MentionOption[] = [];
+    for (const name of sources.members) {
+      if (!name) continue;
+      const isOn = name === me || sources.onlineUsers.has(name);
+      list.push({
+        uid: `mem:${name}`,
+        cat: "member",
+        label: name,
+        sub: isOn ? "Đang online" : "Thành viên",
+        insert: `@${name} `,
+        icon: (
+          <span className="chat-avwrap">
+            <span className="av xs" style={avatarStyle(name)}>{initials(name)}</span>
+            <i className={`chat-presence ${isOn ? "on" : ""}`} />
+          </span>
+        ),
+        search: norm(`nguoi ${name}`),
+      });
+    }
+    const sortedMeetings = [...sources.meetings].sort((a, b) => b.startsAt.localeCompare(a.startsAt));
+    for (const mt of sortedMeetings) {
+      const when = fmtDateTime(mt.startsAt);
+      const lbl = cleanTokenLabel(mt.title);
+      list.push({
+        uid: `meet:${mt.id}`,
+        cat: "meeting",
+        label: mt.title,
+        sub: `${when}${mt.mode === "meet" ? " · Google Meet" : mt.location ? ` · ${mt.location}` : " · Trực tiếp"}`,
+        badge: mt.meetUrl ? "Meet" : undefined,
+        insert: `@[${lbl}](meet:${mt.id}) `,
+        icon: mt.mode === "meet" ? <IconVideo size={14} /> : <IconMeetings size={14} />,
+        search: norm(`hop lich hop meet ${mt.title} ${mt.attendees} ${when}`),
+      });
+    }
+    for (const it of sources.issues) {
+      list.push({
+        uid: `issue:${it.id}`,
+        cat: "issue",
+        label: `${it.key} · ${it.title}`,
+        sub: `${STATUS_LABEL[it.status]}${it.assignee ? ` · ${it.assignee}` : ""}`,
+        insert: `${it.key} `,
+        icon: <IconBoard size={14} />,
+        search: norm(`viec board ${it.key} ${it.title} ${it.assignee ?? ""} ${it.tag ?? ""}`),
+      });
+    }
+    for (const d of sources.docs) {
+      const lbl = cleanTokenLabel(d.title);
+      list.push({
+        uid: `doc:${d.id}`,
+        cat: "doc",
+        label: d.title,
+        sub: `Tài liệu · ${d.updatedBy || "Nhóm"}`,
+        insert: `@[${lbl}](doc:${d.id}) `,
+        icon: <IconDocs size={14} />,
+        search: norm(`tai lieu doc ${d.title}`),
+      });
+    }
+    for (const er of sources.errors) {
+      list.push({
+        uid: `err:${er.id}`,
+        cat: "error",
+        label: `${er.key} · ${er.title}`,
+        sub: er.status === "open" ? "Đang mở" : "Đã xử lý",
+        insert: `${er.key} `,
+        icon: <IconErrors size={14} />,
+        search: norm(`loi error ${er.key} ${er.title}`),
+      });
+    }
+    for (const b of sources.boards) {
+      const lbl = cleanTokenLabel(b.title);
+      list.push({
+        uid: `wb:${b.id}`,
+        cat: "other",
+        label: b.title,
+        sub: "Bảng trắng",
+        insert: `@[${lbl}](wb:${b.id}) `,
+        icon: <IconWhiteboard size={14} />,
+        search: norm(`bang trang whiteboard ${b.title}`),
+      });
+    }
+    for (const f of sources.files) {
+      const lbl = cleanTokenLabel(f.name);
+      list.push({
+        uid: `file:${f.id}`,
+        cat: "other",
+        label: f.name,
+        sub: `File Drive · ${fmtBytes(f.size)}`,
+        insert: `@[${lbl}](file:${f.id}) `,
+        icon: <IconFiles size={14} />,
+        search: norm(`file tep drive ${f.name}`),
+      });
+    }
+    for (const t of NAV_TABS) {
+      list.push({
+        uid: `tab:${t.id}`,
+        cat: "other",
+        label: t.label,
+        sub: `Tab · ${t.desc}`,
+        insert: `@[${t.label}](tab:${t.id}) `,
+        icon: TAB_ICON[t.id],
+        search: norm(`tab ${t.id} ${t.label} ${t.desc}`),
+      });
+    }
+    return list;
+  }, [sources, me]);
+
+  const popOptions = useMemo(() => {
+    if (!pop) return [];
+    const q = norm(pop.query);
+    const filtered = allOptions.filter((o) => {
+      if (popCat !== "all" && o.cat !== popCat) return false;
+      if (!q) return true;
+      return o.search.includes(q);
+    });
+    if (popCat === "all" && !q) {
+      // Hiện nhanh mỗi nhóm vài mục tiêu biểu (Người, Lịch họp, Việc, Tài liệu, Tab)
+      const pick = (cat: MentionOption["cat"], max: number) => filtered.filter((x) => x.cat === cat).slice(0, max);
+      return [...pick("member", 4), ...pick("meeting", 3), ...pick("issue", 3), ...pick("doc", 2), ...pick("error", 2), ...pick("other", 4)];
+    }
+    return filtered.slice(0, 14);
+  }, [pop, popCat, allOptions]);
+
+  useEffect(() => { setPopIdx(0); }, [pop?.query, popCat]);
+
+  const updateMentionTrigger = (val: string, caret: number) => {
+    const before = val.slice(0, caret);
+    const m = before.match(/(?:^|[\s(])@([^\r\n@]{0,36})$/);
+    if (m) {
+      const start = caret - m[1].length - 1;
+      setPop({ start, end: caret, query: m[1] });
+    } else {
+      setPop(null);
+    }
+  };
+
+  const applyMention = (opt: MentionOption) => {
+    if (!pop) return;
+    const next = text.slice(0, pop.start) + opt.insert + text.slice(pop.end);
+    const nextCaret = pop.start + opt.insert.length;
+    setText(next);
+    setPop(null);
+    setPopCat("all");
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
+  const triggerAtButton = () => {
+    const el = input.current;
+    const pos = el ? (el.selectionStart ?? text.length) : text.length;
+    const needSpace = pos > 0 && !/[\s(]$/.test(text.slice(0, pos));
+    const ins = needSpace ? " @" : "@";
+    const next = text.slice(0, pos) + ins + text.slice(pos);
+    const nextPos = pos + ins.length;
+    setText(next);
+    setPopCat("all");
+    setPop({ start: nextPos - 1, end: nextPos, query: "" });
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextPos, nextPos);
+      }
+    });
+  };
+
+  const addFiles = async (rawFiles: File[]) => {
+    if (!rawFiles.length) return;
+    const avail = CHAT_MAX_ATTACHMENTS - stagedRef.current.length;
+    if (avail <= 0) {
+      onFlash?.(`Mỗi tin nhắn đính kèm tối đa ${CHAT_MAX_ATTACHMENTS} tệp`);
+      return;
+    }
+    const batch = rawFiles.slice(0, avail);
+    if (rawFiles.length > avail) onFlash?.(`Chỉ lấy ${avail} tệp đầu (tối đa ${CHAT_MAX_ATTACHMENTS} tệp/tin)`);
+
+    for (const orig of batch) {
+      // Ảnh dán từ clipboard hay không có tên hoặc trùng "image.png" → đặt tên gọn có giờ.
+      let file = orig;
+      if (!file.name || file.name === "image.png") {
+        const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "") || "png";
+        const now = new Date();
+        const hhmmss = `${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
+        file = new File([orig], `anh-${hhmmss}.${ext}`, { type: orig.type || "image/png" });
+      }
+      const isImage = /^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type);
+      const localId = `st-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
+      setStaged((l) => [...l, { localId, name: file.name, size: file.size, isImage, previewUrl, uploading: true }]);
+      try {
+        const att = await uploadChatFile(base, file, me);
+        setStaged((l) => l.map((x) => (x.localId === localId ? { ...x, uploading: false, att, isImage: att.isImage, size: att.size, name: att.name } : x)));
+      } catch (e) {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        setStaged((l) => l.filter((x) => x.localId !== localId));
+        onFlash?.((e as Error).message);
+      }
+    }
+  };
+
+  const removeStaged = (localId: string) => {
+    setStaged((l) => {
+      const target = l.find((x) => x.localId === localId);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return l.filter((x) => x.localId !== localId);
+    });
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const files: File[] = [];
+    if (dt.items?.length) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+    } else if (dt.files?.length) {
+      files.push(...Array.from(dt.files));
+    }
+    if (files.length) {
+      e.preventDefault();
+      void addFiles(files);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length) void addFiles(files);
+  };
 
   const loadOld = async () => {
     if (loadingOld || !box.current) return;
@@ -85,19 +640,55 @@ export function ChatThread({ messages, hasMore, me, placeholder, showSender = tr
     oldHeight.current = box.current.scrollHeight;
     try { await onLoadMore(); } finally { setLoadingOld(false); }
   };
+
+  const uploadingAny = staged.some((s) => s.uploading);
+  const readyAtts = staged.map((s) => s.att).filter((x): x is ChatAttachment => !!x);
+  const canSend = (!!text.trim() || readyAtts.length > 0) && !sending && !uploadingAny && text.trim().length <= CHAT_MAX_LEN;
+
   const send = async () => {
-    const body = text.trim();
-    if (!body || sending || body.length > CHAT_MAX_LEN) return;
+    if (!canSend) return;
     setSending(true);
     atBottom.current = true;
-    if (await onSend(body, replyTo?.id ?? null)) { setText(""); setReplyTo(null); }
+    const body = text.trim();
+    const ok = await onSend(body, replyTo?.id ?? null, readyAtts);
+    if (ok) {
+      for (const s of staged) if (s.previewUrl) URL.revokeObjectURL(s.previewUrl);
+      setText("");
+      setReplyTo(null);
+      setStaged([]);
+      setPop(null);
+    }
     setSending(false);
     input.current?.focus();
   };
   const tooLong = text.trim().length > CHAT_MAX_LEN;
 
   return (
-    <>
+    <div
+      className={`chat-thread-wrap ${dragOver ? "drop-on" : ""}`}
+      onDragEnter={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+          dragDepth.current++;
+          setDragOver(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragOver(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {dragOver && (
+        <div className="chat-drop-mask">
+          <IconPaperclip size={24} />
+          <span>Thả ảnh hoặc tệp vào đây để gửi</span>
+        </div>
+      )}
+
       <div ref={box} className="chat-list"
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -118,6 +709,9 @@ export function ChatThread({ messages, hasMore, me, placeholder, showSender = tr
           const lastInGroup = !next || !sameGroup(m, next);
           const mine = m.sender === me;
           const confirming = confirmId === m.id;
+          const atts = m.attachments ?? [];
+          const imgs = atts.filter((a) => a.isImage);
+          const docsAtt = atts.filter((a) => !a.isImage);
           return (
             <Fragment key={m.id}>
               {newDay && <div className="chat-day"><span>{dayLabel(m.createdAt)}</span></div>}
@@ -133,12 +727,56 @@ export function ChatThread({ messages, hasMore, me, placeholder, showSender = tr
                     <div className="chat-quote">
                       <IconReply size={12} />
                       <b>{m.reply.sender}</b>
-                      <span className="ell">{m.reply.body}</span>
+                      <span className="ell">{stripChatTokens(m.reply.body)}</span>
                     </div>
                   )}
-                  <div className="chat-body">
-                    {renderText(m.body)}
-                  </div>
+                  {m.body && (
+                    <div className="chat-body">
+                      {renderRichBody(m.body, me, sources, onRef)}
+                    </div>
+                  )}
+                  {imgs.length > 0 && (
+                    <div className={`chat-imgs ${imgs.length > 1 ? "multi" : ""}`}>
+                      {imgs.map((img) => (
+                        <button
+                          key={img.id}
+                          type="button"
+                          className="chat-img-btn"
+                          title={`Xem ảnh ${img.name}`}
+                          onClick={() => setLightbox(img)}
+                        >
+                          <img
+                            src={chatFileUrl(base, img.id)}
+                            alt={img.name}
+                            loading="lazy"
+                            onLoad={() => { if (atBottom.current && box.current) box.current.scrollTop = box.current.scrollHeight; }}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {docsAtt.length > 0 && (
+                    <div className="chat-files">
+                      {docsAtt.map((f) => (
+                        <div key={f.id} className="chat-file-card">
+                          <span className="chat-file-ext">{fileExt(f.name)}</span>
+                          <div className="chat-file-meta">
+                            <div className="ell chat-file-name" title={f.name}>{f.name}</div>
+                            <div className="muted sm num">{fmtBytes(f.size)}</div>
+                          </div>
+                          <button
+                            type="button"
+                            className="xbtn chat-file-dl"
+                            title={`Tải ${f.name}`}
+                            aria-label={`Tải ${f.name}`}
+                            onClick={() => void downloadFromUrl(chatFileUrl(base, f.id, true), f.name, f.size)}
+                          >
+                            <IconDownload size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {lastInGroup && <div className="chat-time num">{fmtTime(m.createdAt)}</div>}
                 </div>
                 <div className="chat-act">
@@ -165,46 +803,216 @@ export function ChatThread({ messages, hasMore, me, placeholder, showSender = tr
           );
         })}
       </div>
+
       <div className="chat-compose">
+        {pop && (
+          <div className="chat-pop" role="listbox" aria-label="Gợi ý nhắc tên và liên kết">
+            <div className="chat-pop-tabs">
+              {POP_TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`chat-pop-tab ${popCat === t.id ? "on" : ""}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setPopCat(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="chat-pop-list">
+              {!popOptions.length ? (
+                <div className="chat-pop-empty">Không khớp mục nào</div>
+              ) : (
+                popOptions.map((opt, idx) => (
+                  <button
+                    key={opt.uid}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === popIdx}
+                    className={`chat-pop-item ${idx === popIdx ? "on" : ""}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setPopIdx(idx)}
+                    onClick={() => applyMention(opt)}
+                  >
+                    <span className={`chat-pop-ico cat-${opt.cat}`}>{opt.icon}</span>
+                    <span className="chat-pop-txt">
+                      <span className="ell chat-pop-lbl">{opt.label}</span>
+                      {opt.sub && <span className="ell chat-pop-sub">{opt.sub}</span>}
+                    </span>
+                    {opt.badge && <span className="chat-pop-badge">{opt.badge}</span>}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
         {replyTo && (
           <div className="chat-replybar">
             <IconReply size={13} />
-            <span className="grow ell">Đang trả lời <b>{replyTo.sender}</b>: {replyTo.body}</span>
+            <span className="grow ell">Đang trả lời <b>{replyTo.sender}</b>: {chatSnippet(replyTo.body, replyTo.attachments)}</span>
             <button className="xbtn" style={{ width: 24, height: 24 }} aria-label="Bỏ trả lời" onClick={() => setReplyTo(null)}>
               <IconClose size={13} />
             </button>
           </div>
         )}
+
+        {staged.length > 0 && (
+          <div className="chat-staged">
+            {staged.map((s) => (
+              <div key={s.localId} className={`chat-st-item ${s.isImage ? "img" : "file"} ${s.uploading ? "busy" : ""}`}>
+                {s.isImage && (s.previewUrl || s.att) ? (
+                  <img src={s.previewUrl ?? chatFileUrl(base, s.att!.id)} alt={s.name} />
+                ) : (
+                  <span className="chat-st-ico"><IconFileText size={15} /></span>
+                )}
+                <div className="chat-st-info">
+                  <div className="ell chat-st-name" title={s.name}>{s.name}</div>
+                  <div className="muted sm num">{s.uploading ? "Đang tải lên…" : fmtBytes(s.size)}</div>
+                </div>
+                <button type="button" className="xbtn chat-st-rm" aria-label={`Bỏ ${s.name}`} onClick={() => removeStaged(s.localId)}>
+                  <IconClose size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className={`chat-inputbox ${tooLong ? "err" : ""}`}>
-          <textarea ref={input} rows={1} value={text}
+          <div className="chat-tools">
+            <button
+              type="button"
+              className="xbtn chat-tbtn"
+              title="Đính kèm tệp"
+              aria-label="Đính kèm tệp"
+              onClick={() => fileInput.current?.click()}
+            >
+              <IconPaperclip size={15} />
+            </button>
+            <button
+              type="button"
+              className="xbtn chat-tbtn"
+              title="Gửi ảnh (hoặc Ctrl+V để dán ảnh)"
+              aria-label="Gửi ảnh"
+              onClick={() => imgInput.current?.click()}
+            >
+              <IconImage size={15} />
+            </button>
+            <button
+              type="button"
+              className={`xbtn chat-tbtn ${pop ? "on" : ""}`}
+              title="Nhắc người, lịch họp, việc, tài liệu, tab (@)"
+              aria-label="Nhắc bằng @"
+              onClick={triggerAtButton}
+            >
+              <IconAt size={15} />
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                const list = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                if (list.length) void addFiles(list);
+              }}
+            />
+            <input
+              ref={imgInput}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              hidden
+              onChange={(e) => {
+                const list = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                if (list.length) void addFiles(list);
+              }}
+            />
+          </div>
+          <textarea
+            ref={input}
+            rows={1}
+            value={text}
             placeholder={placeholder}
-            onChange={(e) => setText(e.target.value)}
+            onPaste={handlePaste}
+            onChange={(e) => {
+              setText(e.target.value);
+              updateMentionTrigger(e.target.value, e.target.selectionStart ?? e.target.value.length);
+            }}
+            onClick={(e) => updateMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
-              if (e.key === "Escape") setReplyTo(null);
-            }} />
-          <button className="btnp chat-send" disabled={!text.trim() || sending || tooLong} onClick={() => void send()}>
+              if (pop && popOptions.length > 0) {
+                if (e.key === "ArrowDown") { e.preventDefault(); setPopIdx((i) => (i + 1) % popOptions.length); return; }
+                if (e.key === "ArrowUp") { e.preventDefault(); setPopIdx((i) => (i - 1 + popOptions.length) % popOptions.length); return; }
+                if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  applyMention(popOptions[popIdx] ?? popOptions[0]);
+                  return;
+                }
+              }
+              if (e.key === "Escape") {
+                if (pop) { e.preventDefault(); setPop(null); return; }
+                setReplyTo(null);
+                return;
+              }
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <button className="btnp chat-send" disabled={!canSend} onClick={() => void send()}>
             <IconSend size={14} />Gửi
           </button>
         </div>
         {tooLong && <div className="chat-err num">Quá {CHAT_MAX_LEN} ký tự ({text.trim().length})</div>}
       </div>
-    </>
+
+      {lightbox && (
+        <div className="modal chat-lightbox" onMouseDown={(e) => e.target === e.currentTarget && setLightbox(null)}>
+          <div className="chat-lb-box" role="dialog" aria-modal="true" aria-label={lightbox.name}>
+            <div className="chat-lb-bar">
+              <span className="ell grow"><b>{lightbox.name}</b> <span className="muted sm num">· {fmtBytes(lightbox.size)}</span></span>
+              <button
+                type="button"
+                className="btn2"
+                onClick={() => void downloadFromUrl(chatFileUrl(base, lightbox.id, true), lightbox.name, lightbox.size)}
+              >
+                <IconDownload size={14} />Tải về
+              </button>
+              <button type="button" className="xbtn" aria-label="Đóng xem ảnh" onClick={() => setLightbox(null)}>
+                <IconClose size={16} />
+              </button>
+            </div>
+            <div className="chat-lb-imgwrap">
+              <img src={chatFileUrl(base, lightbox.id)} alt={lightbox.name} />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
 export function ChatView({
-  project, messages, hasMore, me, issues, allMembers, onlineUsers,
-  onLoadMore, onSend, onDelete, onOpenIssue, onAddMember, onRemoveMember, onCreateGroup, onStartDirect,
+  project, messages, hasMore, me, base, issues, meetings, docs, errors, boards, files, allMembers, onlineUsers,
+  onLoadMore, onSend, onDelete, onRef, onAddMember, onRemoveMember, onCreateGroup, onStartDirect, onFlash,
 }: {
-  project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; issues: Issue[];
+  project: Project; messages: ChatMessage[]; hasMore: boolean; me: string; base: string;
+  issues: Issue[]; meetings: Meeting[]; docs: Doc[]; errors: ErrorLog[]; boards: BoardInfo[]; files: FileInfo[];
   allMembers: Member[]; onlineUsers: Set<string>;
-  onLoadMore: () => Promise<void>; onSend: (body: string, replyToId: number | null) => Promise<boolean>;
-  onDelete: (id: number) => void; onOpenIssue: (id: number) => void;
+  onLoadMore: () => Promise<void>;
+  onSend: (body: string, replyToId: number | null, attachments: ChatAttachment[]) => Promise<boolean>;
+  onDelete: (id: number) => void;
+  onRef: (action: ChatRefAction) => void;
   onAddMember: (name: string) => Promise<string | null>;
   onRemoveMember: (name: string) => Promise<string | null>;
   onCreateGroup: () => void;
   onStartDirect: (person: string) => Promise<void>;
+  onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [memberDraft, setMemberDraft] = useState("");
@@ -226,6 +1034,18 @@ export function ChatView({
       return bo - ao || a.toLowerCase().localeCompare(b.toLowerCase());
     });
   }, [allMembers, me, onlineUsers]);
+
+  const mentionSources = useMemo<ChatMentionSources>(() => ({
+    projectKey: project.key,
+    members,
+    onlineUsers,
+    issues,
+    meetings,
+    docs,
+    errors,
+    boards,
+    files,
+  }), [project.key, members, onlineUsers, issues, meetings, docs, errors, boards, files]);
 
   const onlineCount = useMemo(
     () => members.filter((n) => n === me || onlineUsers.has(n)).length,
@@ -254,13 +1074,22 @@ export function ChatView({
   };
 
   const mentionedIssues = useMemo(() => {
-    const re = new RegExp(`\\b(${project.key}-\\d+)\\b`, "g");
+    const re = new RegExp(`\\b(${escRe(project.key)}-\\d+)\\b`, "g");
     const keys = new Set<string>();
     for (let i = messages.length - 1; i >= 0 && keys.size < 6; i--) {
       for (const m of messages[i].body.matchAll(re)) keys.add(m[1]);
     }
     return Array.from(keys).map((k) => issues.find((i) => i.key === k)).filter((x): x is Issue => !!x);
   }, [messages, issues, project.key]);
+
+  const mentionedMeetings = useMemo(() => {
+    const re = /@\[[^\]\r\n]+\]\(meet:(\d+)\)/g;
+    const ids = new Set<number>();
+    for (let i = messages.length - 1; i >= 0 && ids.size < 4; i--) {
+      for (const m of messages[i].body.matchAll(re)) ids.add(Number(m[1]));
+    }
+    return Array.from(ids).map((id) => meetings.find((x) => x.id === id)).filter((x): x is Meeting => !!x);
+  }, [messages, meetings]);
 
   return (
     <>
@@ -289,10 +1118,17 @@ export function ChatView({
             <span className="muted sm num">{members.length} thành viên</span>
           </div>
           <ChatThread
-            messages={messages} hasMore={hasMore} me={me}
-            placeholder={`Nhập tin nhắn tới nhóm ${project.key}…`}
-            renderText={(body) => renderBody(body, project.key, issues, me, onOpenIssue)}
-            onLoadMore={onLoadMore} onSend={onSend} onDelete={onDelete}
+            messages={messages}
+            hasMore={hasMore}
+            me={me}
+            base={base}
+            placeholder={`Nhắn nhóm ${project.key}… (gõ @ nhắc người/lịch họp/tab, Ctrl+V dán ảnh)`}
+            sources={mentionSources}
+            onRef={onRef}
+            onLoadMore={onLoadMore}
+            onSend={onSend}
+            onDelete={onDelete}
+            onFlash={onFlash}
           />
         </div>
 
@@ -388,12 +1224,37 @@ export function ChatView({
               })}
             </div>
           </div>
+          {mentionedMeetings.length > 0 && (
+            <div className="dcard">
+              <h4>Lịch họp được nhắc</h4>
+              <div className="chat-refs">
+                {mentionedMeetings.map((mt) => (
+                  <div key={mt.id} className="chat-refrow">
+                    <div className="row" style={{ gap: 6 }}>
+                      {mt.mode === "meet" ? <IconVideo size={13} /> : <IconMeetings size={13} />}
+                      <button type="button" className="ell grow chat-refbtn" onClick={() => onRef({ kind: "meeting", id: mt.id })}>
+                        {mt.title}
+                      </button>
+                    </div>
+                    <div className="row" style={{ marginTop: 4, gap: 6 }}>
+                      <span className="muted sm num grow">{fmtDateTime(mt.startsAt)}</span>
+                      {mt.meetUrl && (
+                        <button type="button" className="link sm" onClick={() => onRef({ kind: "url", url: mt.meetUrl })}>
+                          Vào Meet
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {mentionedIssues.length > 0 && (
             <div className="dcard">
               <h4>Việc được nhắc</h4>
               <div className="chat-refs">
                 {mentionedIssues.map((it) => (
-                  <button key={it.id} className="chat-refrow" onClick={() => onOpenIssue(it.id)}>
+                  <button key={it.id} className="chat-refrow" onClick={() => onRef({ kind: "issue", id: it.id })}>
                     <div className="row">
                       <span className="key">{it.key}</span>
                       <div className="grow" />
