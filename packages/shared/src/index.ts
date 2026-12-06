@@ -194,6 +194,7 @@ export interface Member {
   online: boolean;
   lastSeen: string; // ISO
   hasPin: boolean; // false = chưa đặt PIN, lần đăng nhập tới sẽ đặt
+  perms: Permission[]; // quyền trạm chủ đã tích cho người này
 }
 
 /** Tin trong cuộc trò chuyện: giống ChatMessage nhưng gắn với cuộc trò chuyện thay vì dự án. */
@@ -585,13 +586,51 @@ export type AuthFailReason =
   | "no_token" // 401: thiếu hoặc hết phiên, đăng nhập lại
   | "forbidden"; // 403: không có quyền (không thuộc dự án, không phải trạm chủ)
 /** Thân lỗi của mọi API khi bị chặn vì đăng nhập/quyền. */
-export interface AuthError { error: string; reason: AuthFailReason; triesLeft?: number; retryAfterSec?: number }
+export interface AuthError { error: string; reason: AuthFailReason; triesLeft?: number; retryAfterSec?: number; missing?: Permission }
 export interface AuthSession {
   token: string;
   name: string;
   isHost: boolean; // request đến từ chính máy trạm chủ
   createdAt: string; // ISO
+  perms: Permission[]; // quyền đang có; máy trạm chủ luôn đủ quyền
 }
+
+// ---- quyền theo từng người (áp cho mọi dự án người đó vào được) ----
+/** Quyền xem luôn có; dự án nào xem được do danh sách thành viên dự án quyết định. Quản lý thành viên, PIN, cập nhật app, Google chỉ làm trên máy trạm chủ. */
+export const PERMISSIONS = [
+  { key: "project.manage", group: "Dự án", label: "Tạo dự án, sửa thành viên dự án" },
+  { key: "project.delete", group: "Dự án", label: "Xóa dự án" },
+  { key: "issue.edit", group: "Công việc", label: "Tạo, sửa, phân công việc" },
+  { key: "issue.delete", group: "Công việc", label: "Xóa việc" },
+  { key: "doc.edit", group: "Tài liệu & Bảng trắng", label: "Tạo và sửa" },
+  { key: "doc.delete", group: "Tài liệu & Bảng trắng", label: "Xóa" },
+  { key: "error.edit", group: "Error log", label: "Ghi lỗi, đổi mức độ" },
+  { key: "file.upload", group: "File Drive", label: "Tải file lên" },
+  { key: "file.delete", group: "File Drive", label: "Xóa file" },
+  { key: "repo.pull", group: "Mã nguồn", label: "Pull" },
+  { key: "repo.push", group: "Mã nguồn", label: "Push, tạo kho" },
+  { key: "meeting.edit", group: "Lịch họp", label: "Tạo, sửa lịch họp và phòng Meet" },
+  { key: "report.send", group: "Báo cáo", label: "Soạn và gửi mail báo cáo" },
+  { key: "chat.group", group: "Chat", label: "Tạo nhóm chat" },
+] as const;
+export type Permission = (typeof PERMISSIONS)[number]["key"];
+export const ALL_PERMS: Permission[] = PERMISSIONS.map((p) => p.key);
+export const PERM_PRESETS: { key: "manager" | "engineer" | "viewer"; label: string; perms: Permission[] }[] = [
+  { key: "manager", label: "Quản lý", perms: ALL_PERMS },
+  { key: "engineer", label: "Kỹ sư", perms: ["issue.edit", "doc.edit", "error.edit", "file.upload", "repo.pull", "repo.push", "meeting.edit", "report.send", "chat.group"] },
+  { key: "viewer", label: "Chỉ xem", perms: ["repo.pull"] },
+];
+/** Tài khoản mới và tài khoản có sẵn lúc nâng cấp nhận quyền Kỹ sư (giữ khớp với DEFAULT của cột members.perms, migration 18). */
+export const DEFAULT_PERMS: Permission[] = PERM_PRESETS[1].perms;
+export const permLabel = (p: Permission) => {
+  const d = PERMISSIONS.find((x) => x.key === p);
+  return d ? `${d.group}: ${d.label}` : p;
+};
+/** Lọc danh sách quyền gửi lên: bỏ khóa lạ, bỏ trùng, giữ thứ tự chuẩn. */
+export const cleanPerms = (raw: unknown): Permission[] =>
+  Array.isArray(raw) ? ALL_PERMS.filter((p) => raw.includes(p)) : [];
+/** PUT /api/members/:name/perms (chỉ trạm chủ). */
+export interface PermsUpdate { perms: Permission[] }
 /** GET /api/auth/me: phiên hiện tại (không kèm token). */
 export type AuthMe = Omit<AuthSession, "token">;
 /** POST /api/auth/pin: đổi PIN của mình. Đổi xong các phiên khác của mình bị đăng xuất. */

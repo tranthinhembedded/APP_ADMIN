@@ -293,6 +293,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX auth_sessions_member ON auth_sessions(member_name);
   `,
+  // 18: quyền theo từng người. Mặc định = mẫu Kỹ sư (DEFAULT_PERMS trong packages/shared), áp luôn cho thành viên đã có
+  `
+  ALTER TABLE members ADD COLUMN perms TEXT[] NOT NULL
+    DEFAULT ARRAY['issue.edit','doc.edit','error.edit','file.upload','repo.pull','repo.push','meeting.edit','report.send','chat.group']::TEXT[];
+  `,
 ];
 
 export type Db = PGlite;

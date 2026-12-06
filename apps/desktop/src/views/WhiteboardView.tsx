@@ -10,7 +10,7 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI, LibraryItems } from "@excalidraw/excalidraw/types";
 import { BOARD_TITLE_MAX, type BoardElement, type BoardInfo, type Issue, type Project } from "@app/shared";
-import { createBoard, deleteBoard, patchBoard, type LinkState } from "../api";
+import { can, createBoard, deleteBoard, patchBoard, type LinkState } from "../api";
 import { BoardSync, userColor, type BoardFile } from "../board-sync";
 import { saveBlobDownload } from "../downloads";
 import {
@@ -299,6 +299,7 @@ export default function WhiteboardView({
               setNewTitle("");
             }}
             title="Thêm trang bảng trắng mới"
+            disabled={!can("doc.edit")}
           >
             <IconPlus size={13} />
             <span>Trang mới</span>
@@ -401,6 +402,7 @@ export default function WhiteboardView({
                         <button
                           className="wb-ico-btn bad"
                           title="Xóa trang"
+                          disabled={!can("doc.delete")}
                           aria-label={`Xóa ${b.title}`}
                           onClick={() => setConfirmDelId(isConfirming ? null : b.id)}
                         >
@@ -457,7 +459,7 @@ export default function WhiteboardView({
           <div className="wb-blank">
             <IconWhiteboard size={36} />
             <div className="wb-blank-title">Chọn hoặc tạo một trang bảng trắng</div>
-            <button className="btnp" onClick={() => setNewTitle("")}>
+            <button className="btnp" disabled={!can("doc.edit")} onClick={() => setNewTitle("")}>
               <IconPlus size={15} />Trang mới
             </button>
           </div>
@@ -869,6 +871,7 @@ function WhiteboardCanvas({
             initialData={initialData}
             theme="dark"
             langCode="vi-VN"
+            viewModeEnabled={!can("doc.edit")}
             isCollaborating
             aiEnabled={false}
             validateEmbeddable={false}

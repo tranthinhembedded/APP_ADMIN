@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { PIN_MAX, PIN_MIN, type AppUpdateInfo, type GmailAccount, type GoogleClientConfig, type GoogleStatus, type Member } from "@app/shared";
+import { DEFAULT_PERMS, PERMISSIONS, PERM_PRESETS, PIN_MAX, PIN_MIN, type Permission, type AppUpdateInfo, type GmailAccount, type GoogleClientConfig, type GoogleStatus, type Member } from "@app/shared";
 import type { AccountRow } from "../accounts";
-import { auth, broadcastUpdateNotice, getAutostart, inTauri, members as membersApi, setAutostart, uploadUpdatePackage } from "../api";
+import { auth, broadcastUpdateNotice, useCan, getAutostart, inTauri, members as membersApi, setAutostart, uploadUpdatePackage } from "../api";
 import { IconClose, IconKey, IconLock, IconLogOut, IconPlus, IconSettings, IconUpload } from "../icons";
 import { avatarStyle, initials } from "../ui";
 import { AccountsView } from "./AccountsView";
 
 export type SettingsTab = "general" | "security" | "accounts";
+
+const PERM_GROUPS = [...new Set(PERMISSIONS.map((p) => p.group))];
+const samePerms = (a: Permission[], b: Permission[]) => a.length === b.length && a.every((p) => b.includes(p));
+/** Tên mẫu nếu khớp (Quản lý / Kỹ sư / Chỉ xem), không thì "Tùy chỉnh n/N". */
+const permSummary = (perms: Permission[]) =>
+  PERM_PRESETS.find((x) => samePerms(perms, x.perms))?.label ?? `Tùy chỉnh ${perms.length}/${PERMISSIONS.length}`;
 
 function guessVersionFromName(name: string): string {
   const m = /(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)/.exec(name);
@@ -114,6 +120,10 @@ export function SettingsPanel({
   const [resetPinVal, setResetPinVal] = useState("");
   const [rmMember, setRmMember] = useState<string | null>(null);
   const [memBusy, setMemBusy] = useState(false);
+  const [addPreset, setAddPreset] = useState<string>("engineer");
+  const [permFor, setPermFor] = useState<string | null>(null); // đang tích quyền cho ai
+  const [permDraft, setPermDraft] = useState<Permission[]>([]);
+  const can = useCan();
   const fileInpRef = useRef<HTMLInputElement | null>(null);
   const onOpenAccountsRef = useRef(onOpenAccounts);
   onOpenAccountsRef.current = onOpenAccounts;
@@ -240,7 +250,7 @@ export function SettingsPanel({
     }
     setAddBusy(true);
     try {
-      await membersApi.add(base, clean, p || undefined);
+      await membersApi.add(base, clean, p || undefined, PERM_PRESETS.find((x) => x.key === addPreset)?.perms ?? DEFAULT_PERMS);
       setAddName(""); setAddPin("");
       await onRefreshMembers();
       onOk(p ? `Đã thêm ${clean} kèm mã PIN ban đầu` : `Đã thêm ${clean} (sẽ tự đặt PIN khi đăng nhập lần đầu)`);
@@ -264,6 +274,26 @@ export function SettingsPanel({
       setEditPinFor(null); setResetPinVal("");
       await onRefreshMembers();
       onOk(clearPin ? `Đã xóa PIN của ${memberName} (người này sẽ tự đặt PIN mới)` : `Đã đặt PIN mới cho ${memberName}`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const openPerms = (m: Member) => {
+    setPermFor(m.name); setPermDraft(m.perms ?? []); setEditPinFor(null); setRmMember(null);
+  };
+  const togglePerm = (p: Permission) =>
+    setPermDraft((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]));
+  const savePerms = async (memberName: string) => {
+    if (memBusy) return;
+    setMemBusy(true);
+    try {
+      await membersApi.setPerms(base, memberName, permDraft);
+      setPermFor(null);
+      await onRefreshMembers();
+      onOk(`Đã lưu quyền của ${memberName} (${permSummary(permDraft)})`);
     } catch (e) {
       onError((e as Error).message);
     } finally {
@@ -601,12 +631,28 @@ export function SettingsPanel({
                   </div>
                 </div>
 
+                {!isHost && (
+                  <div className="set-card pin-sec-card">
+                    <div className="set-lbl">
+                      <span>Quyền của bạn</span>
+                      <span className="set-sub">Trạm chủ cấp. Thiếu quyền thì nhờ trạm chủ tích thêm.</span>
+                    </div>
+                    <div className="perm-mine">
+                      {PERMISSIONS.map((x) => (
+                        <span key={x.key} className={`perm-chip ${can(x.key) ? "on" : ""}`}>
+                          {can(x.key) ? "✓" : "—"} {x.group}: {x.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {isHost && (
                   <div className="set-card pin-sec-card">
                     <div className="upd-hd">
                       <div className="set-lbl">
-                        <span>Thành viên & cấp PIN ({membersList.length})</span>
-                        <span className="set-sub">Chỉ máy trạm chủ mới được thêm, xóa thành viên và đặt lại PIN.</span>
+                        <span>Thành viên, PIN & quyền ({membersList.length})</span>
+                        <span className="set-sub">Chỉ máy trạm chủ mới được thêm, xóa thành viên, đặt lại PIN và tích quyền.</span>
                       </div>
                     </div>
 
@@ -631,6 +677,15 @@ export function SettingsPanel({
                         onChange={(e) => setAddPin(e.target.value.replace(/\D/g, "").slice(0, PIN_MAX))}
                         onKeyDown={(e) => { if (e.key === "Enter") void submitAddMember(); }}
                       />
+                      <select
+                        className="inp pin-add-role"
+                        aria-label="Quyền ban đầu"
+                        value={addPreset}
+                        disabled={!online || addBusy}
+                        onChange={(e) => setAddPreset(e.target.value)}
+                      >
+                        {PERM_PRESETS.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                      </select>
                       <button
                         type="button"
                         className="btnp"
@@ -647,8 +702,10 @@ export function SettingsPanel({
                         const isOn = isMe || m.online || onlineUsers.has(m.name);
                         const editing = editPinFor === m.name;
                         const confirmingRm = rmMember === m.name;
+                        const permOpen = permFor === m.name;
                         return (
-                          <div key={m.name} className="pin-mem-row">
+                          <div key={m.name} className={`pin-mem-item ${permOpen ? "open" : ""}`}>
+                          <div className="pin-mem-row">
                             <span className="chat-avwrap">
                               <span className="av sm" style={avatarStyle(m.name)}>{initials(m.name)}</span>
                               <i className={`chat-presence ${isOn ? "on" : ""}`} />
@@ -659,6 +716,7 @@ export function SettingsPanel({
                                 {m.hasPin
                                   ? <span className="pin-badge ok">Đã đặt PIN</span>
                                   : <span className="pin-badge warn">Chưa đặt PIN</span>}
+                                <span className="perm-badge">{permSummary(m.perms ?? [])}</span>
                               </div>
                             </div>
 
@@ -702,9 +760,18 @@ export function SettingsPanel({
                               <div className="row" style={{ gap: 6 }}>
                                 <button
                                   type="button"
+                                  className={`btn2 chat-xsbtn ${permOpen ? "on" : ""}`}
+                                  disabled={!online || memBusy}
+                                  aria-expanded={permOpen}
+                                  onClick={() => (permOpen ? setPermFor(null) : openPerms(m))}
+                                >
+                                  Quyền
+                                </button>
+                                <button
+                                  type="button"
                                   className="btn2 chat-xsbtn"
                                   disabled={!online}
-                                  onClick={() => { setEditPinFor(m.name); setResetPinVal(""); setRmMember(null); }}
+                                  onClick={() => { setEditPinFor(m.name); setResetPinVal(""); setRmMember(null); setPermFor(null); }}
                                 >
                                   {m.hasPin ? "Đặt lại PIN" : "Cấp PIN"}
                                 </button>
@@ -715,13 +782,58 @@ export function SettingsPanel({
                                     disabled={!online}
                                     aria-label={`Xóa thành viên ${m.name}`}
                                     title={`Xóa ${m.name} khỏi hệ thống`}
-                                    onClick={() => { setRmMember(m.name); setEditPinFor(null); }}
+                                    onClick={() => { setRmMember(m.name); setEditPinFor(null); setPermFor(null); }}
                                   >
                                     <IconClose size={13} />
                                   </button>
                                 )}
                               </div>
                             )}
+                          </div>
+                          {permOpen && (
+                            <div className="perm-panel" role="group" aria-label={`Quyền của ${m.name}`}>
+                              <div className="perm-presets">
+                                {PERM_PRESETS.map((x) => (
+                                  <button
+                                    key={x.key}
+                                    type="button"
+                                    className={`btn2 chat-xsbtn ${samePerms(permDraft, x.perms) ? "on" : ""}`}
+                                    disabled={memBusy}
+                                    onClick={() => setPermDraft([...x.perms])}
+                                  >
+                                    {x.label}
+                                  </button>
+                                ))}
+                                {isMe && isHost && <span className="muted sm">Trên máy trạm chủ bạn luôn đủ quyền</span>}
+                              </div>
+                              <div className="perm-grid">
+                                {PERM_GROUPS.map((g) => (
+                                  <div key={g} className="perm-group">
+                                    <div className="perm-gname">{g}</div>
+                                    {PERMISSIONS.filter((x) => x.group === g).map((x) => (
+                                      <label key={x.key} className="perm-check">
+                                        <input
+                                          type="checkbox"
+                                          checked={permDraft.includes(x.key)}
+                                          disabled={memBusy}
+                                          onChange={() => togglePerm(x.key)}
+                                        />
+                                        <span>{x.label}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="row perm-actions">
+                                <button type="button" className="btnp chat-xsbtn" disabled={memBusy || samePerms(permDraft, m.perms ?? [])} onClick={() => void savePerms(m.name)}>
+                                  Lưu quyền
+                                </button>
+                                <button type="button" className="btn2 chat-xsbtn" disabled={memBusy} onClick={() => setPermFor(null)}>
+                                  Hủy
+                                </button>
+                              </div>
+                            </div>
+                          )}
                           </div>
                         );
                       })}

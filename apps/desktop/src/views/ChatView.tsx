@@ -6,7 +6,7 @@ import {
   STATUS_LABEL, USER_HEADER, chatSnippet, stripChatTokens,
   type BoardInfo, type ChatAttachment, type ChatMessage, type Doc, type ErrorLog, type FileInfo, type Issue, type Meeting, type Member, type Project,
 } from "@app/shared";
-import { authHeaders, withToken } from "../api";
+import { authHeaders, can, withToken } from "../api";
 import { downloadFromUrl } from "../downloads";
 import {
   IconActivity, IconAt, IconBoard, IconChat, IconClose, IconCode, IconDocs, IconDownload, IconErrors,
@@ -1121,7 +1121,7 @@ export function ChatView({
             <IconUserPlus size={14} />Thêm thành viên
           </button>
         )}
-        <button className="btnp" onClick={onCreateGroup}>
+        <button className="btnp" disabled={!can("chat.group")} onClick={onCreateGroup}>
           <IconUsers size={14} />Tạo nhóm mới
         </button>
       </div>

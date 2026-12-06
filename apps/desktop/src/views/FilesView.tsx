@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { FILE_NAME_HEADER, MAX_FILE_MB, USER_HEADER, type FileInfo, type Project } from "@app/shared";
-import { authHeaders, withToken } from "../api";
+import { authHeaders, can, withToken } from "../api";
 import { downloadFromUrl } from "../downloads";
 import { IconClose, IconDownload, IconFiles, IconUpload } from "../icons";
 import { avatarStyle, fmtDateTime, initials } from "../ui";
@@ -52,7 +52,7 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
         <div><h2>File Drive</h2><div className="muted num">{files.length} file · {fmtSize(total)}</div></div>
         <div className="grow" />
         {isHost && <button className="btn2" onClick={onOpenFolder}><IconFiles size={15} />Mở thư mục</button>}
-        <button className="btnp" onClick={() => input.current?.click()}><IconUpload size={15} />Tải file lên</button>
+        <button className="btnp" disabled={!can("file.upload")} onClick={() => input.current?.click()}><IconUpload size={15} />Tải file lên</button>
         <input ref={input} type="file" multiple hidden onChange={(e) => { void uploadAll(e.target.files); e.target.value = ""; }} />
       </div>
       <div className={`tbl drop ${over ? "over" : ""}`}
@@ -88,7 +88,7 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
                       className="btn2"
                       onClick={() => void downloadFromUrl(withToken(`${base}/api/files/${f.id}/download`), f.name, f.size)}
                     ><IconDownload size={14} />Tải về</button>
-                    <button className="xbtn" onClick={() => canEdit() && setConfirmId(f.id)} aria-label="Xóa file"><IconClose size={14} /></button></>
+                    <button className="xbtn" disabled={!can("file.delete")} onClick={() => canEdit() && setConfirmId(f.id)} aria-label="Xóa file"><IconClose size={14} /></button></>
                 )}
               </div>
             </div>

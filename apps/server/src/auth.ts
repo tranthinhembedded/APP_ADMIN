@@ -2,7 +2,7 @@
 // Phiên giữ trong RAM (nhóm ít người, mỗi request tra không tốn DB) và ghi xuống auth_sessions
 // để server khởi động lại không bắt cả nhóm đăng nhập lại. pin_hash không bao giờ trả ra API.
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { PIN_LOCK_SEC, PIN_MAX_TRIES, SESSION_IDLE_DAYS } from "@app/shared";
+import { PIN_LOCK_SEC, PIN_MAX_TRIES, SESSION_IDLE_DAYS, cleanPerms, type Permission } from "@app/shared";
 import type { Db } from "./db.js";
 
 // ---------------- PIN ----------------
@@ -44,6 +44,17 @@ export async function createMember(db: Db, name: string, pinHash: string | null)
 
 export async function setPinHash(db: Db, name: string, pinHash: string | null): Promise<void> {
   await db.query(`UPDATE members SET pin_hash = $2 WHERE name = $1`, [name, pinHash]);
+}
+
+// ---------------- quyền ----------------
+/** Quyền trạm chủ đã tích cho người này; không có tài khoản = không quyền gì. */
+export async function memberPerms(db: Db, name: string): Promise<Permission[]> {
+  const r = (await db.query<{ perms: string[] | null }>(`SELECT perms FROM members WHERE name = $1`, [name])).rows[0];
+  return cleanPerms(r?.perms);
+}
+
+export async function setMemberPerms(db: Db, name: string, perms: Permission[]): Promise<void> {
+  await db.query(`UPDATE members SET perms = $2::TEXT[] WHERE name = $1`, [name, perms]);
 }
 
 // ---------------- phiên ----------------

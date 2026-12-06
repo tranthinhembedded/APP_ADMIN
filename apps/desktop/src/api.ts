@@ -1,12 +1,14 @@
 import {
   DEFAULT_PORT, FILE_NAME_HEADER, NOTIFICATION_PAGE, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER, USER_HEADER, TOKEN_HEADER, TOKEN_QUERY,
   type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type Member, type PinChange, type PinReset,
+  ALL_PERMS, type Permission,
   type AppUpdateInfo, type DailyTask, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type NotificationList, type ServerEvent, type UpdateStatus,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
+import { useSyncExternalStore } from "react";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
 
@@ -111,8 +113,11 @@ export const auth = {
 };
 export const members = {
   list: (base: string) => api<Member[]>(base, "/api/members"),
-  /** Chỉ trạm chủ. pin bỏ trống = người đó tự đặt ở lần đăng nhập đầu. */
-  add: (base: string, name: string, pin?: string) => api<Member>(base, "/api/members", { method: "POST", body: { name, pin } }),
+  /** Chỉ trạm chủ. pin bỏ trống = người đó tự đặt ở lần đăng nhập đầu. perms bỏ trống = quyền mặc định (Kỹ sư). */
+  add: (base: string, name: string, pin?: string, perms?: Permission[]) => api<Member>(base, "/api/members", { method: "POST", body: { name, pin, perms } }),
+  /** Chỉ trạm chủ: tích quyền cho một người. */
+  setPerms: (base: string, name: string, perms: Permission[]) =>
+    api<Member>(base, `/api/members/${encodeURIComponent(name)}/perms`, { method: "PUT", body: { perms } }),
   /** Chỉ trạm chủ. pin bỏ trống = xóa PIN để người đó tự đặt lại. */
   setPin: (base: string, name: string, body: PinReset) =>
     api<Member>(base, `/api/members/${encodeURIComponent(name)}/pin`, { method: "POST", body }),
@@ -338,3 +343,26 @@ export const daily = {
   carryOver: (base: string, fromDate: string, toDate: string) =>
     api<{ added: DailyTask[] }>(base, "/api/daily-tasks/carry-over", { method: "POST", body: { fromDate, toDate } }),
 };
+
+// ---- quyền của phiên đang đăng nhập (máy trạm chủ đủ quyền). Server vẫn kiểm lại từng API. ----
+let myPerms: Permission[] = [];
+let myHost = false;
+let permVer = 0;
+const permSubs = new Set<() => void>();
+export function setMySession(s: { perms?: Permission[]; isHost: boolean }) {
+  myPerms = s.isHost ? ALL_PERMS : (s.perms ?? []);
+  myHost = s.isHost;
+  permVer++;
+  permSubs.forEach((f) => f());
+}
+/** Có quyền này không (để làm mờ nút). */
+export const can = (p: Permission) => myHost || myPerms.includes(p);
+/** Dùng trong component: vẽ lại khi quyền đổi, trả về hàm can. */
+export function useCan(): (p: Permission) => boolean {
+  useSyncExternalStore((f) => { permSubs.add(f); return () => { permSubs.delete(f); }; }, () => permVer);
+  return can;
+}
+// Trạm chủ vừa tích lại quyền của mình: áp ngay, không cần đăng nhập lại.
+subscribeEvents((e) => {
+  if (e.type === "member.updated" && !myHost && e.member.name === apiUser) setMySession({ perms: e.member.perms, isHost: false });
+});

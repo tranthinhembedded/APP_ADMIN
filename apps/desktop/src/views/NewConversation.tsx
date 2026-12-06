@@ -1,5 +1,6 @@
 // Hộp thoại tạo cuộc trò chuyện mới (cá nhân 1-1 hoặc nhóm từ 2 người trở lên).
 import { useEffect, useMemo, useRef, useState } from "react";
+import { can } from "../api";
 import { CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, type Member, type NewConversation } from "@app/shared";
 import { IconCheck, IconClose, IconSearch, IconUserPlus, IconUsers } from "../icons";
 import { avatarStyle, initials } from "../ui";
@@ -121,6 +122,7 @@ export function NewConversationDialog({
           <button
             type="button"
             className={`conv-mode-tab ${isGroup ? "on" : ""}`}
+            disabled={!can("chat.group")}
             onClick={() => { setMode("group"); setErr(null); }}
           >
             <IconUsers size={13} />Tạo nhóm mới

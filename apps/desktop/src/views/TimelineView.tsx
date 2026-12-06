@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { STATUS_LABEL, type Issue, type Project } from "@app/shared";
 import { IconArrowLeft, IconArrowRight, IconPlus } from "../icons";
+import { can } from "../api";
 import { lateDays } from "../ui";
 
 type Scale = "week" | "twoweeks" | "month";
@@ -100,7 +101,7 @@ export function TimelineView({ project, issues, selected, onSelect, onCreate, de
           ))}
         </div>
         {viewSwitch}
-        <button className="btnp" onClick={onCreate}><IconPlus size={15} />Tạo việc</button>
+        <button className="btnp" disabled={!can("issue.edit")} onClick={onCreate}><IconPlus size={15} />Tạo việc</button>
       </div>
       <div className="split">
         <div className="gantt">

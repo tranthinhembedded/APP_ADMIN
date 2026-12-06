@@ -12,6 +12,7 @@ import {
   MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
   PIN_MAX, PIN_MIN, PIN_RE, TOKEN_HEADER, TOKEN_QUERY,
   type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type PinChange, type PinReset,
+  ALL_PERMS, cleanPerms, permLabel, type Permission, type PermsUpdate,
   type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
@@ -31,7 +32,7 @@ import {
   addConversationMessage, addMembers, createGroup, deleteMember, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
   listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, seenMember, touchMember, unknownMembers,
 } from "./conversations.js";
-import { PinGuard, Sessions, countMembers, createMember, findMemberAuth, hashPin, setPinHash, verifyPin } from "./auth.js";
+import { PinGuard, Sessions, countMembers, createMember, findMemberAuth, hashPin, memberPerms, setMemberPerms, setPinHash, verifyPin } from "./auth.js";
 import { Google, GoogleError, googleDirFor } from "./google.js";
 import { GitError, GitStore, cleanPath, gitVersion, httpBackend } from "./git.js";
 import {
@@ -151,6 +152,7 @@ const projectIdOfKey = (key: string) => {
 const clients = new Set<WebSocket>();
 const clientUser = new Map<WebSocket, string>(); // máy nào đang đăng nhập tên gì
 const clientToken = new Map<WebSocket, string>(); // để đóng đúng máy khi phiên bị thu hồi
+const clientHost = new Set<WebSocket>(); // kết nối mở từ chính máy trạm chủ (đủ quyền)
 const WS_UNAUTHORIZED = 4401;
 const send = (ws: WebSocket, ev: ServerEvent) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(ev));
 const sendWhere = (ev: ServerEvent, ok: (user: string) => boolean) => clientUser.forEach((u, ws) => { if (ok(u)) send(ws, ev); });
@@ -256,6 +258,48 @@ const ITEM_PROJECT_SQL: Record<string, string> = {
   repos: `SELECT project_id FROM repos WHERE id = $1`,
   messages: `SELECT project_id FROM chat_messages WHERE id = $1`,
 };
+// ---- quyền theo từng người: route ghi dữ liệu → quyền cần có. Máy trạm chủ luôn đủ quyền. ----
+// Tạo nhóm chat kiểm trong handler (chỉ khi kind = group); git kiểm trong gitHandler; bảng trắng WS kiểm trong onClientEvent.
+const ROUTE_PERM: Record<string, Permission> = {
+  "POST /api/projects": "project.manage",
+  "PATCH /api/projects/:key/members": "project.manage",
+  "DELETE /api/projects/:key": "project.delete",
+  "POST /api/projects/:key/issues": "issue.edit",
+  "PATCH /api/issues/:id": "issue.edit",
+  "DELETE /api/issues/:id": "issue.delete",
+  "POST /api/issues/:id/checklist": "issue.edit",
+  "PATCH /api/checklist/:id": "issue.edit",
+  "DELETE /api/checklist/:id": "issue.edit",
+  "POST /api/projects/:key/docs": "doc.edit",
+  "PATCH /api/docs/:id": "doc.edit",
+  "DELETE /api/docs/:id": "doc.delete",
+  "POST /api/projects/:key/boards": "doc.edit",
+  "PATCH /api/boards/:id": "doc.edit",
+  "DELETE /api/boards/:id": "doc.delete",
+  "PUT /api/boards/:id/files/:fileId": "doc.edit",
+  "POST /api/projects/:key/mails": "report.send",
+  "PATCH /api/mails/:id": "report.send",
+  "DELETE /api/mails/:id": "report.send",
+  "POST /api/mails/:id/send": "report.send",
+  "POST /api/projects/:key/files": "file.upload",
+  "DELETE /api/files/:id": "file.delete",
+  "POST /api/projects/:key/meetings": "meeting.edit",
+  "PATCH /api/meetings/:id": "meeting.edit",
+  "POST /api/meetings/:id/meet": "meeting.edit",
+  "DELETE /api/meetings/:id": "meeting.edit",
+  "POST /api/projects/:key/errors": "error.edit",
+  "PATCH /api/errors/:id": "error.edit",
+  "POST /api/projects/:key/repos": "repo.push",
+  "PATCH /api/repos/:id": "repo.push",
+};
+const isHostReq = (req: FastifyRequest) => !hostOnly(req);
+/** Quyền đang có của phiên: máy trạm chủ đủ quyền, máy khác theo bảng members.perms. */
+const effectivePerms = async (req: FastifyRequest, name: string): Promise<Permission[]> =>
+  isHostReq(req) ? ALL_PERMS : memberPerms(db, name);
+const hasPerm = async (req: FastifyRequest, name: string, p: Permission) => isHostReq(req) || (await memberPerms(db, name)).includes(p);
+const denyPerm = (reply: FastifyReply, p: Permission) =>
+  deny(reply, 403, `Bạn chưa có quyền: ${permLabel(p)}. Nhờ trạm chủ cấp quyền`, "forbidden", { missing: p });
+
 // Trạm chủ xóa dự án; đổi thành viên dự án đã có kiểm riêng (thành viên dự án hoặc trạm chủ).
 const ACCESS_EXEMPT = new Set(["DELETE /api/projects/:key", "PATCH /api/projects/:key/members"]);
 /** Dự án mà route này đụng tới; null = route không gắn dự án hoặc không có mục đó (handler tự trả 404). */
@@ -279,6 +323,8 @@ app.addHook("onRequest", async (req, reply) => {
   req.authToken = s.token;
   const pid = await projectOfRoute(req, route);
   if (pid !== null && !canSee(pid, s.name)) return deny(reply, 403, "Bạn không thuộc dự án này", "forbidden");
+  const need = ROUTE_PERM[`${req.method} ${route}`];
+  if (need && !(await hasPerm(req, s.name, need))) return denyPerm(reply, need);
 });
 
 // ---- ai thao tác: tên lấy từ phiên đăng nhập; ghi nhật ký rồi đẩy realtime ----
@@ -321,6 +367,7 @@ app.get<{ Querystring: { token?: string } }>("/ws", { websocket: true }, (socket
   clients.add(socket);
   clientUser.set(socket, user);
   clientToken.set(socket, s.token);
+  if (!hostOnly(req)) clientHost.add(socket);
   send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
   const latestUpd = loadLatestUpdate();
@@ -332,6 +379,7 @@ app.get<{ Querystring: { token?: string } }>("/ws", { websocket: true }, (socket
     clients.delete(socket);
     clientUser.delete(socket);
     clientToken.delete(socket);
+    clientHost.delete(socket);
     leaveBoard(socket);
     void seenMember(db, user).catch(() => {});
     broadcast(presence());
@@ -373,6 +421,9 @@ async function onClientEvent(socket: WebSocket, user: string, raw: string) {
       if (!Array.isArray(ev.elements) || !Number.isInteger(id)) return;
       const info = await boards.info(id);
       if (info && !canSee(info.projectId, user)) return;
+      if (!clientHost.has(socket) && !(await memberPerms(db, user)).includes("doc.edit")) {
+        return send(socket, { type: "board.rejected", boardId: id, reason: `Bạn chưa có quyền: ${permLabel("doc.edit")}` });
+      }
       const r = await boards.apply(id, ev.elements, actor);
       if (!r) return send(socket, { type: "board.rejected", boardId: id, reason: "Trang này đã bị xóa" });
       if (r.rejected) send(socket, { type: "board.rejected", boardId: id, reason: `Bỏ ${r.rejected} hình: hình hỏng hoặc trang đã quá nhiều hình` });
@@ -408,7 +459,7 @@ const BAD_PIN = `PIN gồm ${PIN_MIN}–${PIN_MAX} chữ số`;
 const startSession = async (req: FastifyRequest, name: string): Promise<AuthSession> => {
   const s = await sessions.create(name);
   void seenMember(db, name).catch(() => {});
-  return { token: s.token, name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString() };
+  return { token: s.token, name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString(), perms: await effectivePerms(req, name) };
 };
 const memberChanged = async (name: string, type: "member.added" | "member.updated") => {
   changed();
@@ -462,7 +513,7 @@ app.post<{ Body: AuthLogin }>("/api/auth/login", async (req, reply) => {
 
 app.get("/api/auth/me", async (req): Promise<AuthMe> => {
   const s = sessions.get(req.authToken)!;
-  return { name: s.name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString() };
+  return { name: s.name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString(), perms: await effectivePerms(req, s.name) };
 });
 
 app.post("/api/auth/logout", async (req) => {
@@ -577,12 +628,14 @@ app.patch<{ Params: { key: string }; Body: { add?: string[]; remove?: string[] }
 });
 
 app.delete<{ Params: { key: string } }>("/api/projects/:key", async (req, reply) => {
-  const blocked = hostOnly(req);
-  if (blocked) return reply.code(403).send({ error: blocked });
+  // Quyền project.delete đã kiểm ở hook; máy thành viên còn phải vào được dự án (và mọi dự án con) mới xóa được.
   const key = String(req.params.key ?? "").trim().toUpperCase();
   if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án không hợp lệ" });
   const subtree = await listProjectSubtree(db, key);
   if (!subtree.length) return reply.code(404).send({ error: "Không có dự án này" });
+  if (!isHostReq(req) && subtree.some((p) => !canSee(p.id, rawUserOf(req)))) {
+    return deny(reply, 403, "Bạn không thuộc dự án này", "forbidden");
+  }
   await boards.flush();
   for (const p of subtree) {
     const projBoards = await boards.list(p.key);
@@ -1398,7 +1451,7 @@ app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) =
 app.get("/api/members", async () => listMembers(db, onlineUsers()));
 
 /** Thêm thành viên (chỉ trạm chủ). Có pin thì đặt luôn, không thì người đó tự đặt ở lần đăng nhập đầu. */
-app.post<{ Body: { name?: string; pin?: string } }>("/api/members", async (req, reply) => {
+app.post<{ Body: { name?: string; pin?: string; perms?: Permission[] } }>("/api/members", async (req, reply) => {
   const blocked = hostOnly(req);
   if (blocked) return deny(reply, 403, blocked, "forbidden");
   const name = personName(req.body?.name);
@@ -1408,7 +1461,19 @@ app.post<{ Body: { name?: string; pin?: string } }>("/api/members", async (req, 
   const existing = await findMemberAuth(db, name);
   if (existing) return reply.code(200).send(await getMember(db, existing.name, onlineUsers()));
   await createMember(db, name, pin ? hashPin(pin) : null);
+  if (Array.isArray(req.body?.perms)) await setMemberPerms(db, name, cleanPerms(req.body.perms));
   return reply.code(201).send(await memberChanged(name, "member.added"));
+});
+
+/** Trạm chủ tích quyền cho một người (áp cho mọi dự án người đó vào được). Máy của người đó nhận member.updated và tự đọc lại quyền. */
+app.put<{ Params: { name: string }; Body: PermsUpdate }>("/api/members/:name/perms", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return deny(reply, 403, blocked, "forbidden");
+  const target = await findMemberAuth(db, nameParam(req.params.name));
+  if (!target) return reply.code(404).send({ error: "Không thấy thành viên này" });
+  if (!Array.isArray(req.body?.perms)) return reply.code(400).send({ error: "Thiếu danh sách quyền" });
+  await setMemberPerms(db, target.name, cleanPerms(req.body.perms));
+  return memberChanged(target.name, "member.updated");
 });
 
 const nameParam = (v: unknown) => {
@@ -1479,6 +1544,7 @@ app.post<{ Body: NewConversation }>("/api/conversations", async (req, reply) => 
   const others = list.filter((n) => n !== me);
   const unknown = await unknownMembers(db, others);
   if (unknown.length) return reply.code(400).send({ error: `Không có thành viên: ${unknown.join(", ")}` });
+  if (kind === "group" && !(await hasPerm(req, me, "chat.group"))) return denyPerm(reply, "chat.group");
   if (kind === "direct") {
     if (others.length !== 1) return reply.code(400).send({ error: "Chat cá nhân cần đúng 1 người khác" });
     const { conversation, created } = await openDirect(db, me, others[0]);
@@ -1864,6 +1930,9 @@ const gitHandler = async (req: FastifyRequest, reply: FastifyReply) => {
   if (!canSee(row.project_id, basicUser)) return reply.code(403).send("Bạn không thuộc dự án này");
   const rest = m[3] ?? "/";
   const pushing = rest === "/git-receive-pack";
+  const wantsPush = pushing || /[?&]service=git-receive-pack(&|$)/.test(req.raw.url ?? "");
+  const needGit: Permission = wantsPush ? "repo.push" : "repo.pull";
+  if (!(await hasPerm(req, basicUser, needGit))) return reply.code(403).send(`Bạn chưa có quyền: ${permLabel(needGit)}`);
   const dir = git.dir(row.project_key, row.name);
   const before = pushing ? await git.snapshot(dir).catch(() => null) : null;
 

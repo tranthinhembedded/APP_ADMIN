@@ -6,6 +6,7 @@ import {
 import {
   IconArrowLeft, IconArrowRight, IconCheck, IconClose, IconCopy, IconExternal, IconMapPin, IconPlus, IconTrash, IconVideo,
 } from "../icons";
+import { can } from "../api";
 import { STATUS_PILL, TONE_PILL, fmtTime } from "../ui";
 
 const H0 = 7, H1 = 20; // khung giờ hiển thị
@@ -132,7 +133,7 @@ export function MeetingsView({
           <div className={`click ${shift === 0 ? "on" : ""}`} onClick={() => setShift(0)}>Tuần này</div>
           <div className="click" onClick={() => setShift((x) => x + 1)} aria-label="Tuần sau"><IconArrowRight size={14} /></div>
         </div>
-        <button ref={newBtnRef} className="btnp" onClick={() => (draft ? setDraft(null) : openNew())}><IconPlus size={15} />Lên lịch họp</button>
+        <button ref={newBtnRef} className="btnp" disabled={!can("meeting.edit")} onClick={() => (draft ? setDraft(null) : openNew())}><IconPlus size={15} />Lên lịch họp</button>
       </div>
       <div className="split">
         <div className="cal">

@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, onAuthLost, openExternal, osNotify, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
+  setMySession, can,
 } from "./api";
 import { accountRows, attention, checkAccounts } from "./accounts";
 import {
@@ -147,6 +148,7 @@ function AppSession({
           if (me.name !== cfg.userName.trim()) {
             onUpdateCfg({ ...cfg, userName: me.name });
           }
+          setMySession(me);
           setAuthState({ state: "ready", session: me });
         } catch {
           if (cancelled) return;
@@ -187,9 +189,10 @@ function AppSession({
             if (session.name !== cfg.userName.trim()) {
               onUpdateCfg({ ...cfg, userName: session.name });
             }
+            setMySession(session);
             setAuthState({
               state: "ready",
-              session: { name: session.name, isHost: session.isHost, createdAt: session.createdAt },
+              session: { name: session.name, isHost: session.isHost, createdAt: session.createdAt, perms: session.perms },
             });
           }}
           onSwitchMachine={onReset}
@@ -1628,7 +1631,7 @@ function Shell({
             <span className="r">{myCount}</span>
           </div>
           <div className="sec row">DỰ ÁN<div className="grow" />
-            <button className="addp" onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title="Thêm dự án">
+            <button className="addp" disabled={!can("project.manage")} onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title={can("project.manage") ? "Thêm dự án" : "Chưa có quyền tạo dự án"}>
               <IconPlus size={14} />
             </button>
           </div>
@@ -1743,6 +1746,7 @@ function Shell({
                         type="button"
                         className="xbtn proj-add"
                         aria-label={`Thêm dự án con cho ${p.key}`}
+                        disabled={!can("project.manage")}
                         title="Thêm dự án con"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1751,7 +1755,7 @@ function Shell({
                       >
                         <IconPlus size={12} />
                       </button>
-                      {cfg.role === "host" && (
+                      {can("project.delete") && (
                         <button
                           type="button"
                           className="xbtn proj-del"
@@ -1779,7 +1783,7 @@ function Shell({
                               <div className={`it proj subproj click ${spAct ? "act" : ""}`} onClick={() => selectProject(sp)}>
                                 <span className={`chev ${spOpen ? "open" : ""}`}><IconChevron size={12} /></span>
                                 <span className="ell grow" title={`${sp.name} (${sp.key})`}>{sp.name}</span>
-                                {cfg.role === "host" && (
+                                {can("project.delete") && (
                                   <button
                                     type="button"
                                     className="xbtn proj-del"
@@ -2264,7 +2268,7 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
         <div className="grow" />
         {viewSwitch}
         <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
-        <button className="btnp" onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
+        <button className="btnp" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
       </div>
       <div className="split">
         <div className="cols">
@@ -2332,7 +2336,7 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
                     />
                   ))}
                   {s === "todo" && !adding && (
-                    <button className="quickadd" onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
+                    <button className="quickadd" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
                   )}
                 </div>
               </section>
@@ -2417,7 +2421,8 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
             type="button"
             className="xbtn card-del"
             aria-label={`Xóa việc ${issue.key}`}
-            title={`Xóa việc ${issue.key}`}
+            title={can("issue.delete") ? `Xóa việc ${issue.key}` : "Chưa có quyền xóa việc"}
+            disabled={!can("issue.delete")}
             onClick={(e) => { e.stopPropagation(); setConfirmDel(true); }}
           >
             <IconTrash size={12} />

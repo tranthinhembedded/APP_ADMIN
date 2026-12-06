@@ -3,6 +3,7 @@ import {
   ERROR_SEVERITIES, SEVERITY_LABEL,
   type Activity, type ErrorLog, type ErrorPatch, type ErrorSeverity, type Issue, type NewErrorLog, type Project,
 } from "@app/shared";
+import { can } from "../api";
 import { IconCheck, IconPlus } from "../icons";
 import { SEVERITY_COLOR, TONE_PILL, avatarStyle, fmtDateTime, initials } from "../ui";
 import { activityText } from "./ActivityView";
@@ -39,7 +40,7 @@ export function ErrorLogView({ project, errors, issues, activity, focusId, onCre
             <div key={f} className={`click ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)}>{l}</div>
           ))}
         </div>
-        <button className="btnp" onClick={() => { setCreating(true); setSelId(null); }}><IconPlus size={15} />Ghi lỗi</button>
+        <button className="btnp" disabled={!can("error.edit")} onClick={() => { setCreating(true); setSelId(null); }}><IconPlus size={15} />Ghi lỗi</button>
       </div>
       <div className="split">
         <div className="tbl">
