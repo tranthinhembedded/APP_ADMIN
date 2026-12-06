@@ -261,6 +261,11 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   const convReqRef = useRef(0);
   const [filesDir, setFilesDir] = useState<string | null>(null);
   const [newProject, setNewProject] = useState(false);
+  const [newProjectParent, setNewProjectParent] = useState<number | null>(null);
+  const openNewProject = (parentId: number | null = null) => {
+    setNewProjectParent(parentId);
+    setNewProject(true);
+  };
   const [delProject, setDelProject] = useState<Project | null>(null);
   const [delConfirmKey, setDelConfirmKey] = useState("");
   const [delBusy, setDelBusy] = useState(false);
@@ -269,6 +274,11 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
   setApiUser(meName);
   useEffect(() => setApiUser(meName), [meName]);
   const project = projects.find((p) => p.key === active);
+  const rootProjects = useMemo(
+    () => projects.filter((p) => !p.parentId || !projects.some((x) => x.id === p.parentId)),
+    [projects],
+  );
+  const parentProject = project?.parentId ? (projects.find((p) => p.id === project.parentId) ?? null) : null;
   // Sự kiện realtime chỉ nhận khi đúng dự án đang mở.
   const projectId = useRef<number | null>(null);
   projectId.current = project?.id ?? null;
@@ -563,6 +573,16 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         const i = list.findIndex((x) => x.id === ev.issue.id);
         return i < 0 ? [...list, ev.issue] : list.map((x) => (x.id === ev.issue.id ? ev.issue : x));
       });
+    }
+    if (ev.type === "issue.deleted" && ev.projectId === projectId.current) {
+      setIssues((list) => list.filter((x) => x.id !== ev.id));
+      setChecklists((c) => {
+        if (!(ev.id in c)) return c;
+        const next = { ...c };
+        delete next[ev.id];
+        return next;
+      });
+      setSelIssue((cur) => (cur === ev.id ? null : cur));
     }
     if (ev.type === "checklist.changed") {
       setChecklists((c) => (ev.issueId in c ? { ...c, [ev.issueId]: ev.items } : c));
@@ -925,11 +945,32 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     const it = await call<Issue>(`/api/issues/${id}`, "PATCH", p);
     if (it) setIssues((l) => upsert(l, it));
   };
+  const deleteIssue = async (id: number): Promise<boolean> => {
+    const cur = issues.find((x) => x.id === id);
+    const res = await call<{ ok: true; id: number }>(`/api/issues/${id}`, "DELETE");
+    if (!res) return false;
+    setIssues((l) => l.filter((x) => x.id !== id));
+    setChecklists((c) => {
+      if (!(id in c)) return c;
+      const next = { ...c };
+      delete next[id];
+      return next;
+    });
+    setSelIssue((s) => (s === id ? null : s));
+    flash(cur ? `Đã xóa việc ${cur.key}` : "Đã xóa việc", true);
+    return true;
+  };
   const createProject = async (p: NewProject) => {
     const pr = await call<Project>("/api/projects", "POST", p);
     if (!pr) return false;
-    setProjects((l) => upsert(l, pr)); setActive(pr.key); setView("board"); setSelIssue(null); setNewProject(false);
-    flash(`Đã tạo dự án ${pr.key}`, true);
+    setProjects((l) => upsert(l, pr));
+    setActive(pr.key);
+    setCollapsed((c) => ({ ...c, [pr.key]: false }));
+    setView("board");
+    setSelIssue(null);
+    setNewProject(false);
+    setNewProjectParent(null);
+    flash(pr.parentId ? `Đã tạo dự án con ${pr.key}` : `Đã tạo dự án ${pr.key}`, true);
     return true;
   };
   const createDoc = async (title: string, body: string, parentId: number | null = null) => {
@@ -1050,11 +1091,24 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     setDelBusy(true);
     try {
       await api(base, `/api/projects/${encodeURIComponent(delProject.key)}`, { method: "DELETE" });
+      const goneId = delProject.id;
       const goneKey = delProject.key;
       const goneName = delProject.name;
       setProjects((l) => {
-        const next = l.filter((p) => p.key !== goneKey);
-        setActive((cur) => (cur === goneKey ? (next[0]?.key ?? null) : cur));
+        const dropIds = new Set<number>([goneId]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const p of l) {
+            if (p.parentId != null && dropIds.has(p.parentId) && !dropIds.has(p.id)) {
+              dropIds.add(p.id);
+              grew = true;
+            }
+          }
+        }
+        const dropKeys = new Set(l.filter((p) => dropIds.has(p.id)).map((p) => p.key));
+        const next = l.filter((p) => !dropIds.has(p.id));
+        setActive((cur) => (cur && dropKeys.has(cur) ? (next[0]?.key ?? null) : cur));
         return next;
       });
       setDelProject(null);
@@ -1228,7 +1282,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
     ? `Việc hôm nay · ${cfg.userName}`
     : view === "chat" && activeConv
       ? `Chat · ${convTitle(activeConv, cfg.userName)}`
-      : project ? `${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}` : undefined;
+      : project
+        ? `${parentProject ? `${parentProject.name.split(" –")[0]} / ` : ""}${project.name.split(" –")[0]} · ${VIEW_LABEL[view]}`
+        : undefined;
 
   const todayBadge = useMemo(() => {
     if (dailyDate === todayYmd) return { done: dailyItems.filter((i) => i.done).length, total: dailyItems.length };
@@ -1397,132 +1453,184 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             <span className="r">{myCount}</span>
           </div>
           <div className="sec row">DỰ ÁN<div className="grow" />
-            <button className="addp" onClick={() => canEdit() && setNewProject(true)} aria-label="Thêm dự án" title="Thêm dự án">
+            <button className="addp" onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title="Thêm dự án">
               <IconPlus size={14} />
             </button>
           </div>
           <div className="side-scroll">
-            {projects.map((p) => {
-              const isAct = p.key === active;
-              const openMenu = isAct && !collapsed[p.key];
-              return (
-                <div key={p.id}>
-                  <div className="it proj click" onClick={() => {
-                    if (isAct) {
-                      setCollapsed((c) => ({ ...c, [p.key]: !c[p.key] }));
-                    } else {
-                      setActive(p.key);
-                      setCollapsed((c) => ({ ...c, [p.key]: false }));
-                      setView("board");
-                      setSelIssue(null);
+            {(() => {
+              const selectProject = (p: Project) => {
+                if (p.key === active) {
+                  setCollapsed((c) => ({ ...c, [p.key]: !c[p.key] }));
+                } else {
+                  setActive(p.key);
+                  setCollapsed((c) => ({ ...c, [p.key]: false }));
+                  setView("board");
+                  setSelIssue(null);
+                }
+              };
+              const renderViews = (p: Project, isSub: boolean) => (
+                <>
+                  {VIEWS.map((v) => {
+                    const subCls = isSub ? "it sub sub-in click" : "it sub click";
+                    if (v !== "chat") {
+                      return (
+                        <div key={v} className={`${subCls} ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); setView(v); }}>
+                          {VIEW_ICON[v]}
+                          <span>{VIEW_LABEL[v]}</span>
+                          {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
+                          {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
+                          {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
+                          {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
+                          {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
+                          {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
+                          {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
+                        </div>
+                      );
                     }
-                  }}>
-                    <span className={`chev ${openMenu ? "open" : ""}`}><IconChevron size={13} /></span>
-                    <span className="ell grow">{p.name}</span>
-                    {cfg.role === "host" && (
+                    return (
+                      <div key={v}>
+                        <div className={`${subCls} ${view === "chat" && !chatOpen ? "on" : ""}`} onClick={() => {
+                          if (view !== "chat") { setView("chat"); setChatOpen(true); }
+                          else setChatOpen((o) => !o);
+                        }}>
+                          <span className={`chev ${chatOpen ? "open" : ""}`} onClick={(e) => { e.stopPropagation(); setChatOpen((o) => !o); }}>
+                            <IconChevron size={11} />
+                          </span>
+                          {VIEW_ICON[v]}
+                          <span>{VIEW_LABEL[v]}</span>
+                          {!chatOpen && totalChatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{totalChatUnread}</span>}
+                        </div>
+                        {chatOpen && (
+                          <div className={`chat-tree ${isSub ? "chat-tree-in" : ""}`}>
+                            <div className={`it sub2 click ${view === "chat" && activeConvId === null ? "on" : ""}`}
+                              onClick={() => { setView("chat"); setActiveConvId(null); }}>
+                              <span className="ell"><span className="chat-hash"># </span>Nhóm dự án {p.key}</span>
+                              {chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
+                            </div>
+
+                            {groupConvs.length > 0 && (
+                              <>
+                                <div className="chat-subsec">NHÓM</div>
+                                {groupConvs.map((c) => (
+                                  <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                                    onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                                    <IconUsers size={13} />
+                                    <span className="ell">{c.name}</span>
+                                    {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                                  </div>
+                                ))}
+                              </>
+                            )}
+
+                            {directConvs.length > 0 && (
+                              <>
+                                <div className="chat-subsec">CÁ NHÂN</div>
+                                {directConvs.map((c) => {
+                                  const other = otherMember(c, meName);
+                                  const isOn = onlineUsers.has(other);
+                                  return (
+                                    <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
+                                      onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
+                                      <span className="chat-avwrap">
+                                        <span className="av xs" style={avatarStyle(other)}>{initials(other)}</span>
+                                        <i className={`chat-presence ${isOn ? "on" : ""}`} />
+                                      </span>
+                                      <span className="ell">{other}</span>
+                                      {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
+                                    </div>
+                                  );
+                                })}
+                              </>
+                            )}
+
+                            <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
+                              <IconPlus size={12} />Cuộc trò chuyện mới
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              );
+
+              return rootProjects.map((p) => {
+                const isAct = p.key === active;
+                const openMenu = isAct && !collapsed[p.key];
+                const subs = projects.filter((x) => x.parentId === p.id);
+                return (
+                  <div key={p.id}>
+                    <div className={`it proj click ${isAct ? "act" : ""}`} onClick={() => selectProject(p)}>
+                      <span className={`chev ${openMenu ? "open" : ""}`}><IconChevron size={13} /></span>
+                      <span className="ell grow" title={`${p.name} (${p.key})`}>{p.name}</span>
                       <button
                         type="button"
-                        className="xbtn proj-del"
-                        aria-label={`Xóa dự án ${p.key}`}
-                        title={`Xóa dự án ${p.key}`}
+                        className="xbtn proj-add"
+                        aria-label={`Thêm dự án con cho ${p.key}`}
+                        title="Thêm dự án con"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (!canEdit()) return;
-                          setDelProject(p);
-                          setDelConfirmKey("");
+                          if (canEdit()) openNewProject(p.id);
                         }}
                       >
-                        <IconTrash size={12} />
+                        <IconPlus size={12} />
                       </button>
-                    )}
-                  </div>
-                  {openMenu && (
-                    <>
-                      {VIEWS.map((v) => {
-                        if (v !== "chat") {
+                      {cfg.role === "host" && (
+                        <button
+                          type="button"
+                          className="xbtn proj-del"
+                          aria-label={`Xóa dự án ${p.key}`}
+                          title={`Xóa dự án ${p.key}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!canEdit()) return;
+                            setDelProject(p);
+                            setDelConfirmKey("");
+                          }}
+                        >
+                          <IconTrash size={12} />
+                        </button>
+                      )}
+                    </div>
+                    {openMenu && renderViews(p, false)}
+                    {subs.length > 0 && (
+                      <div className="subproj-tree">
+                        {subs.map((sp) => {
+                          const spAct = sp.key === active;
+                          const spOpen = spAct && !collapsed[sp.key];
                           return (
-                            <div key={v} className={`it sub click ${view === v ? "on" : ""}`} onClick={() => { if (v === "code") setFocusCode(null); setView(v); }}>
-                              {VIEW_ICON[v]}
-                              <span>{VIEW_LABEL[v]}</span>
-                              {v === "errors" && openErrors > 0 && <span className="r badge">{openErrors}</span>}
-                              {v === "code" && repos.length > 0 && <span className="r">{repos.length}</span>}
-                              {v === "docs" && docs.length > 0 && <span className="r">{docs.length}</span>}
-                              {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
-                              {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
-                              {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
-                              {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
+                            <div key={sp.id}>
+                              <div className={`it proj subproj click ${spAct ? "act" : ""}`} onClick={() => selectProject(sp)}>
+                                <span className={`chev ${spOpen ? "open" : ""}`}><IconChevron size={12} /></span>
+                                <span className="ell grow" title={`${sp.name} (${sp.key})`}>{sp.name}</span>
+                                {cfg.role === "host" && (
+                                  <button
+                                    type="button"
+                                    className="xbtn proj-del"
+                                    aria-label={`Xóa dự án con ${sp.key}`}
+                                    title={`Xóa dự án con ${sp.key}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (!canEdit()) return;
+                                      setDelProject(sp);
+                                      setDelConfirmKey("");
+                                    }}
+                                  >
+                                    <IconTrash size={12} />
+                                  </button>
+                                )}
+                              </div>
+                              {spOpen && renderViews(sp, true)}
                             </div>
                           );
-                        }
-                        return (
-                          <div key={v}>
-                            <div className={`it sub click ${view === "chat" && !chatOpen ? "on" : ""}`} onClick={() => {
-                              if (view !== "chat") { setView("chat"); setChatOpen(true); }
-                              else setChatOpen((o) => !o);
-                            }}>
-                              <span className={`chev ${chatOpen ? "open" : ""}`} onClick={(e) => { e.stopPropagation(); setChatOpen((o) => !o); }}>
-                                <IconChevron size={11} />
-                              </span>
-                              {VIEW_ICON[v]}
-                              <span>{VIEW_LABEL[v]}</span>
-                              {!chatOpen && totalChatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{totalChatUnread}</span>}
-                            </div>
-                            {chatOpen && (
-                              <div className="chat-tree">
-                                <div className={`it sub2 click ${view === "chat" && activeConvId === null ? "on" : ""}`}
-                                  onClick={() => { setView("chat"); setActiveConvId(null); }}>
-                                  <span className="ell"><span className="chat-hash"># </span>Nhóm dự án {p.key}</span>
-                                  {chatUnread > 0 && <span className="r unread" title="Tin chưa đọc">{chatUnread}</span>}
-                                </div>
-
-                                {groupConvs.length > 0 && (
-                                  <>
-                                    <div className="chat-subsec">NHÓM</div>
-                                    {groupConvs.map((c) => (
-                                      <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
-                                        onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
-                                        <IconUsers size={13} />
-                                        <span className="ell">{c.name}</span>
-                                        {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
-                                      </div>
-                                    ))}
-                                  </>
-                                )}
-
-                                {directConvs.length > 0 && (
-                                  <>
-                                    <div className="chat-subsec">CÁ NHÂN</div>
-                                    {directConvs.map((c) => {
-                                      const other = otherMember(c, meName);
-                                      const isOn = onlineUsers.has(other);
-                                      return (
-                                        <div key={c.id} className={`it sub2 click ${view === "chat" && activeConvId === c.id ? "on" : ""}`}
-                                          onClick={() => { setView("chat"); setActiveConvId(c.id); }}>
-                                          <span className="chat-avwrap">
-                                            <span className="av xs" style={avatarStyle(other)}>{initials(other)}</span>
-                                            <i className={`chat-presence ${isOn ? "on" : ""}`} />
-                                          </span>
-                                          <span className="ell">{other}</span>
-                                          {c.unread > 0 && <span className="r unread" title="Tin chưa đọc">{c.unread}</span>}
-                                        </div>
-                                      );
-                                    })}
-                                  </>
-                                )}
-
-                                <button className="chat-newbtn" onClick={() => canEdit() && setNewConvMode("direct")}>
-                                  <IconPlus size={12} />Cuộc trò chuyện mới
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </>
-                  )}
-                </div>
-              );
-            })}
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+            })()}
           </div>
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
@@ -1613,10 +1721,16 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               />
             )
             : view === "activity" ? <ActivityView project={project} activity={activity} />
-            : <Board project={project} issues={visibleIssues} onMove={move} onCreate={create} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
+            : <Board project={project} parentProject={parentProject} onOpenParent={() => {
+                if (!parentProject) return;
+                setActive(parentProject.key);
+                setCollapsed((c) => ({ ...c, [parentProject.key]: false }));
+                setView("board");
+                setSelIssue(null);
+              }} issues={visibleIssues} onMove={move} onCreate={create} onDelete={deleteIssue} onImport={() => canEdit() && setImportOpen(true)} selected={selIssue} onSelect={setSelIssue}
                 detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} addSignal={addSignal} />
           ) : (
-            <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => setNewProject(true)}><IconPlus size={17} />Thêm dự án đầu tiên</button> : "Đang kết nối trạm chủ…"}</div>
+            <div className="empty">{link === "online" ? <button className="btnp big" onClick={() => openNewProject(null)}><IconPlus size={17} />Thêm dự án đầu tiên</button> : "Đang kết nối trạm chủ…"}</div>
           )}
         </main>
       </div>
@@ -1641,13 +1755,23 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         <div className="grow" />
         <span>{online} máy đang mở</span>
       </div>
-      {newProject && <NewProjectDialog taken={projects.map((p) => p.key)} onSubmit={createProject} onCancel={() => setNewProject(false)} />}
-      {delProject && (
+      {newProject && (
+        <NewProjectDialog
+          taken={projects.map((p) => p.key)}
+          parents={rootProjects}
+          defaultParentId={newProjectParent}
+          onSubmit={createProject}
+          onCancel={() => { setNewProject(false); setNewProjectParent(null); }}
+        />
+      )}
+      {delProject && (() => {
+        const subCount = projects.filter((p) => p.parentId === delProject.id).length;
+        return (
         <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && !delBusy && setDelProject(null)}>
           <div className="dialog delp-dialog" role="dialog" aria-modal="true" aria-label="Xóa dự án">
             <h3>Xóa dự án {delProject.key}?</h3>
             <p className="muted delp-desc">
-              Xóa dự án <b>{delProject.name}</b> sẽ xóa toàn bộ việc, tài liệu, bảng trắng, file, mã nguồn, lịch họp, lỗi và báo cáo thuộc dự án này. Không thể hoàn tác.
+              Xóa dự án <b>{delProject.name}</b>{subCount > 0 ? <> cùng <b>{subCount} dự án con</b></> : null} sẽ xóa toàn bộ việc, tài liệu, bảng trắng, file, mã nguồn, lịch họp, lỗi và báo cáo thuộc dự án này. Không thể hoàn tác.
             </p>
             <label className="delp-lbl">
               <span>Nhập mã dự án <b>{delProject.key}</b> để xác nhận</span>
@@ -1677,7 +1801,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
       {importOpen && project && (
         <ImportKanbanModal
           project={project}
@@ -1894,9 +2019,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
 // ================= board =================
 
-function Board({ project, issues, onMove, onCreate, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
-  project: Project; issues: Issue[];
-  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void; onImport: () => void;
+function Board({ project, parentProject, onOpenParent, issues, onMove, onCreate, onDelete, onImport, selected, onSelect, detail, viewSwitch, filterChip, addSignal }: {
+  project: Project; parentProject: Project | null; onOpenParent: () => void; issues: Issue[];
+  onMove: (id: number, s: IssueStatus) => void; onCreate: (title: string) => void; onDelete: (id: number) => Promise<boolean>; onImport: () => void;
   selected: number | null; onSelect: (id: number | null) => void; detail: ReactNode; viewSwitch: ReactNode; filterChip?: ReactNode; addSignal: number;
 }) {
   const [adding, setAdding] = useState(false);
@@ -1907,7 +2032,15 @@ function Board({ project, issues, onMove, onCreate, onImport, selected, onSelect
 
   return (
     <>
-      <div className="crumb"><span>{project.name}</span><span>/</span><b>Board</b></div>
+      <div className="crumb">
+        {parentProject && (
+          <>
+            <span className="crumb-link click" onClick={onOpenParent}>{parentProject.name}</span>
+            <span>/</span>
+          </>
+        )}
+        <span>{project.name}</span><span>/</span><b>Board</b>
+      </div>
       <div className="ph">
         <div>
           <div className="row" style={{ gap: 10 }}><h2>Board</h2>{filterChip}</div>
@@ -1943,7 +2076,7 @@ function Board({ project, issues, onMove, onCreate, onImport, selected, onSelect
                     }} />
                 )}
                 <div className="cards">
-                  {list.map((i) => <Card key={i.id} issue={i} on={i.id === selected} onClick={() => onSelect(i.id === selected ? null : i.id)} />)}
+                  {list.map((i) => <Card key={i.id} issue={i} on={i.id === selected} onClick={() => onSelect(i.id === selected ? null : i.id)} onDelete={onDelete} />)}
                   {s === "todo" && !adding && (
                     <button className="quickadd" onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
                   )}
@@ -1958,13 +2091,53 @@ function Board({ project, issues, onMove, onCreate, onImport, selected, onSelect
   );
 }
 
-function Card({ issue, on, onClick }: { issue: Issue; on: boolean; onClick: () => void }) {
+function Card({ issue, on, onClick, onDelete }: { issue: Issue; on: boolean; onClick: () => void; onDelete: (id: number) => Promise<boolean> }) {
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [delBusy, setDelBusy] = useState(false);
   const late = lateDays(issue);
   const full = issue.checkTotal > 0 && issue.checkDone === issue.checkTotal;
   return (
-    <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""}`} draggable onClick={onClick}
+    <div className={`card ${late ? "late-card" : ""} ${on ? "sel" : ""}`} draggable={!confirmDel} onClick={onClick}
       onDragStart={(e) => e.dataTransfer.setData("text/plain", String(issue.id))}>
-      <div className="key">{issue.key}</div>
+      <div className="card-top">
+        <span className="key">{issue.key}</span>
+        <div className="grow" />
+        {confirmDel ? (
+          <span className="card-del-cfm" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="card-del-go"
+              disabled={delBusy}
+              onClick={async (e) => {
+                e.stopPropagation();
+                setDelBusy(true);
+                const ok = await onDelete(issue.id);
+                if (!ok) { setDelBusy(false); setConfirmDel(false); }
+              }}
+            >
+              {delBusy ? "…" : "Xóa"}
+            </button>
+            <button
+              type="button"
+              className="card-del-no"
+              disabled={delBusy}
+              onClick={(e) => { e.stopPropagation(); setConfirmDel(false); }}
+            >
+              Hủy
+            </button>
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="xbtn card-del"
+            aria-label={`Xóa việc ${issue.key}`}
+            title={`Xóa việc ${issue.key}`}
+            onClick={(e) => { e.stopPropagation(); setConfirmDel(true); }}
+          >
+            <IconTrash size={12} />
+          </button>
+        )}
+      </div>
       <div className="t">{issue.title}</div>
       <div className="row">
         {issue.tag && <span className="tag">{issue.tag}</span>}

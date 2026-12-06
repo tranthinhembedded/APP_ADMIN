@@ -16,6 +16,7 @@ export interface Project {
   id: number;
   key: string; // VD: DSP
   name: string;
+  parentId: number | null; // null = dự án chính, != null = dự án con
 }
 
 export interface Issue {
@@ -47,7 +48,9 @@ export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "
 
 /** Mã dự án: 2–6 chữ in hoa hoặc số, bắt đầu bằng chữ. VD: DSP, CAM360 */
 export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,5}$/;
-export interface NewProject { key: string; name: string }
+/** Độ sâu tối đa của cây dự án: 1 = dự án chính, 2 = dự án con. */
+export const PROJECT_MAX_DEPTH = 2;
+export interface NewProject { key: string; name: string; parentId?: number | null }
 
 // ---- Tài liệu dự án (kiểu Confluence, viết Markdown, tối đa 3 cấp) ----
 export const DOC_MAX_DEPTH = 3;
@@ -477,7 +480,7 @@ export interface MailSend { refreshToken: string }
 
 // ---- Nhật ký hoạt động: server tự ghi, không sửa được ----
 export type ActivityAction =
-  | "issue.created" | "issue.moved" | "issue.updated"
+  | "issue.created" | "issue.moved" | "issue.updated" | "issue.deleted"
   | "error.created" | "error.fixed" | "error.reopened" | "error.updated"
   | "check.added" | "check.done" | "check.undone" | "check.removed"
   | "project.created" | "doc.created" | "doc.updated" | "doc.deleted"
@@ -548,6 +551,7 @@ export type ServerEvent =
   | { type: "google"; google: GoogleStatus }
   | { type: "update.available"; update: AppUpdateInfo; force?: boolean }
   | { type: "issue.upserted"; issue: Issue }
+  | { type: "issue.deleted"; id: number; projectId: number }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
   | { type: "project.created"; project: Project }
   | { type: "project.deleted"; id: number; key: string }

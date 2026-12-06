@@ -16,7 +16,7 @@ import {
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
 } from "@app/shared";
-import { createIssue, createProject, deleteProject, getIssue, listIssues, listProjects, openDb, seedIfEmpty, updateIssue } from "./db.js";
+import { createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, listIssues, listProjects, listProjectSubtree, openDb, seedIfEmpty, updateIssue } from "./db.js";
 import {
   addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
   listMeetings, listProjectDocsById, projectId, setMeetingUrl, updateDoc, updateMeeting,
@@ -264,7 +264,16 @@ app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
   const name = String(req.body?.name ?? "").trim();
   if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án 2–6 ký tự, chữ in hoa hoặc số, bắt đầu bằng chữ" });
   if (!name) return reply.code(400).send({ error: "Thiếu tên dự án" });
-  const project = await createProject(db, key, name.slice(0, 120));
+  let parentId: number | null = null;
+  if (req.body?.parentId != null) {
+    const pid = Number(req.body.parentId);
+    if (!Number.isInteger(pid) || pid <= 0) return reply.code(400).send({ error: "Dự án cha không hợp lệ" });
+    const parent = await getProjectById(db, pid);
+    if (!parent) return reply.code(404).send({ error: "Không có dự án cha" });
+    if (parent.parentId != null) return reply.code(400).send({ error: "Chỉ hỗ trợ tạo dự án con dưới dự án chính" });
+    parentId = parent.id;
+  }
+  const project = await createProject(db, key, name.slice(0, 120), parentId);
   if (!project) return reply.code(409).send({ error: `Mã ${key} đã có` });
   changed();
   broadcast({ type: "project.created", project });
@@ -277,21 +286,29 @@ app.delete<{ Params: { key: string } }>("/api/projects/:key", async (req, reply)
   if (blocked) return reply.code(403).send({ error: blocked });
   const key = String(req.params.key ?? "").trim().toUpperCase();
   if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án không hợp lệ" });
-  const projBoards = await boards.list(key);
+  const subtree = await listProjectSubtree(db, key);
+  if (!subtree.length) return reply.code(404).send({ error: "Không có dự án này" });
   await boards.flush();
-  for (const b of projBoards) {
-    await boards.remove(b.id);
-    for (const [ws, bid] of boardOf) {
-      if (bid === b.id) boardOf.delete(ws);
+  for (const p of subtree) {
+    const projBoards = await boards.list(p.key);
+    for (const b of projBoards) {
+      await boards.remove(b.id);
+      for (const [ws, bid] of boardOf) {
+        if (bid === b.id) boardOf.delete(ws);
+      }
     }
   }
   const deleted = await deleteProject(db, key);
   if (!deleted) return reply.code(404).send({ error: "Không có dự án này" });
-  try { rmSync(join(FILES_DIR, deleted.key), { recursive: true, force: true }); } catch {}
-  try { rmSync(join(REPOS_DIR, deleted.key), { recursive: true, force: true }); } catch {}
+  for (const p of subtree) {
+    try { rmSync(join(FILES_DIR, p.key), { recursive: true, force: true }); } catch {}
+    try { rmSync(join(REPOS_DIR, p.key), { recursive: true, force: true }); } catch {}
+  }
   changed();
-  broadcast({ type: "project.deleted", id: deleted.id, key: deleted.key });
-  return { ok: true, id: deleted.id, key: deleted.key };
+  for (const p of subtree) {
+    broadcast({ type: "project.deleted", id: p.id, key: p.key });
+  }
+  return { ok: true, id: deleted.id, key: deleted.key, deletedKeys: subtree.map((p) => p.key) };
 });
 
 app.get<{ Params: { key: string } }>("/api/projects/:key/issues", async (req) => listIssues(db, req.params.key));
@@ -341,6 +358,17 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
     });
   }
   return issue;
+});
+
+app.delete<{ Params: { id: string } }>("/api/issues/:id", async (req, reply) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ error: "Mã việc không hợp lệ" });
+  const gone = await deleteIssue(db, id);
+  if (!gone) return reply.code(404).send({ error: "Không có việc này" });
+  changed();
+  broadcast({ type: "issue.deleted", id: gone.id, projectId: gone.projectId });
+  await log(gone.projectId, actorOf(req), "issue.deleted", gone.key, { title: gone.title });
+  return { ok: true, id: gone.id };
 });
 
 // ---- checklist việc con ----
