@@ -3,7 +3,7 @@ import {
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, SEVERITY_LABEL, STATUS_LABEL,
   type GmailAccount, type Mail, type MailPatch, type MailSummary, type Project, type ProjectReport, type ReportError, type ReportIssue,
 } from "@app/shared";
-import { ApiError, createMail, deleteMail, getMail, getReport, saveMail } from "../api";
+import { ApiError, can, createMail, deleteMail, getMail, getReport, saveMail } from "../api";
 import { connectGmail, loadGmail, sendWithGmail } from "../gmail";
 import {
   IconBold, IconCheck, IconChevronDown, IconChevronUp, IconClose, IconItalic, IconList, IconMail, IconPlus, IconSend, IconTable, IconTrash,
@@ -655,7 +655,9 @@ export function ReportView({
     }
   };
 
-  const sendBlockReason = !canEditNow
+  const sendBlockReason = !can("report.send")
+    ? "Chưa có quyền gửi mail báo cáo"
+    : !canEditNow
     ? "Đang mất kết nối"
     : !gmail
       ? "Chưa kết nối Gmail"

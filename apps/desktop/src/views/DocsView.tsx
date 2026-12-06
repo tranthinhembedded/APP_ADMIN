@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { DOC_MAX_DEPTH, type Doc, type DocPatch, type Project } from "@app/shared";
+import { can } from "../api";
 import { saveBlobDownload } from "../downloads";
 import { IconChevron, IconDownload, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconTrash } from "../icons";
 import { Markdown, toggleTaskLine } from "../markdown";
@@ -273,7 +274,7 @@ export function DocsView({ project, docs, me, focusId, onCreate, onPatch, onDele
         <aside className="doclist">
           <div className="row" style={{ gap: 8 }}>
             <input className="inp grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Lọc tài liệu…" />
-            <button className="btnp" onClick={() => openCreateChild(null)} title="Tạo mục tài liệu cấp 1">
+            <button className="btnp" disabled={!can("doc.edit")} onClick={() => openCreateChild(null)} title="Tạo mục tài liệu cấp 1">
               <IconPlus size={15} />Mới
             </button>
           </div>
@@ -366,7 +367,7 @@ function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, o
           <div className={`click ${mode === "edit" ? "on" : ""}`} onClick={() => setMode("edit")}>Sửa</div>
         </div>
         {onAddChild && (
-          <button className="btn2" onClick={onAddChild} title={`Tạo trang con cấp ${level + 1} trong mục này`}>
+          <button className="btn2" disabled={!can("doc.edit")} onClick={onAddChild} title={`Tạo trang con cấp ${level + 1} trong mục này`}>
             <IconPlus size={14} />Trang con
           </button>
         )}
@@ -389,7 +390,7 @@ function DocEditor({ doc, level, descCount, parentOptions, me, fresh, onPatch, o
               <button className="btn2" onClick={() => setConfirmDel(false)}>Hủy</button>
             </>
           )
-          : <button className="btn2" onClick={() => setConfirmDel(true)}><IconTrash size={14} />Xóa</button>}
+          : <button className="btn2" disabled={!can("doc.delete")} onClick={() => setConfirmDel(true)}><IconTrash size={14} />Xóa</button>}
       </div>
       <div className="row doc-meta-row">
         <span className="tag">Cấp {level}/{DOC_MAX_DEPTH}</span>

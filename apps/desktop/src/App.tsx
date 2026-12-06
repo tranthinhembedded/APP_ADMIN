@@ -10,8 +10,9 @@ import {
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo,
 } from "@app/shared";
 import {
-  DEFAULT_BACKUP_DIR, api, baseUrl, code, connectEvents, daily, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, openExternal, osNotify, readNotifications, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
+  DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, lanIp, listBoards, listMails, listNotifications, onAuthLost, openExternal, osNotify, readNotifications, setApiToken, tailscaleIp, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig,
+  setMySession, can,
 } from "./api";
 import { accountRows, attention, checkAccounts } from "./accounts";
 import {
@@ -20,7 +21,7 @@ import {
 } from "./downloads";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconMail, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconLogOut, IconMail, IconMeetings,
   IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -42,6 +43,7 @@ import { ReportView, sortMails } from "./views/ReportView";
 import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
 import { ImportKanbanModal } from "./views/ImportKanbanModal";
 import { DailyTasksView, localTodayYmd } from "./views/DailyTasksView";
+import { PinGate, type AuthCheckState } from "./views/PinGate";
 import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
@@ -89,7 +91,128 @@ function isNewerVersion(remote: string, mine: string): boolean {
 export default function App() {
   const [cfg, setCfg] = useState<MachineConfig | null>(loadConfig);
   if (!cfg) return <Setup onDone={(c) => { saveConfig(c); setCfg(c); }} />;
-  return <Shell cfg={cfg} onReset={() => { saveConfig(null); setCfg(null); }} />;
+  return (
+    <AppSession
+      cfg={cfg}
+      onUpdateCfg={(next) => { saveConfig(next); setCfg(next); }}
+      onReset={() => { setApiToken(""); saveConfig(null); setCfg(null); }}
+    />
+  );
+}
+
+// ================= khởi động server + kiểm tra phiên PIN =================
+function AppSession({
+  cfg,
+  onUpdateCfg,
+  onReset,
+}: {
+  cfg: MachineConfig;
+  onUpdateCfg: (c: MachineConfig) => void;
+  onReset: () => void;
+}) {
+  const base = useMemo(() => baseUrl(cfg), [cfg]);
+  const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
+  const [hostErr, setHostErr] = useState<string | null>(null);
+  const [ip, setIp] = useState<string | null>(null);
+  const [tsIp, setTsIp] = useState<string | null>(null);
+  const [serverReady, setServerReady] = useState(false);
+  const [authState, setAuthState] = useState<AuthCheckState>({ state: "checking" });
+
+  // Trạm chủ: khởi động server nội bộ một lần duy nhất cho phiên làm việc.
+  useEffect(() => {
+    if (cfg.role !== "host" || !inTauri) return;
+    startHostServer(cfg.dataDir, cfg.backupDir ?? "").then(setHostInfo).catch((e) => setHostErr(String(e)));
+    lanIp().then(setIp);
+    tailscaleIp().then(setTsIp);
+  }, [cfg.role, cfg.dataDir, cfg.backupDir]);
+
+  // Chờ /api/health sẵn sàng rồi xác thực token đang lưu (nếu có).
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const check = async () => {
+      try {
+        const r = await fetch(`${base}/api/health`);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (cancelled) return;
+        setServerReady(true);
+        const tok = getApiToken();
+        if (!tok) {
+          setAuthState({ state: "locked", reason: "" });
+          return;
+        }
+        try {
+          const me = await auth.me(base);
+          if (cancelled) return;
+          setApiUser(me.name);
+          if (me.name !== cfg.userName.trim()) {
+            onUpdateCfg({ ...cfg, userName: me.name });
+          }
+          setMySession(me);
+          setAuthState({ state: "ready", session: me });
+        } catch {
+          if (cancelled) return;
+          setApiToken("");
+          setAuthState({ state: "locked", reason: "" });
+        }
+      } catch {
+        if (!cancelled) timer = window.setTimeout(check, 900);
+      }
+    };
+    void check();
+    return () => { cancelled = true; if (timer) window.clearTimeout(timer); };
+  }, [base]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Mất phiên (401 no_token hoặc WS 4401 do đổi/xóa PIN, xóa thành viên) -> về ngay màn PIN.
+  useEffect(() => onAuthLost((reason) => {
+    setApiToken("");
+    setAuthState({ state: "locked", reason });
+  }), []);
+
+  const handleLogout = useCallback(async () => {
+    await auth.logout(base);
+    setAuthState({ state: "locked", reason: "Đã đăng xuất khỏi máy này." });
+  }, [base]);
+
+  if (authState.state !== "ready") {
+    return (
+      <div className="frame">
+        <TitleBar />
+        <PinGate
+          cfg={cfg}
+          base={base}
+          reason={authState.state === "locked" ? authState.reason : ""}
+          serverReady={serverReady}
+          hostErr={hostErr}
+          onSuccess={(session) => {
+            setApiUser(session.name);
+            if (session.name !== cfg.userName.trim()) {
+              onUpdateCfg({ ...cfg, userName: session.name });
+            }
+            setMySession(session);
+            setAuthState({
+              state: "ready",
+              session: { name: session.name, isHost: session.isHost, createdAt: session.createdAt, perms: session.perms },
+            });
+          }}
+          onSwitchMachine={onReset}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <Shell
+      cfg={cfg}
+      hostInfo={hostInfo}
+      hostErr={hostErr}
+      setHostErr={setHostErr}
+      ip={ip}
+      tsIp={tsIp}
+      onLogout={handleLogout}
+      onReset={onReset}
+    />
+  );
 }
 
 // ================= khung cửa sổ =================
@@ -163,14 +286,28 @@ function Setup({ onDone }: { onDone: (c: MachineConfig) => void }) {
 }
 
 // ================= màn chính =================
-function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
+function Shell({
+  cfg,
+  hostInfo,
+  hostErr,
+  setHostErr,
+  ip,
+  tsIp,
+  onLogout,
+  onReset,
+}: {
+  cfg: MachineConfig;
+  hostInfo: HostInfo | null;
+  hostErr: string | null;
+  setHostErr: (e: string | null) => void;
+  ip: string | null;
+  tsIp: string | null;
+  onLogout: () => Promise<void>;
+  onReset: () => void;
+}) {
   const base = useMemo(() => baseUrl(cfg), [cfg]);
   const [link, setLink] = useState<LinkState>("connecting");
   const [online, setOnline] = useState(0);
-  const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
-  const [hostErr, setHostErr] = useState<string | null>(null);
-  const [ip, setIp] = useState<string | null>(null);
-  const [tsIp, setTsIp] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const activeRef = useRef<string | null>(active);
@@ -438,14 +575,6 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   const flash = (m: string, ok = false) => { setToast({ m, ok }); window.setTimeout(() => setToast(null), 3000); };
 
-  // Trạm chủ: chạy server kèm app.
-  useEffect(() => {
-    if (cfg.role !== "host" || !inTauri) return;
-    startHostServer(cfg.dataDir, cfg.backupDir ?? "").then(setHostInfo).catch((e) => setHostErr(String(e)));
-    lanIp().then(setIp);
-    tailscaleIp().then(setTsIp);
-  }, [cfg]);
-
   // Chưa nối được: xem server có chết không, chết thì báo rõ thay vì chờ mãi.
   useEffect(() => {
     if (cfg.role !== "host" || !inTauri || !hostInfo || link === "online") return;
@@ -454,7 +583,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       if (code !== null) setHostErr(`SERVER DỪNG (MÃ ${code}) – XEM LOG ${hostInfo.log_file}`);
     }, 1500);
     return () => clearInterval(t);
-  }, [cfg, hostInfo, link]);
+  }, [cfg, hostInfo, link, setHostErr]);
 
   const loadProjects = useCallback(async () => {
     const ps = await api<Project[]>(base, "/api/projects");
@@ -522,7 +651,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
         setMembers((list) => list.map((m) => ({ ...m, online: uSet.has(m.name) })));
       }
     }
-    if (ev.type === "member.added") {
+    if (ev.type === "member.added" || ev.type === "member.updated") {
       setMembers((list) => {
         const next = list.some((m) => m.name === ev.member.name)
           ? list.map((m) => (m.name === ev.member.name ? ev.member : m))
@@ -1502,7 +1631,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             <span className="r">{myCount}</span>
           </div>
           <div className="sec row">DỰ ÁN<div className="grow" />
-            <button className="addp" onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title="Thêm dự án">
+            <button className="addp" disabled={!can("project.manage")} onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title={can("project.manage") ? "Thêm dự án" : "Chưa có quyền tạo dự án"}>
               <IconPlus size={14} />
             </button>
           </div>
@@ -1617,6 +1746,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                         type="button"
                         className="xbtn proj-add"
                         aria-label={`Thêm dự án con cho ${p.key}`}
+                        disabled={!can("project.manage")}
                         title="Thêm dự án con"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1625,7 +1755,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                       >
                         <IconPlus size={12} />
                       </button>
-                      {cfg.role === "host" && (
+                      {can("project.delete") && (
                         <button
                           type="button"
                           className="xbtn proj-del"
@@ -1653,7 +1783,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                               <div className={`it proj subproj click ${spAct ? "act" : ""}`} onClick={() => selectProject(sp)}>
                                 <span className={`chev ${spOpen ? "open" : ""}`}><IconChevron size={12} /></span>
                                 <span className="ell grow" title={`${sp.name} (${sp.key})`}>{sp.name}</span>
-                                {cfg.role === "host" && (
+                                {can("project.delete") && (
                                   <button
                                     type="button"
                                     className="xbtn proj-del"
@@ -1684,6 +1814,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
             <div className="grow ell">{cfg.userName} <span className="lv">· {cfg.role === "host" ? "Trạm chủ" : "Thành viên"}</span></div>
+            <button className="xbtn" title="Đăng xuất / Khóa PIN" aria-label="Đăng xuất" onClick={() => void onLogout()}>
+              <IconLogOut size={14} />
+            </button>
             <button className="link" onClick={onReset}>Đổi</button>
           </div>
         </aside>
@@ -1735,8 +1868,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
                 allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
                 onRef={handleChatRef}
-                onAddMember={addMember}
-                onRemoveMember={removeMember}
+                onAddMember={cfg.role === "host" ? addMember : undefined}
+                onRemoveMember={cfg.role === "host" ? removeMember : undefined}
                 onCreateGroup={() => canEdit() && setNewConvMode("group")}
                 onStartDirect={startDirect}
                 onFlash={flash} />
@@ -1826,6 +1959,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           members={members}
           onlineUsers={onlineUsers}
           me={meName}
+          isHost={cfg.role === "host"}
           onSubmit={createProject}
           onCancel={() => { setNewProject(false); setNewProjectParent(null); }}
         />
@@ -1885,7 +2019,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           me={meName}
           initialMode={newConvMode}
           onRefreshMembers={loadMembers}
-          onAddMember={addMember}
+          onAddMember={cfg.role === "host" ? addMember : undefined}
           onSubmit={createConversation}
           onCancel={() => setNewConvMode(null)}
         />
@@ -1923,6 +2057,11 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           onGoogleConnect={connectGoogle}
           onGoogleDisconnect={disconnectGoogle}
           isHost={cfg.role === "host"}
+          meName={meName}
+          membersList={members}
+          onlineUsers={onlineUsers}
+          onLogout={async () => { setSettingsOpen(false); await onLogout(); }}
+          onRefreshMembers={loadMembers}
           myVersion={myVersion}
           remoteUpdate={remoteUpdate}
           updateAvailable={updateAvailable}
@@ -2129,7 +2268,7 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
         <div className="grow" />
         {viewSwitch}
         <button className="btn2" onClick={onImport}><IconUpload size={14} />Nhập Excel / CSV</button>
-        <button className="btnp" onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
+        <button className="btnp" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={15} />Tạo việc</button>
       </div>
       <div className="split">
         <div className="cols">
@@ -2197,7 +2336,7 @@ function Board({ project, parentProject, onOpenParent, issues, members, onMove, 
                     />
                   ))}
                   {s === "todo" && !adding && (
-                    <button className="quickadd" onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
+                    <button className="quickadd" disabled={!can("issue.edit")} onClick={() => setAdding(true)}><IconPlus size={14} />Thêm việc</button>
                   )}
                 </div>
               </section>
@@ -2282,7 +2421,8 @@ function Card({ issue, members, on, onClick, onAssign, onDelete }: {
             type="button"
             className="xbtn card-del"
             aria-label={`Xóa việc ${issue.key}`}
-            title={`Xóa việc ${issue.key}`}
+            title={can("issue.delete") ? `Xóa việc ${issue.key}` : "Chưa có quyền xóa việc"}
+            disabled={!can("issue.delete")}
             onClick={(e) => { e.stopPropagation(); setConfirmDel(true); }}
           >
             <IconTrash size={12} />

@@ -1,7 +1,7 @@
 // Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án. Tin nhắn nằm chung bảng chat_messages
 // (conversation_id thay cho project_id). Thành viên nhận biết qua tên; chưa có đăng nhập.
 import {
-  CHAT_PAGE, chatSnippet, type ChatAttachment, type ConversationInfo, type Conversation, type ConversationKind, type ConversationMessage, type Member,
+  CHAT_PAGE, chatSnippet, cleanPerms, type ChatAttachment, type ConversationInfo, type Conversation, type ConversationKind, type ConversationMessage, type Member,
 } from "@app/shared";
 import type { Db } from "./db.js";
 
@@ -13,13 +13,21 @@ export async function touchMember(db: Db, name: string): Promise<boolean> {
      RETURNING (xmax = 0) AS added`, [name]);
   return r.rows[0]?.added ?? false;
 }
+/** Chỉ cập nhật giờ thấy gần nhất, không tạo thành viên mới. */
+export async function seenMember(db: Db, name: string): Promise<void> {
+  await db.query(`UPDATE members SET last_seen = now() WHERE name = $1`, [name]);
+}
+interface MemberRow { name: string; last_seen: Date; has_pin: boolean; perms: string[] | null }
+const MEMBER_SELECT = `SELECT name, last_seen, pin_hash IS NOT NULL AS has_pin, perms FROM members`;
+const toMember = (r: MemberRow, online: Set<string>): Member =>
+  ({ name: r.name, online: online.has(r.name), lastSeen: new Date(r.last_seen).toISOString(), hasPin: r.has_pin, perms: cleanPerms(r.perms) });
 export async function getMember(db: Db, name: string, online: Set<string>): Promise<Member | null> {
-  const r = (await db.query<{ name: string; last_seen: Date }>(`SELECT name, last_seen FROM members WHERE name = $1`, [name])).rows[0];
-  return r ? { name: r.name, online: online.has(r.name), lastSeen: new Date(r.last_seen).toISOString() } : null;
+  const r = (await db.query<MemberRow>(`${MEMBER_SELECT} WHERE name = $1`, [name])).rows[0];
+  return r ? toMember(r, online) : null;
 }
 export async function listMembers(db: Db, online: Set<string>): Promise<Member[]> {
-  const rows = (await db.query<{ name: string; last_seen: Date }>(`SELECT name, last_seen FROM members ORDER BY lower(name)`)).rows;
-  return rows.map((r) => ({ name: r.name, online: online.has(r.name), lastSeen: new Date(r.last_seen).toISOString() }));
+  const rows = (await db.query<MemberRow>(`${MEMBER_SELECT} ORDER BY lower(name)`)).rows;
+  return rows.map((r) => toMember(r, online));
 }
 /** Những tên trong danh sách chưa có trong bảng members. */
 export async function unknownMembers(db: Db, names: string[]): Promise<string[]> {

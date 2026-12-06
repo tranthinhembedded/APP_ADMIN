@@ -1,11 +1,14 @@
 import {
-  DEFAULT_PORT, FILE_NAME_HEADER, NOTIFICATION_PAGE, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER, USER_HEADER,
+  DEFAULT_PORT, FILE_NAME_HEADER, NOTIFICATION_PAGE, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER, USER_HEADER, TOKEN_HEADER, TOKEN_QUERY,
+  type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type Member, type PinChange, type PinReset,
+  ALL_PERMS, type Permission,
   type AppUpdateInfo, type DailyTask, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type NotificationList, type ServerEvent, type UpdateStatus,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
+import { useSyncExternalStore } from "react";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
 
@@ -40,22 +43,87 @@ export const openExternal = (target: string) =>
   inTauri ? invoke<void>("open_external", { target }) : Promise.resolve(void window.open(target, "_blank"));
 export const tailscaleIp = () => (inTauri ? invoke<string | null>("tailscale_ip") : Promise.resolve(null));
 
-// ---- REST ----
-// Tên người dùng gửi kèm mọi request để server ghi nhật ký hoạt động.
+// ---- phiên đăng nhập PIN ----
+// Token phiên lưu trên máy để mở lại app không phải nhập PIN. Server lấy người thao tác từ token,
+// không tin tên gửi kèm (USER_HEADER chỉ còn để tương thích).
+const TOKEN_KEY = "app-admin.token";
 let apiUser = "";
+let apiToken = localStorage.getItem(TOKEN_KEY) ?? "";
 export const setApiUser = (name: string) => { apiUser = name; };
+export const getApiToken = () => apiToken;
+/** Lưu token sau khi đăng nhập; "" = đăng xuất (xóa khỏi máy). */
+export const setApiToken = (token: string) => {
+  apiToken = token;
+  if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY);
+};
+/** Header cho fetch/XHR tự viết ở nơi khác (tải file lên, bảng trắng…). */
+export const authHeaders = (): Record<string, string> => ({
+  [TOKEN_HEADER]: apiToken,
+  ...(apiUser ? { [USER_HEADER]: encodeURIComponent(apiUser) } : {}),
+});
+/** Gắn ?token= vào URL cho chỗ không gắn được header: <img src>, tải file bằng Rust, mở link. */
+export const withToken = (url: string) => (apiToken ? `${url}${url.includes("?") ? "&" : "?"}${TOKEN_QUERY}=${encodeURIComponent(apiToken)}` : url);
 
+// Phiên hết hạn hoặc bị thu hồi (401 no_token, WebSocket đóng mã 4401): app đưa về màn đăng nhập.
+const authLostHandlers = new Set<(reason: string) => void>();
+/** Nghe sự kiện mất phiên; trả về hàm hủy. */
+export function onAuthLost(fn: (reason: string) => void): () => void {
+  authLostHandlers.add(fn);
+  return () => { authLostHandlers.delete(fn); };
+}
+const authLost = (reason: string) => authLostHandlers.forEach((fn) => { try { fn(reason); } catch (err) { console.error(err); } });
+
+/** Lỗi API: status + reason (khi bị chặn vì đăng nhập/quyền). reconnect = true: token Gmail trên máy hỏng, cần Kết nối Gmail lại. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly reconnect = false, readonly reason?: AuthFailReason, readonly detail?: AuthError) { super(message); }
+}
+const toApiError = (status: number, j: (Partial<AuthError> & { reconnect?: boolean }) | null) => {
+  if (status === 401 && j?.reason === "no_token") authLost(j.error ?? "Cần đăng nhập lại");
+  return new ApiError(j?.error ?? `HTTP ${status}`, status, !!j?.reconnect, j?.reason, j?.reason ? (j as AuthError) : undefined);
+};
+
+// ---- REST ----
 export async function api<T>(base: string, path: string, init?: { method: string; body?: unknown }): Promise<T> {
-  const headers: Record<string, string> = { [USER_HEADER]: encodeURIComponent(apiUser) };
+  const headers = authHeaders();
   if (init?.body) headers["content-type"] = "application/json";
   const r = await fetch(base + path, {
     method: init?.method ?? "GET",
     headers,
     body: init?.body ? JSON.stringify(init.body) : undefined,
   });
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `HTTP ${r.status}`);
+  if (!r.ok) throw toApiError(r.status, await r.json().catch(() => null));
   return r.json();
 }
+
+// ---- đăng nhập PIN và quản lý thành viên ----
+export const auth = {
+  /** Lỗi ném ra là ApiError: xem reason (need_pin, need_setup, wrong_pin + detail.triesLeft, locked + detail.retryAfterSec…). */
+  login: async (base: string, body: AuthLogin): Promise<AuthSession> => {
+    const s = await api<AuthSession>(base, "/api/auth/login", { method: "POST", body });
+    setApiToken(s.token);
+    setApiUser(s.name);
+    return s;
+  },
+  me: (base: string) => api<AuthMe>(base, "/api/auth/me"),
+  /** Đăng xuất trên server rồi xóa token khỏi máy (server lỗi vẫn xóa). */
+  logout: async (base: string) => {
+    try { await api<{ ok: true }>(base, "/api/auth/logout", { method: "POST" }); } finally { setApiToken(""); }
+  },
+  changePin: (base: string, body: PinChange) => api<{ ok: true }>(base, "/api/auth/pin", { method: "POST", body }),
+};
+export const members = {
+  list: (base: string) => api<Member[]>(base, "/api/members"),
+  /** Chỉ trạm chủ. pin bỏ trống = người đó tự đặt ở lần đăng nhập đầu. perms bỏ trống = quyền mặc định (Kỹ sư). */
+  add: (base: string, name: string, pin?: string, perms?: Permission[]) => api<Member>(base, "/api/members", { method: "POST", body: { name, pin, perms } }),
+  /** Chỉ trạm chủ: tích quyền cho một người. */
+  setPerms: (base: string, name: string, perms: Permission[]) =>
+    api<Member>(base, `/api/members/${encodeURIComponent(name)}/perms`, { method: "PUT", body: { perms } }),
+  /** Chỉ trạm chủ. pin bỏ trống = xóa PIN để người đó tự đặt lại. */
+  setPin: (base: string, name: string, body: PinReset) =>
+    api<Member>(base, `/api/members/${encodeURIComponent(name)}/pin`, { method: "POST", body }),
+  /** Chỉ trạm chủ. */
+  remove: (base: string, name: string) => api<{ ok: true; name: string }>(base, `/api/members/${encodeURIComponent(name)}`, { method: "DELETE" }),
+};
 
 // ---- WebSocket tự nối lại ----
 export type LinkState = "connecting" | "online" | "offline";
@@ -75,25 +143,31 @@ export function sendEvent(ev: ClientEvent): boolean {
   return true;
 }
 
+const WS_UNAUTHORIZED = 4401; // server đóng kết nối với mã này khi token sai hoặc bị thu hồi
+
 export function connectEvents(base: string, onEvent: (e: ServerEvent) => void, onState: (s: LinkState) => void) {
   let ws: WebSocket | null = null;
   let timer: number | undefined;
   let stopped = false;
   const open = () => {
     onState("connecting");
-    // Gửi kèm tên để server biết ai đang online và chỉ đẩy tin trò chuyện riêng tới đúng người.
-    ws = new WebSocket(base.replace(/^http/, "ws") + "/ws?user=" + encodeURIComponent(apiUser));
+    // Gửi kèm token phiên: server biết ai đang online, chỉ đẩy sự kiện của dự án mình được vào.
+    ws = new WebSocket(withToken(base.replace(/^http/, "ws") + "/ws"));
     const me = ws;
+    let revokedReason = "";
     ws.onopen = () => { liveWs = me; onState("online"); };
     ws.onmessage = (m) => {
       const e = JSON.parse(m.data) as ServerEvent;
+      if (e.type === "auth.revoked") revokedReason = e.reason;
       onEvent(e);
       listeners.forEach((fn) => { try { fn(e); } catch (err) { console.error(err); } });
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (liveWs === me) liveWs = null;
       if (stopped) return;
       onState("offline");
+      // Phiên hết hiệu lực: không nối lại, báo app về màn đăng nhập.
+      if (ev.code === WS_UNAUTHORIZED) { authLost(revokedReason || "Cần đăng nhập lại"); return; }
       timer = window.setTimeout(open, 2000);
     };
   };
@@ -119,14 +193,12 @@ export const createMail = (base: string, key: string, p: MailPatch = {}) =>
   api<Mail>(base, `/api/projects/${key}/mails`, { method: "POST", body: p });
 export const saveMail = (base: string, id: number, p: MailPatch) => api<Mail>(base, `/api/mails/${id}`, { method: "PATCH", body: p });
 export const deleteMail = (base: string, id: number) => api<Mail>(base, `/api/mails/${id}`, { method: "DELETE" });
-/** Lỗi có reconnect = true: token Gmail trên máy hỏng, cần Kết nối Gmail lại. */
-export class ApiError extends Error { constructor(message: string, readonly status: number, readonly reconnect: boolean) { super(message); } }
 export async function apiPost<T>(base: string, path: string, body: unknown): Promise<T> {
   const r = await fetch(base + path, {
-    method: "POST", headers: { [USER_HEADER]: encodeURIComponent(apiUser), "content-type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => null);
-  if (!r.ok) throw new ApiError(j?.error ?? `HTTP ${r.status}`, r.status, !!j?.reconnect);
+  if (!r.ok) throw toApiError(r.status, j);
   return j as T;
 }
 export const gmailAuth = (base: string, redirect: string, loginHint?: string) =>
@@ -193,7 +265,7 @@ export const code = {
   files: (base: string, id: number, ref = "") => api<{ paths: string[]; truncated: boolean }>(base, `/api/repos/${id}/files${qs({ ref })}`),
   blob: (base: string, id: number, ref: string, path: string) => api<RepoBlob>(base, `/api/repos/${id}/blob${qs({ ref, path })}`),
   /** URL file thô: ảnh/PDF mở thẳng (<img src>), còn lại tải về. */
-  rawUrl: (base: string, id: number, ref: string, path: string) => `${base}/api/repos/${id}/raw${qs({ ref, path })}`,
+  rawUrl: (base: string, id: number, ref: string, path: string) => withToken(`${base}/api/repos/${id}/raw${qs({ ref, path })}`),
   /** Lịch sử commit: theo nhánh (ref), theo file/thư mục (path), hoặc mọi nhánh (all) để vẽ đồ thị. Mới nhất trước. */
   commits: (base: string, id: number, o: { ref?: string; path?: string; all?: boolean; skip?: number; limit?: number } = {}) =>
     api<CommitSummary[]>(base, `/api/repos/${id}/commits${qs({ ref: o.ref, path: o.path, all: o.all, skip: o.skip, limit: o.limit })}`),
@@ -225,7 +297,7 @@ export function uploadUpdatePackage(
     xhr.setRequestHeader(FILE_NAME_HEADER, encodeURIComponent(file.name));
     xhr.setRequestHeader(UPDATE_VERSION_HEADER, version.trim());
     if (notes.trim()) xhr.setRequestHeader(UPDATE_NOTES_HEADER, encodeURIComponent(notes.trim()));
-    if (apiUser) xhr.setRequestHeader(USER_HEADER, encodeURIComponent(apiUser));
+    Object.entries(authHeaders()).forEach(([k, v]) => xhr.setRequestHeader(k, v));
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
     };
@@ -271,3 +343,26 @@ export const daily = {
   carryOver: (base: string, fromDate: string, toDate: string) =>
     api<{ added: DailyTask[] }>(base, "/api/daily-tasks/carry-over", { method: "POST", body: { fromDate, toDate } }),
 };
+
+// ---- quyền của phiên đang đăng nhập (máy trạm chủ đủ quyền). Server vẫn kiểm lại từng API. ----
+let myPerms: Permission[] = [];
+let myHost = false;
+let permVer = 0;
+const permSubs = new Set<() => void>();
+export function setMySession(s: { perms?: Permission[]; isHost: boolean }) {
+  myPerms = s.isHost ? ALL_PERMS : (s.perms ?? []);
+  myHost = s.isHost;
+  permVer++;
+  permSubs.forEach((f) => f());
+}
+/** Có quyền này không (để làm mờ nút). */
+export const can = (p: Permission) => myHost || myPerms.includes(p);
+/** Dùng trong component: vẽ lại khi quyền đổi, trả về hàm can. */
+export function useCan(): (p: Permission) => boolean {
+  useSyncExternalStore((f) => { permSubs.add(f); return () => { permSubs.delete(f); }; }, () => permVer);
+  return can;
+}
+// Trạm chủ vừa tích lại quyền của mình: áp ngay, không cần đăng nhập lại.
+subscribeEvents((e) => {
+  if (e.type === "member.updated" && !myHost && e.member.name === apiUser) setMySession({ perms: e.member.perms, isHost: false });
+});
