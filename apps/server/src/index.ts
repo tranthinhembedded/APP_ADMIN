@@ -8,8 +8,10 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, parseAssignees, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE, USER_HEADER,
+  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, parseAssignees, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE,
   MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
+  PIN_MAX, PIN_MIN, PIN_RE, TOKEN_HEADER, TOKEN_QUERY,
+  type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type PinChange, type PinReset,
   type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
@@ -27,8 +29,9 @@ import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./c
 import { addChatUpload, addMessage, deleteMessage, findChatUploadScope, getChatUpload, getMessage, isChatImageMime, listMessages, resolveChatAttachments } from "./chat.js";
 import {
   addConversationMessage, addMembers, createGroup, deleteMember, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
-  listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, touchMember, unknownMembers,
+  listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, seenMember, touchMember, unknownMembers,
 } from "./conversations.js";
+import { PinGuard, Sessions, countMembers, createMember, findMemberAuth, hashPin, setPinHash, verifyPin } from "./auth.js";
 import { Google, GoogleError, googleDirFor } from "./google.js";
 import { GitError, GitStore, cleanPath, gitVersion, httpBackend } from "./git.js";
 import {
@@ -41,6 +44,13 @@ import { createMail, deleteMail, getMail, listMails, markSent, summary, updateMa
 import { EMAIL_RE, GmailError, GmailRelay } from "./gmail.js";
 import { findRepoRow, getRepoRow, insertRepo, listRepoRows, setRepoDescription, toRepo, touchPushed, type RepoRow } from "./repos.js";
 import { DAILY_DATE_RE, carryOverDailyTasks, createDailyTask, deleteDailyTask, listDailyDates, listDailyTasks, updateDailyTask } from "./daily.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    authUser?: string; // tên thành viên của phiên đăng nhập (hook onRequest gắn vào)
+    authToken?: string;
+  }
+}
 
 // App desktop truyền phiên bản của nó vào; chạy riêng (dev) thì là "dev".
 const VERSION = process.env.APP_VERSION ?? "dev";
@@ -106,11 +116,13 @@ app.addContentTypeParser("application/octet-stream", (_req, payload, done) => do
 app.addContentTypeParser(["application/x-git-upload-pack-request", "application/x-git-receive-pack-request"], (_req, payload, done) => done(null, payload));
 await app.register(websocket);
 
-// ---- realtime ----
-const clients = new Set<WebSocket>();
-const clientUser = new Map<WebSocket, string>(); // máy nào đang đăng nhập tên gì (từ /ws?user=)
-const send = (ws: WebSocket, ev: ServerEvent) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(ev));
-const broadcast = (ev: ServerEvent) => clients.forEach((ws) => send(ws, ev));
+// ---- đăng nhập PIN: phiên theo token ----
+const sessions = new Sessions(db, (msg) => app.log.error(msg));
+await sessions.load();
+const pinGuard = new PinGuard();
+
+// ---- quyền dự án: danh sách thành viên từng dự án giữ trong RAM để kiểm mọi API và lọc sự kiện realtime ----
+// Dự án chưa có danh sách thành viên = mọi người trên trạm chủ đều vào được (giữ như cũ).
 const sameUser = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const hasUser = (list: Iterable<string>, user: string) => {
   const u = user.trim().toLowerCase();
@@ -118,10 +130,75 @@ const hasUser = (list: Iterable<string>, user: string) => {
   for (const item of list) if (item.trim().toLowerCase() === u) return true;
   return false;
 };
+const projectAccess = new Map<number, { key: string; members: string[] }>();
+const refreshProjectAccess = async () => {
+  const list = await listProjects(db);
+  projectAccess.clear();
+  for (const p of list) projectAccess.set(p.id, { key: p.key, members: p.members });
+};
+await refreshProjectAccess();
+const canSee = (projectId: number, user: string) => {
+  const p = projectAccess.get(projectId);
+  return !!p && !!user && (p.members.length === 0 || hasUser(p.members, user));
+};
+const projectIdOfKey = (key: string) => {
+  for (const [id, p] of projectAccess) if (p.key === key) return id;
+  return null;
+};
+
+// ---- realtime ----
+// Mọi kết nối /ws đều đã đăng nhập (token trong ?token=), nên clientUser có đủ mọi máy đang mở.
+const clients = new Set<WebSocket>();
+const clientUser = new Map<WebSocket, string>(); // máy nào đang đăng nhập tên gì
+const clientToken = new Map<WebSocket, string>(); // để đóng đúng máy khi phiên bị thu hồi
+const WS_UNAUTHORIZED = 4401;
+const send = (ws: WebSocket, ev: ServerEvent) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(ev));
+const sendWhere = (ev: ServerEvent, ok: (user: string) => boolean) => clientUser.forEach((u, ws) => { if (ok(u)) send(ws, ev); });
+/** Sự kiện thuộc dự án nào: projectId ở ngoài hoặc trong đối tượng đi kèm (issue, doc, activity…). null = sự kiện chung. */
+const eventProjectId = (ev: ServerEvent): number | null => {
+  if ("projectId" in ev && typeof ev.projectId === "number") return ev.projectId;
+  for (const v of Object.values(ev)) {
+    const pid = v && typeof v === "object" ? (v as { projectId?: unknown }).projectId : undefined;
+    if (typeof pid === "number") return pid;
+  }
+  return null;
+};
+/** Gửi tới mọi máy; sự kiện của một dự án chỉ tới người vào được dự án đó. */
+const broadcast = (ev: ServerEvent) => {
+  if (ev.type === "project.created" || ev.type === "project.updated") {
+    const p = ev.project;
+    const before = projectAccess.get(p.id);
+    projectAccess.set(p.id, { key: p.key, members: p.members });
+    sendWhere(ev, (u) => canSee(p.id, u));
+    // Người vừa bị bỏ khỏi dự án: báo như dự án đã xóa để app gỡ dự án khỏi danh sách.
+    if (before) {
+      const sawBefore = (u: string) => before.members.length === 0 || hasUser(before.members, u);
+      sendWhere({ type: "project.deleted", id: p.id, key: p.key }, (u) => sawBefore(u) && !canSee(p.id, u));
+    }
+    return;
+  }
+  if (ev.type === "project.deleted") {
+    const id = ev.id;
+    sendWhere(ev, (u) => canSee(id, u));
+    projectAccess.delete(id);
+    return;
+  }
+  const pid = eventProjectId(ev);
+  sendWhere(ev, (u) => pid === null || canSee(pid, u));
+};
 /** Chỉ gửi tới máy của những người trong danh sách (sự kiện trò chuyện riêng & kênh dự án giới hạn thành viên). */
 const sendTo = (names: Iterable<string>, ev: ServerEvent) => {
   const want = new Set([...names].map((n) => n.trim().toLowerCase()).filter(Boolean));
   clientUser.forEach((u, ws) => { if (want.has(u.trim().toLowerCase())) send(ws, ev); });
+};
+/** Báo và đóng kết nối realtime của các phiên vừa bị thu hồi. */
+const kickTokens = (tokens: Iterable<string>, reason: string) => {
+  const gone = new Set(tokens);
+  clientToken.forEach((t, ws) => {
+    if (!gone.has(t)) return;
+    send(ws, { type: "auth.revoked", reason });
+    ws.close(WS_UNAUTHORIZED, "revoked");
+  });
 };
 const onlineUsers = () => new Set(clientUser.values());
 const presence = (): ServerEvent => ({ type: "presence", online: clients.size, users: [...onlineUsers()].sort() });
@@ -145,11 +222,67 @@ const google = new Google(GOOGLE_DIR, (g) => broadcast({ type: "google", google:
 // Gmail của từng người: dùng chung OAuth client với Meet, token nằm trên máy từng người.
 const gmail = new GmailRelay(() => google.clientConfig());
 
-// ---- ai thao tác: app gửi tên qua header; ghi nhật ký rồi đẩy realtime ----
-const rawUserOf = (req: FastifyRequest) => {
-  const h = req.headers[USER_HEADER];
-  try { return decodeURIComponent(String(h ?? "")).trim().slice(0, 60); } catch { return ""; }
+// ---- máy trạm chủ: request từ chính máy này (loopback) và từ app (không phải trang web lạ) ----
+// Chỉ app trên chính máy trạm chủ được quản lý thành viên, PIN, nhập Client secret, kết nối/ngắt Google.
+const APP_ORIGIN = /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost|http:\/\/localhost:1420)$/;
+const LOCAL_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const hostOnly = (req: FastifyRequest): string | null => {
+  if (!LOCAL_IPS.has(req.ip)) return "Chỉ làm được trên máy trạm chủ";
+  const o = req.headers.origin;
+  if (o && !APP_ORIGIN.test(o)) return "Nguồn gọi không hợp lệ";
+  return null;
 };
+
+// ---- kiểm đăng nhập và quyền dự án cho mọi API ----
+const PUBLIC_ROUTES = new Set(["/api/health", "/api/google/callback", "/api/update/latest", "/api/update/download", "/api/auth/login"]);
+const deny = (reply: FastifyReply, code: number, error: string, reason: AuthFailReason, extra: Partial<AuthError> = {}) =>
+  reply.code(code).send({ ...extra, error, reason } satisfies AuthError);
+const tokenOf = (req: FastifyRequest) => {
+  const h = req.headers[TOKEN_HEADER];
+  if (typeof h === "string" && h.trim()) return h.trim();
+  const q = (req.query as Record<string, unknown> | undefined)?.[TOKEN_QUERY];
+  return typeof q === "string" ? q.trim() : "";
+};
+// Route theo id của một mục: tra dự án chứa mục đó. Tin nhắn trò chuyện riêng (project_id NULL) do handler tự kiểm.
+const ITEM_PROJECT_SQL: Record<string, string> = {
+  issues: `SELECT project_id FROM issues WHERE id = $1`,
+  checklist: `SELECT i.project_id FROM checklist_items c JOIN issues i ON i.id = c.issue_id WHERE c.id = $1`,
+  docs: `SELECT project_id FROM docs WHERE id = $1`,
+  boards: `SELECT project_id FROM boards WHERE id = $1`,
+  mails: `SELECT project_id FROM mails WHERE id = $1`,
+  files: `SELECT project_id FROM files WHERE id = $1`,
+  meetings: `SELECT project_id FROM meetings WHERE id = $1`,
+  errors: `SELECT project_id FROM error_logs WHERE id = $1`,
+  repos: `SELECT project_id FROM repos WHERE id = $1`,
+  messages: `SELECT project_id FROM chat_messages WHERE id = $1`,
+};
+// Trạm chủ xóa dự án; đổi thành viên dự án đã có kiểm riêng (thành viên dự án hoặc trạm chủ).
+const ACCESS_EXEMPT = new Set(["DELETE /api/projects/:key", "PATCH /api/projects/:key/members"]);
+/** Dự án mà route này đụng tới; null = route không gắn dự án hoặc không có mục đó (handler tự trả 404). */
+async function projectOfRoute(req: FastifyRequest, route: string): Promise<number | null> {
+  if (ACCESS_EXEMPT.has(`${req.method} ${route}`)) return null;
+  const params = (req.params ?? {}) as Record<string, string>;
+  if (route.startsWith("/api/projects/:key")) return projectIdOfKey(String(params.key ?? "").trim().toUpperCase());
+  const m = /^\/api\/(\w+)\/:id(\/|$)/.exec(route);
+  const sql = m ? ITEM_PROJECT_SQL[m[1]] : undefined;
+  const id = Number(params.id);
+  if (!sql || !Number.isInteger(id) || id <= 0) return null;
+  return (await db.query<{ project_id: number | null }>(sql, [id])).rows[0]?.project_id ?? null;
+}
+app.addHook("onRequest", async (req, reply) => {
+  const route = req.routeOptions.url;
+  // Bỏ qua: không khớp route (404), preflight CORS, route công khai, cổng git (Basic auth riêng), /ws (kiểm trong handler để đóng với mã 4401).
+  if (!route || req.method === "OPTIONS" || PUBLIC_ROUTES.has(route) || route === "/ws" || route.startsWith("/git/")) return;
+  const s = sessions.get(tokenOf(req));
+  if (!s) return deny(reply, 401, "Cần đăng nhập bằng PIN", "no_token");
+  req.authUser = s.name;
+  req.authToken = s.token;
+  const pid = await projectOfRoute(req, route);
+  if (pid !== null && !canSee(pid, s.name)) return deny(reply, 403, "Bạn không thuộc dự án này", "forbidden");
+});
+
+// ---- ai thao tác: tên lấy từ phiên đăng nhập; ghi nhật ký rồi đẩy realtime ----
+const rawUserOf = (req: FastifyRequest) => req.authUser ?? "";
 const actorOf = (req: FastifyRequest) => rawUserOf(req) || "Không rõ";
 const canAccessProjectChat = (proj: { members: string[] }, user: string) =>
   proj.members.length === 0 || (!!user && hasUser(proj.members, user));
@@ -166,6 +299,7 @@ async function notify(recipients: Iterable<string>, n: NotifyInput) {
     for (const raw of recipients) {
       const to = raw.trim();
       if (!to || to === n.actor || to === "Không rõ" || done.has(to)) continue;
+      if (n.projectId != null && !canSee(n.projectId, to)) continue; // người ngoài dự án không nhận thông báo của dự án
       done.add(to);
       const notification = await upsertNotification(db, to, n);
       sendTo([to], { type: "notification.upserted", notification, unread: await unreadCount(db, to) });
@@ -176,33 +310,30 @@ async function notify(recipients: Iterable<string>, n: NotifyInput) {
 const memberNames = async () => (await listMembers(db, new Set())).map((m) => m.name);
 const projectKeyOf = (key: string) => key.replace(/-E?\d+$/, "");
 
-const cleanName = (v: unknown) => {
-  const raw = String(v ?? "");
-  try { return decodeURIComponent(raw).trim().slice(0, 60); } catch { return raw.trim().slice(0, 60); }
-};
-app.get<{ Querystring: { user?: string } }>("/ws", { websocket: true }, (socket, req) => {
+app.get<{ Querystring: { token?: string } }>("/ws", { websocket: true }, (socket, req) => {
+  const s = sessions.get(req.query.token);
+  if (!s) {
+    send(socket, { type: "auth.revoked", reason: "Cần đăng nhập bằng PIN" });
+    socket.close(WS_UNAUTHORIZED, "unauthorized");
+    return;
+  }
+  const user = s.name;
   clients.add(socket);
-  const user = cleanName(req.query.user);
-  if (user) clientUser.set(socket, user);
+  clientUser.set(socket, user);
+  clientToken.set(socket, s.token);
   send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
   const latestUpd = loadLatestUpdate();
   if (latestUpd) send(socket, { type: "update.available", update: latestUpd, force: false });
   broadcast(presence());
-  if (user) {
-    void touchMember(db, user).then(async (added) => {
-      if (!added) return;
-      changed();
-      const member = await getMember(db, user, onlineUsers());
-      if (member) broadcast({ type: "member.added", member });
-    }).catch(() => {});
-  }
+  void seenMember(db, user).catch(() => {});
   socket.on("message", (raw) => void onClientEvent(socket, user, raw.toString()));
   socket.on("close", () => {
     clients.delete(socket);
     clientUser.delete(socket);
+    clientToken.delete(socket);
     leaveBoard(socket);
-    if (user) void touchMember(db, user).catch(() => {});
+    void seenMember(db, user).catch(() => {});
     broadcast(presence());
   });
 });
@@ -233,12 +364,15 @@ async function onClientEvent(socket: WebSocket, user: string, raw: string) {
     if (ev?.type === "board.view") {
       leaveBoard(socket);
       const id = Number(ev.boardId);
-      if (!Number.isInteger(id) || !(await boards.info(id))) return;
+      const info = Number.isInteger(id) ? await boards.info(id) : null;
+      if (!info || !canSee(info.projectId, user)) return;
       boardOf.set(socket, id);
       announceViewers(id);
     } else if (ev?.type === "board.elements") {
       const id = Number(ev.boardId);
       if (!Array.isArray(ev.elements) || !Number.isInteger(id)) return;
+      const info = await boards.info(id);
+      if (info && !canSee(info.projectId, user)) return;
       const r = await boards.apply(id, ev.elements, actor);
       if (!r) return send(socket, { type: "board.rejected", boardId: id, reason: "Trang này đã bị xóa" });
       if (r.rejected) send(socket, { type: "board.rejected", boardId: id, reason: `Bỏ ${r.rejected} hình: hình hỏng hoặc trang đã quá nhiều hình` });
@@ -267,7 +401,95 @@ app.get("/api/health", async (): Promise<HealthInfo> => ({
 }));
 app.post("/api/backup", async () => { await runBackup("thủ công"); return backup.info; });
 
-app.get("/api/projects", async () => listProjects(db));
+// ---- đăng nhập PIN ----
+const personName = (v: unknown) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, 60) : "");
+const pinOf = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const BAD_PIN = `PIN gồm ${PIN_MIN}–${PIN_MAX} chữ số`;
+const startSession = async (req: FastifyRequest, name: string): Promise<AuthSession> => {
+  const s = await sessions.create(name);
+  void seenMember(db, name).catch(() => {});
+  return { token: s.token, name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString() };
+};
+const memberChanged = async (name: string, type: "member.added" | "member.updated") => {
+  changed();
+  const member = await getMember(db, name, onlineUsers());
+  if (member) broadcast({ type, member });
+  return member;
+};
+/** Sai PIN: đếm, quá số lần thì khóa tạm (429), chưa quá thì 401 kèm số lần còn lại. */
+const wrongPin = (reply: FastifyReply, guardKey: string) => {
+  const f = pinGuard.fail(guardKey);
+  return f.retryAfterSec
+    ? deny(reply, 429, `Sai PIN nhiều lần, thử lại sau ${Math.ceil(f.retryAfterSec / 60)} phút`, "locked", { retryAfterSec: f.retryAfterSec })
+    : deny(reply, 401, `Sai PIN, còn ${f.triesLeft} lần thử`, "wrong_pin", { triesLeft: f.triesLeft });
+};
+const lockedReply = (reply: FastifyReply, wait: number) =>
+  deny(reply, 429, `Sai PIN nhiều lần, thử lại sau ${Math.ceil(wait / 60)} phút`, "locked", { retryAfterSec: wait });
+
+app.post<{ Body: AuthLogin }>("/api/auth/login", async (req, reply) => {
+  const name = personName(req.body?.name);
+  if (!name || name === "Không rõ") return deny(reply, 400, "Nhập tên của bạn", "unknown_member");
+  const pin = pinOf(req.body?.pin);
+  const setup = req.body?.setupPin === true;
+  const guardKey = `${name.toLowerCase()}|${req.ip}`;
+  const wait = pinGuard.lockedFor(guardKey);
+  if (wait) return lockedReply(reply, wait);
+  const member = await findMemberAuth(db, name);
+  if (!member) {
+    // Chỉ máy trạm chủ được tự tạo tài khoản: lần đầu dùng (chưa có ai) hoặc chủ động đặt PIN cho tên mới.
+    if (hostOnly(req) || !(setup || (await countMembers(db)) === 0)) {
+      return deny(reply, 403, "Tài khoản chưa có trên trạm chủ. Nhờ trạm chủ thêm tên bạn vào nhóm", "unknown_member");
+    }
+    if (!pin) return deny(reply, 401, "Đặt PIN cho tài khoản mới", "need_setup");
+    if (!PIN_RE.test(pin)) return deny(reply, 400, BAD_PIN, "bad_pin");
+    await createMember(db, name, hashPin(pin));
+    await memberChanged(name, "member.added");
+    return reply.code(201).send(await startSession(req, name));
+  }
+  if (!member.pinHash) {
+    // Thành viên cũ chưa có PIN: lần đăng nhập đầu tự đặt.
+    if (!setup || !pin) return deny(reply, 401, "Tài khoản chưa có PIN, đặt PIN để tiếp tục", "need_setup");
+    if (!PIN_RE.test(pin)) return deny(reply, 400, BAD_PIN, "bad_pin");
+    await setPinHash(db, member.name, hashPin(pin));
+    await memberChanged(member.name, "member.updated");
+    return reply.code(201).send(await startSession(req, member.name));
+  }
+  if (!pin) return deny(reply, 401, "Nhập PIN", "need_pin");
+  if (!verifyPin(pin, member.pinHash)) return wrongPin(reply, guardKey);
+  pinGuard.ok(guardKey);
+  return startSession(req, member.name);
+});
+
+app.get("/api/auth/me", async (req): Promise<AuthMe> => {
+  const s = sessions.get(req.authToken)!;
+  return { name: s.name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString() };
+});
+
+app.post("/api/auth/logout", async (req) => {
+  const token = req.authToken!;
+  await sessions.revoke(token);
+  kickTokens([token], "Đã đăng xuất");
+  return { ok: true };
+});
+
+/** Đổi PIN của mình. Chưa có PIN thì không cần PIN cũ. Đổi xong các máy khác của mình phải đăng nhập lại. */
+app.post<{ Body: PinChange }>("/api/auth/pin", async (req, reply) => {
+  const next = pinOf(req.body?.newPin);
+  if (!PIN_RE.test(next)) return deny(reply, 400, BAD_PIN, "bad_pin");
+  const member = await findMemberAuth(db, rawUserOf(req));
+  if (!member) return deny(reply, 401, "Tài khoản không còn trên trạm chủ", "no_token");
+  const guardKey = `${member.name.toLowerCase()}|${req.ip}`;
+  const wait = pinGuard.lockedFor(guardKey);
+  if (wait) return lockedReply(reply, wait);
+  if (member.pinHash && !verifyPin(pinOf(req.body?.currentPin), member.pinHash)) return wrongPin(reply, guardKey);
+  pinGuard.ok(guardKey);
+  await setPinHash(db, member.name, hashPin(next));
+  kickTokens(await sessions.revokeMember(member.name, req.authToken), "PIN vừa đổi, đăng nhập lại bằng PIN mới");
+  await memberChanged(member.name, "member.updated");
+  return { ok: true };
+});
+
+app.get("/api/projects", async (req) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req))));
 
 const cleanMemberList = (raw: unknown): string[] => {
   if (!Array.isArray(raw)) return [];
@@ -284,6 +506,13 @@ const cleanMemberList = (raw: unknown): string[] => {
   }
   return out;
 };
+/** Thêm tên chưa có vào nhóm là quản lý thành viên: chỉ trạm chủ. Trả lỗi nếu máy thành viên đưa tên lạ. */
+const unknownForNonHost = async (req: FastifyRequest, names: string[]): Promise<string | null> => {
+  if (!hostOnly(req)) return null;
+  const known = await memberNames();
+  const unknown = names.filter((n) => !hasUser(known, n));
+  return unknown.length ? `Chưa có thành viên: ${unknown.join(", ")}. Nhờ trạm chủ thêm vào nhóm trước` : null;
+};
 
 app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
   const key = String(req.body?.key ?? "").trim().toUpperCase();
@@ -297,9 +526,14 @@ app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
     const parent = await getProjectById(db, pid);
     if (!parent) return reply.code(404).send({ error: "Không có dự án cha" });
     if (parent.parentId != null) return reply.code(400).send({ error: "Chỉ hỗ trợ tạo dự án con dưới dự án chính" });
+    if (!canSee(parent.id, rawUserOf(req))) return deny(reply, 403, "Bạn không thuộc dự án cha này", "forbidden");
     parentId = parent.id;
   }
   const memberList = cleanMemberList(req.body?.members);
+  // Có danh sách thành viên thì người tạo luôn nằm trong đó, để không tự khóa mình ra ngoài.
+  if (memberList.length && !hasUser(memberList, rawUserOf(req))) memberList.unshift(rawUserOf(req));
+  const unknownErr = await unknownForNonHost(req, memberList);
+  if (unknownErr) return reply.code(400).send({ error: unknownErr });
   const project = await createProject(db, key, name.slice(0, 120), parentId, memberList);
   if (!project) return reply.code(409).send({ error: `Mã ${key} đã có` });
   for (const m of memberList) {
@@ -326,6 +560,8 @@ app.patch<{ Params: { key: string }; Body: { add?: string[]; remove?: string[] }
   }
   const add = cleanMemberList(req.body?.add);
   const remove = cleanMemberList(req.body?.remove);
+  const unknownErr = await unknownForNonHost(req, add);
+  if (unknownErr) return reply.code(400).send({ error: unknownErr });
   for (const m of add) {
     const added = await touchMember(db, m);
     if (added) {
@@ -445,7 +681,7 @@ async function checklistChanged(req: FastifyRequest, issueId: number, action: "c
   const issue = await getIssue(db, issueId);
   if (!issue) return;
   changed();
-  broadcast({ type: "checklist.changed", issueId, items: await listChecklist(db, issueId) });
+  broadcast({ type: "checklist.changed", issueId, projectId: issue.projectId, items: await listChecklist(db, issueId) });
   broadcast({ type: "issue.upserted", issue });
   await log(issue.projectId, actorOf(req), action, issue.key, { title: issue.title, item });
 }
@@ -470,7 +706,8 @@ app.patch<{ Params: { id: string }; Body: ChecklistPatch }>("/api/checklist/:id"
   if (before.done !== item.done) await checklistChanged(req, item.issueId, item.done ? "check.done" : "check.undone", item.text);
   else {
     changed();
-    broadcast({ type: "checklist.changed", issueId: item.issueId, items: await listChecklist(db, item.issueId) });
+    const issue = await getIssue(db, item.issueId);
+    if (issue) broadcast({ type: "checklist.changed", issueId: item.issueId, projectId: issue.projectId, items: await listChecklist(db, item.issueId) });
   }
   return item;
 });
@@ -966,16 +1203,7 @@ async function attachMeet(m: Meeting): Promise<{ meeting: Meeting; googleError?:
   }
 }
 
-// Chỉ app trên chính máy trạm chủ được nhập Client secret, kết nối, ngắt Google.
-// Chặn cả trang web lạ mở trên máy trạm chủ gọi vào (kiểm tra Origin).
-const APP_ORIGIN = /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost|http:\/\/localhost:1420)$/;
-const LOCAL_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-const hostOnly = (req: FastifyRequest): string | null => {
-  if (!LOCAL_IPS.has(req.ip)) return "Chỉ làm được trên máy trạm chủ";
-  const o = req.headers.origin;
-  if (o && !APP_ORIGIN.test(o)) return "Nguồn gọi không hợp lệ";
-  return null;
-};
+// Chỉ app trên chính máy trạm chủ được nhập Client secret, kết nối, ngắt Google (hostOnly ở đầu file).
 const callbackUrl = () => `http://127.0.0.1:${PORT}/api/google/callback`;
 const page = (ok: boolean, msg: string) => `<!doctype html><html lang="vi"><meta charset="utf-8"><title>CoreDesk – Google</title>
 <body style="font:16px system-ui;background:#0d1215;color:#e7eef2;display:grid;place-items:center;height:90vh">
@@ -1067,13 +1295,13 @@ app.post("/api/chat/files", async (req, reply) => {
   return reply.code(201).send(att);
 });
 
-app.get<{ Params: { id: string }; Querystring: { download?: string; user?: string } }>("/api/chat/files/:id", async (req, reply) => {
+app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/chat/files/:id", async (req, reply) => {
   const id = String(req.params.id ?? "").trim();
   if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) return reply.code(400).send({ error: "Mã tệp không hợp lệ" });
   const f = await getChatUpload(db, id);
   const full = f && join(FILES_DIR, f.stored);
   if (!f || !full || !existsSync(full)) return reply.code(404).send({ error: "Không thấy tệp trên trạm chủ" });
-  const requester = rawUserOf(req) || cleanName(req.query.user);
+  const requester = rawUserOf(req);
   const scope = await findChatUploadScope(db, f.id);
   if (scope?.conversationId != null) {
     const conv = await getConversation(db, scope.conversationId);
@@ -1166,31 +1394,57 @@ app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) =
 });
 
 // ---- trò chuyện kiểu Teams: nhóm, cá nhân ----
-// Chưa có đăng nhập: "mình" là tên gửi kèm request. Không ghi nhật ký hoạt động cho trò chuyện riêng.
+// "Mình" là người của phiên đăng nhập. Không ghi nhật ký hoạt động cho trò chuyện riêng.
 app.get("/api/members", async () => listMembers(db, onlineUsers()));
 
-app.post<{ Body: { name?: string } }>("/api/members", async (req, reply) => {
-  const name = typeof req.body?.name === "string" ? req.body.name.trim().replace(/\s+/g, " ").slice(0, 60) : "";
-  if (!name) return reply.code(400).send({ error: "Tên thành viên trống" });
-  const added = await touchMember(db, name);
-  const member = (await getMember(db, name, onlineUsers()))!;
-  if (added) {
-    changed();
-    broadcast({ type: "member.added", member });
-  }
-  return reply.code(added ? 201 : 200).send(member);
+/** Thêm thành viên (chỉ trạm chủ). Có pin thì đặt luôn, không thì người đó tự đặt ở lần đăng nhập đầu. */
+app.post<{ Body: { name?: string; pin?: string } }>("/api/members", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return deny(reply, 403, blocked, "forbidden");
+  const name = personName(req.body?.name);
+  if (!name || name === "Không rõ") return reply.code(400).send({ error: "Tên thành viên trống" });
+  const pin = pinOf(req.body?.pin);
+  if (pin && !PIN_RE.test(pin)) return deny(reply, 400, BAD_PIN, "bad_pin");
+  const existing = await findMemberAuth(db, name);
+  if (existing) return reply.code(200).send(await getMember(db, existing.name, onlineUsers()));
+  await createMember(db, name, pin ? hashPin(pin) : null);
+  return reply.code(201).send(await memberChanged(name, "member.added"));
+});
+
+const nameParam = (v: unknown) => {
+  const raw = String(v ?? "");
+  try { return decodeURIComponent(raw).trim(); } catch { return raw.trim(); }
+};
+
+/** Trạm chủ đặt PIN mới cho một người, hoặc bỏ trống để xóa PIN (người đó tự đặt lại). Các máy của người đó phải đăng nhập lại. */
+app.post<{ Params: { name: string }; Body: PinReset }>("/api/members/:name/pin", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return deny(reply, 403, blocked, "forbidden");
+  const target = await findMemberAuth(db, nameParam(req.params.name));
+  if (!target) return reply.code(404).send({ error: "Không thấy thành viên này" });
+  const pin = pinOf(req.body?.pin);
+  if (pin && !PIN_RE.test(pin)) return deny(reply, 400, BAD_PIN, "bad_pin");
+  await setPinHash(db, target.name, pin ? hashPin(pin) : null);
+  // Trạm chủ đặt lại PIN của chính mình thì giữ phiên đang dùng.
+  const keep = sameUser(target.name, rawUserOf(req)) ? req.authToken : undefined;
+  kickTokens(await sessions.revokeMember(target.name, keep),
+    pin ? "Trạm chủ vừa đặt PIN mới, đăng nhập lại" : "Trạm chủ vừa xóa PIN, đăng nhập lại để đặt PIN mới");
+  return memberChanged(target.name, "member.updated");
 });
 
 app.delete<{ Params: { name: string } }>("/api/members/:name", async (req, reply) => {
-  let target = "";
-  try { target = decodeURIComponent(String(req.params.name ?? "")).trim(); } catch { target = String(req.params.name ?? "").trim(); }
-  if (!target) return reply.code(400).send({ error: "Tên thành viên không hợp lệ" });
-  const me = actorOf(req);
-  if (target.toLowerCase() === me.toLowerCase()) {
+  const blocked = hostOnly(req);
+  if (blocked) return deny(reply, 403, blocked, "forbidden");
+  const found = await findMemberAuth(db, nameParam(req.params.name));
+  if (!found) return reply.code(404).send({ error: "Không thấy thành viên này" });
+  const target = found.name;
+  if (sameUser(target, rawUserOf(req))) {
     return reply.code(400).send({ error: "Không thể tự xóa chính mình" });
   }
   const { deleted, affectedConversationIds } = await deleteMember(db, target);
   if (!deleted) return reply.code(404).send({ error: "Không thấy thành viên này" });
+  kickTokens(await sessions.revokeMember(deleted), "Tài khoản đã bị trạm chủ xóa");
+  await refreshProjectAccess(); // người này vừa bị gỡ khỏi các dự án
   for (const cid of affectedConversationIds) {
     const empty = await dropIfEmpty(db, cid);
     sendTo([deleted], { type: "conversation.removed", id: cid });
@@ -1578,17 +1832,38 @@ app.get<{ Params: { id: string } }>("/api/issues/:id/code", async (req, reply): 
 });
 
 // Cổng git: git clone/fetch/push http://<trạm chủ>:<cổng>/git/<DỰ ÁN>/<repo>.git
-// Chưa có đăng nhập: ai vào được mạng (Tailscale) đều push được. Tên trong http://<tên>@... dùng làm người push.
+// Đăng nhập bằng Basic auth: tên thành viên + PIN (hoặc token phiên của app). Chỉ thành viên dự án mới clone/push được.
 const GIT_URL = /^\/git\/([A-Z][A-Z0-9]{1,5})\/([A-Za-z0-9][A-Za-z0-9._-]{0,63}?)(?:\.git)?(\/.*)?$/;
+/** Tên thành viên từ Basic auth, null = thiếu hoặc sai. Sai PIN tính chung bộ đếm khóa tạm với màn đăng nhập. */
+async function gitUserOf(req: FastifyRequest): Promise<string | null> {
+  const auth = String(req.headers.authorization ?? "");
+  if (!auth.startsWith("Basic ")) return null;
+  const raw = Buffer.from(auth.slice(6), "base64").toString("utf8");
+  const i = raw.indexOf(":");
+  const user = i > 0 ? raw.slice(0, i).trim() : "";
+  const pass = i > 0 ? raw.slice(i + 1) : "";
+  if (!user || !pass) return null;
+  const s = sessions.get(pass);
+  if (s && sameUser(s.name, user)) return s.name;
+  const guardKey = `${user.toLowerCase()}|${req.ip}`;
+  if (pinGuard.lockedFor(guardKey)) return null;
+  const member = await findMemberAuth(db, user);
+  if (!member?.pinHash || !verifyPin(pass, member.pinHash)) { pinGuard.fail(guardKey); return null; }
+  pinGuard.ok(guardKey);
+  return member.name;
+}
 const gitHandler = async (req: FastifyRequest, reply: FastifyReply) => {
   if (!GIT_VERSION) return reply.code(503).send(NO_GIT.error);
+  const basicUser = await gitUserOf(req);
+  if (!basicUser) {
+    return reply.code(401).header("www-authenticate", 'Basic realm="CoreDesk git: ten thanh vien + PIN"').send("Cần tên thành viên và PIN");
+  }
   const m = GIT_URL.exec(decodeURIComponent((req.raw.url ?? "").split("?")[0]));
   const row = m ? await findRepoRow(db, m[1], m[2]) : null;
   if (!m || !row) return reply.code(404).send("Không có repo này");
+  if (!canSee(row.project_id, basicUser)) return reply.code(403).send("Bạn không thuộc dự án này");
   const rest = m[3] ?? "/";
   const pushing = rest === "/git-receive-pack";
-  const auth = String(req.headers.authorization ?? "");
-  const basicUser = auth.startsWith("Basic ") ? Buffer.from(auth.slice(6), "base64").toString("utf8").split(":")[0].trim() : "";
   const dir = git.dir(row.project_key, row.name);
   const before = pushing ? await git.snapshot(dir).catch(() => null) : null;
 
@@ -1665,13 +1940,7 @@ const localServerYmd = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-const dailyOwnerOf = (req: FastifyRequest): string | null => {
-  const h = req.headers[USER_HEADER];
-  try {
-    const name = decodeURIComponent(String(h ?? "")).trim().slice(0, 60);
-    return name && name !== "Không rõ" ? name : null;
-  } catch { return null; }
-};
+const dailyOwnerOf = (req: FastifyRequest): string | null => rawUserOf(req) || null;
 
 app.get<{ Querystring: { date?: string } }>("/api/daily-tasks", async (req, reply): Promise<DailyTaskList | void> => {
   const me = dailyOwnerOf(req);

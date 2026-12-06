@@ -282,6 +282,17 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX project_members_member ON project_members(member);
   `,
+  // 17: đăng nhập bằng PIN. pin_hash NULL = chưa đặt (thành viên cũ tự đặt ở lần đăng nhập đầu); phiên lưu theo token
+  `
+  ALTER TABLE members ADD COLUMN pin_hash TEXT;
+  CREATE TABLE auth_sessions (
+    token       TEXT PRIMARY KEY,
+    member_name TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen   TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX auth_sessions_member ON auth_sessions(member_name);
+  `,
 ];
 
 export type Db = PGlite;

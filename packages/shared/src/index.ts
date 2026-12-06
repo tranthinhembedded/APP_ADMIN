@@ -181,8 +181,7 @@ export interface ChatMessage {
 export interface NewChatMessage { body: string; replyToId?: number | null; attachments?: ChatAttachment[] }
 
 // ---- Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án ----
-// Chưa có đăng nhập: người dùng nhận biết qua tên gửi kèm (USER_HEADER), nên "riêng tư" chỉ ở mức app,
-// máy nào đặt trùng tên vẫn đọc được.
+// Người gửi lấy từ phiên đăng nhập PIN (TOKEN_HEADER), không tin tên máy tự khai.
 export const CONVERSATION_KINDS = ["group", "direct"] as const;
 export type ConversationKind = (typeof CONVERSATION_KINDS)[number];
 export const CONVERSATION_KIND_LABEL: Record<ConversationKind, string> = { group: "Nhóm", direct: "Cá nhân" };
@@ -194,6 +193,7 @@ export interface Member {
   name: string;
   online: boolean;
   lastSeen: string; // ISO
+  hasPin: boolean; // false = chưa đặt PIN, lần đăng nhập tới sẽ đặt
 }
 
 /** Tin trong cuộc trò chuyện: giống ChatMessage nhưng gắn với cuộc trò chuyện thay vì dự án. */
@@ -551,8 +551,53 @@ export interface Activity {
   createdAt: string;
 }
 
-/** Header app gửi kèm để server biết ai thao tác (tên đã encodeURIComponent). */
+/** Header cũ gửi tên người dùng. Server không còn tin header này, người thao tác lấy từ phiên đăng nhập. */
 export const USER_HEADER = "x-app-user";
+
+// ---- Đăng nhập bằng PIN ----
+// Mọi API (trừ health, cập nhật, Google callback, đăng nhập) cần token phiên: gửi qua TOKEN_HEADER,
+// hoặc ?token= với chỗ không gắn được header (<img src>, tải file bằng Rust, WebSocket).
+// Cổng git dùng Basic auth: tên thành viên + PIN.
+export const TOKEN_HEADER = "x-app-token";
+export const TOKEN_QUERY = "token";
+export const PIN_MIN = 4;
+export const PIN_MAX = 8;
+export const PIN_RE = /^\d{4,8}$/;
+/** Sai PIN quá số lần này thì khóa tạm. */
+export const PIN_MAX_TRIES = 5;
+export const PIN_LOCK_SEC = 300;
+/** Phiên không dùng quá số ngày này thì hết hạn, phải nhập PIN lại. */
+export const SESSION_IDLE_DAYS = 30;
+
+/**
+ * POST /api/auth/login.
+ * - Chỉ có name: server trả 401 kèm reason need_pin hoặc need_setup để app hiện đúng ô nhập.
+ * - setupPin = true + pin: đặt PIN lần đầu (thành viên chưa có PIN), hoặc tạo tài khoản đầu tiên trên máy trạm chủ.
+ */
+export interface AuthLogin { name: string; pin?: string; setupPin?: boolean }
+export type AuthFailReason =
+  | "unknown_member" // 403: tên chưa có trên trạm chủ
+  | "need_pin" // 401: đã có PIN, cần nhập
+  | "need_setup" // 401: chưa có PIN, cần đặt (gửi lại với setupPin = true)
+  | "wrong_pin" // 401: sai PIN, triesLeft = số lần còn được thử
+  | "bad_pin" // 400: PIN không đúng 4–8 chữ số
+  | "locked" // 429: sai quá nhiều lần, chờ retryAfterSec
+  | "no_token" // 401: thiếu hoặc hết phiên, đăng nhập lại
+  | "forbidden"; // 403: không có quyền (không thuộc dự án, không phải trạm chủ)
+/** Thân lỗi của mọi API khi bị chặn vì đăng nhập/quyền. */
+export interface AuthError { error: string; reason: AuthFailReason; triesLeft?: number; retryAfterSec?: number }
+export interface AuthSession {
+  token: string;
+  name: string;
+  isHost: boolean; // request đến từ chính máy trạm chủ
+  createdAt: string; // ISO
+}
+/** GET /api/auth/me: phiên hiện tại (không kèm token). */
+export type AuthMe = Omit<AuthSession, "token">;
+/** POST /api/auth/pin: đổi PIN của mình. Đổi xong các phiên khác của mình bị đăng xuất. */
+export interface PinChange { currentPin: string; newPin: string }
+/** POST /api/members/:name/pin (chỉ trạm chủ): có pin = đặt PIN mới, bỏ trống = xóa PIN để người đó tự đặt lại. */
+export interface PinReset { pin?: string }
 
 export interface BackupInfo {
   dir: string | null; // null = tắt sao lưu
@@ -599,11 +644,14 @@ export type ServerEvent =
   | { type: "presence"; online: number; users?: string[] } // users: tên những người đang online
   | { type: "member.added"; member: Member }
   | { type: "member.removed"; name: string }
+  | { type: "member.updated"; member: Member } // VD đặt/xóa PIN
+  // Phiên của máy này hết hiệu lực (đăng xuất, đổi PIN, trạm chủ xóa/đặt lại PIN): server đóng kết nối với mã 4401
+  | { type: "auth.revoked"; reason: string }
   | { type: "google"; google: GoogleStatus }
   | { type: "update.available"; update: AppUpdateInfo; force?: boolean }
   | { type: "issue.upserted"; issue: Issue }
   | { type: "issue.deleted"; id: number; projectId: number }
-  | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
+  | { type: "checklist.changed"; issueId: number; projectId: number; items: ChecklistItem[] }
   | { type: "project.created"; project: Project }
   | { type: "project.updated"; project: Project }
   | { type: "project.deleted"; id: number; key: string }
