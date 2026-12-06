@@ -5,7 +5,7 @@ import {
   type AppUpdateInfo, type DailyTask, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type NotificationList, type ServerEvent, type UpdateStatus,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
-  type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
+  type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type IssueComment, type NewIssueComment, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
@@ -342,6 +342,15 @@ export const daily = {
   remove: (base: string, id: number) => api<{ ok: true; id: number }>(base, `/api/daily-tasks/${id}`, { method: "DELETE" }),
   carryOver: (base: string, fromDate: string, toDate: string) =>
     api<{ added: DailyTask[] }>(base, "/api/daily-tasks/carry-over", { method: "POST", body: { fromDate, toDate } }),
+};
+
+// ---- Bình luận trong việc (đính kèm: tải lên /api/chat/files trước rồi gửi kèm attachments) ----
+export const issueComments = {
+  list: (base: string, issueId: number) => api<IssueComment[]>(base, `/api/issues/${issueId}/comments`),
+  add: (base: string, issueId: number, body: NewIssueComment) =>
+    api<IssueComment>(base, `/api/issues/${issueId}/comments`, { method: "POST", body }),
+  remove: (base: string, id: number) =>
+    api<{ ok: true; id: number; issueId: number; commentCount: number }>(base, `/api/issue-comments/${id}`, { method: "DELETE" }),
 };
 
 // ---- quyền của phiên đang đăng nhập (máy trạm chủ đủ quyền). Server vẫn kiểm lại từng API. ----

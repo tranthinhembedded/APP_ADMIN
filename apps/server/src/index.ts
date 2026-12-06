@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, MEETING_MODE_LABEL, NOTIFICATION_PAGE, parseAssignees, STATUS_LABEL, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE,
+  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, ISSUE_DESC_MAX, MEETING_MODE_LABEL, NOTIFICATION_PAGE, parseAssignees, STATUS_LABEL, type NewIssueComment, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE,
   MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
   PIN_MAX, PIN_MIN, PIN_RE, TOKEN_HEADER, TOKEN_QUERY,
   type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type PinChange, type PinReset,
@@ -28,6 +28,7 @@ import { addActivity, createError, getError, listActivity, listErrors, updateErr
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
 import { addChatUpload, addMessage, deleteMessage, findChatUploadScope, getChatUpload, getMessage, isChatImageMime, listMessages, resolveChatAttachments } from "./chat.js";
+import { addIssueComment, countIssueComments, deleteIssueComment, findIssueUploadProjects, getIssueComment, listIssueComments } from "./issue-comments.js";
 import {
   addConversationMessage, addMembers, createGroup, deleteMember, dropIfEmpty, getConversation, getConversationMessage, getMember, isMember,
   listConversationMessages, listConversations, listMembers, markRead, openDirect, removeMembers, renameGroup, seenMember, touchMember, unknownMembers,
@@ -257,6 +258,7 @@ const ITEM_PROJECT_SQL: Record<string, string> = {
   errors: `SELECT project_id FROM error_logs WHERE id = $1`,
   repos: `SELECT project_id FROM repos WHERE id = $1`,
   messages: `SELECT project_id FROM chat_messages WHERE id = $1`,
+  "issue-comments": `SELECT i.project_id FROM issue_comments ic JOIN issues i ON i.id = ic.issue_id WHERE ic.id = $1`,
 };
 // ---- quyền theo từng người: route ghi dữ liệu → quyền cần có. Máy trạm chủ luôn đủ quyền. ----
 // Tạo nhóm chat kiểm trong handler (chỉ khi kind = group); git kiểm trong gitHandler; bảng trắng WS kiểm trong onClientEvent.
@@ -270,6 +272,8 @@ const ROUTE_PERM: Record<string, Permission> = {
   "POST /api/issues/:id/checklist": "issue.edit",
   "PATCH /api/checklist/:id": "issue.edit",
   "DELETE /api/checklist/:id": "issue.edit",
+  // Bình luận: Kỹ sư và Quản lý đều có issue.edit, Chỉ xem không có. Xóa bình luận kiểm trong handler (tác giả / issue.delete).
+  "POST /api/issues/:id/comments": "issue.edit",
   "POST /api/projects/:key/docs": "doc.edit",
   "PATCH /api/docs/:id": "doc.edit",
   "DELETE /api/docs/:id": "doc.delete",
@@ -307,7 +311,7 @@ async function projectOfRoute(req: FastifyRequest, route: string): Promise<numbe
   if (ACCESS_EXEMPT.has(`${req.method} ${route}`)) return null;
   const params = (req.params ?? {}) as Record<string, string>;
   if (route.startsWith("/api/projects/:key")) return projectIdOfKey(String(params.key ?? "").trim().toUpperCase());
-  const m = /^\/api\/(\w+)\/:id(\/|$)/.exec(route);
+  const m = /^\/api\/([\w-]+)\/:id(\/|$)/.exec(route);
   const sql = m ? ITEM_PROJECT_SQL[m[1]] : undefined;
   const id = Number(params.id);
   if (!sql || !Number.isInteger(id) || id <= 0) return null;
@@ -665,7 +669,9 @@ app.post<{ Params: { key: string }; Body: NewIssue }>("/api/projects/:key/issues
   const b = req.body ?? ({} as NewIssue);
   if (typeof b.title !== "string" || !b.title.trim()) return reply.code(400).send({ error: "Thiếu tiêu đề" });
   if (b.status && !ISSUE_STATUSES.includes(b.status)) return reply.code(400).send({ error: "Trạng thái không hợp lệ" });
-  const issue = await createIssue(db, req.params.key, { ...b, title: b.title.trim() });
+  if (b.description != null && typeof b.description !== "string") return reply.code(400).send({ error: "Mô tả không hợp lệ" });
+  const description = (b.description ?? "").slice(0, ISSUE_DESC_MAX);
+  const issue = await createIssue(db, req.params.key, { ...b, title: b.title.trim(), description }, rawUserOf(req));
   if (!issue) return reply.code(404).send({ error: "Không có dự án" });
   changed();
   broadcast({ type: "issue.upserted", issue });
@@ -681,8 +687,16 @@ app.post<{ Params: { key: string }; Body: NewIssue }>("/api/projects/:key/issues
 });
 
 app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async (req, reply) => {
-  const p = req.body ?? {};
+  const p = { ...(req.body ?? {}) };
   if (p.status && !ISSUE_STATUSES.includes(p.status)) return reply.code(400).send({ error: "Trạng thái không hợp lệ" });
+  if (p.title !== undefined) {
+    if (typeof p.title !== "string" || !p.title.trim()) return reply.code(400).send({ error: "Tiêu đề trống" });
+    p.title = p.title.trim();
+  }
+  if (p.description !== undefined) {
+    if (typeof p.description !== "string") return reply.code(400).send({ error: "Mô tả không hợp lệ" });
+    if (p.description.length > ISSUE_DESC_MAX) return reply.code(400).send({ error: `Mô tả quá ${ISSUE_DESC_MAX} ký tự` });
+  }
   const before = await getIssue(db, Number(req.params.id));
   const issue = await updateIssue(db, Number(req.params.id), p);
   if (!before || !issue) return reply.code(404).send({ error: "Không có việc này" });
@@ -691,7 +705,7 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
   if (before.status !== issue.status) {
     await log(issue.projectId, actorOf(req), "issue.moved", issue.key, { title: issue.title, from: before.status, to: issue.status });
   }
-  const fields = (["title", "assignee", "tag", "startDate", "dueDate"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
+  const fields = (["title", "description", "assignee", "tag", "startDate", "dueDate"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
   if (fields.length) await log(issue.projectId, actorOf(req), "issue.updated", issue.key, { title: issue.title, fields });
   const actor = actorOf(req);
   const link = { projectKey: projectKeyOf(issue.key), issueId: issue.id, issueKey: issue.key, view: "issue" as const };
@@ -709,6 +723,12 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
       await notify(existingAssigned, {
         kind: "issue.moved", title: actor, body: `chuyển ${issue.key} sang ${STATUS_LABEL[issue.status]}: ${issue.title}`, actor,
         projectId: issue.projectId, link,
+      });
+    }
+    // Xong việc: báo thêm người tạo việc, nếu người đó chưa nhận thông báo nào ở trên (notify tự bỏ người thao tác và người ngoài dự án).
+    if (issue.status === "done" && issue.createdBy && !hasUser(afterList, issue.createdBy)) {
+      await notify([issue.createdBy], {
+        kind: "issue.moved", title: actor, body: `đã đánh dấu xong ${issue.key} – ${issue.title}`, actor, projectId: issue.projectId, link,
       });
     }
   }
@@ -770,6 +790,65 @@ app.delete<{ Params: { id: string } }>("/api/checklist/:id", async (req, reply) 
   if (!item) return reply.code(404).send({ error: "Không có việc con này" });
   await checklistChanged(req, item.issueId, "check.removed", item.text);
   return item;
+});
+
+// ---- bình luận trong việc ----
+// Quyền dự án kiểm ở onRequest theo id việc / id bình luận. Không ghi nhật ký hoạt động, giống chat.
+app.get<{ Params: { id: string } }>("/api/issues/:id/comments", async (req, reply) => {
+  const issueId = Number(req.params.id);
+  if (!(await getIssue(db, issueId))) return reply.code(404).send({ error: "Không có việc này" });
+  return listIssueComments(db, issueId);
+});
+
+app.post<{ Params: { id: string }; Body: NewIssueComment }>("/api/issues/:id/comments", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
+  const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
+  if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Bình luận quá ${CHAT_MAX_LEN} ký tự` });
+  const issue = await getIssue(db, Number(req.params.id));
+  if (!issue) return reply.code(404).send({ error: "Không có việc này" });
+  const attachments = await resolveChatAttachments(db, req.body?.attachments, me);
+  if (!body && !attachments.length) return reply.code(400).send({ error: "Bình luận trống" });
+  const comment = await addIssueComment(db, issue.id, me, body, attachments);
+  const commentCount = await countIssueComments(db, issue.id);
+  changed();
+  broadcast({ type: "issue.comment.added", projectId: issue.projectId, issueId: issue.id, comment, commentCount });
+  const key = projectKeyOf(issue.key);
+  const link = { projectKey: key, issueId: issue.id, issueKey: issue.key, view: "issue" as const };
+  const preview = chatSnippet(body, attachments);
+  const proj = await getProjectById(db, issue.projectId);
+  const pool = proj && proj.members.length > 0 ? proj.members : await memberNames();
+  const mentioned = body ? findMentions(body, pool) : [];
+  if (mentioned.length) {
+    await notify(mentioned, {
+      kind: "mention", title: me, body: `nhắc bạn trong ${issue.key}: ${preview}`, actor: me, projectId: issue.projectId, link,
+    });
+  }
+  // Người được phân công và người tạo việc: bỏ ai đã nhận thông báo nhắc tên ở trên.
+  const followers = [...parseAssignees(issue.assignee), issue.createdBy].filter((n) => n && !hasUser(mentioned, n));
+  if (followers.length) {
+    await notify(followers, {
+      kind: "chat", title: me, body: `bình luận ${issue.key} – ${issue.title}: ${preview}`, actor: me, projectId: issue.projectId, link,
+      groupKey: `issue-comments:${issue.id}`,
+    });
+  }
+  return reply.code(201).send(comment);
+});
+
+app.delete<{ Params: { id: string } }>("/api/issue-comments/:id", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
+  const c = await getIssueComment(db, Number(req.params.id));
+  if (!c) return reply.code(404).send({ error: "Không có bình luận này" });
+  if (!sameUser(c.author, me) && !(await hasPerm(req, me, "issue.delete"))) {
+    return reply.code(403).send({ error: "Chỉ người viết hoặc người có quyền xóa việc mới xóa được bình luận" });
+  }
+  const issue = await getIssue(db, c.issueId);
+  await deleteIssueComment(db, c.id);
+  const commentCount = await countIssueComments(db, c.issueId);
+  changed();
+  if (issue) broadcast({ type: "issue.comment.deleted", projectId: issue.projectId, issueId: c.issueId, id: c.id, commentCount });
+  return { ok: true as const, id: c.id, issueId: c.issueId, commentCount };
 });
 
 // ---- tài liệu ----
@@ -1356,7 +1435,11 @@ app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/ch
   if (!f || !full || !existsSync(full)) return reply.code(404).send({ error: "Không thấy tệp trên trạm chủ" });
   const requester = rawUserOf(req);
   const scope = await findChatUploadScope(db, f.id);
-  if (scope?.conversationId != null) {
+  // Tệp gắn trong bình luận việc / chèn vào mô tả việc: thành viên dự án đó được xem.
+  const issueProjects = await findIssueUploadProjects(db, f.id, (pid) => canSee(pid, f.uploader));
+  if (issueProjects.some((pid) => canSee(pid, requester))) {
+    // thành viên dự án có việc chứa tệp: cho xem
+  } else if (scope?.conversationId != null) {
     const conv = await getConversation(db, scope.conversationId);
     if (!conv || !requester || !hasUser(conv.members, requester)) {
       return reply.code(403).send({ error: "Bạn không có quyền xem tệp của cuộc trò chuyện này" });
@@ -1366,6 +1449,8 @@ app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/ch
     if (!proj || !canAccessProjectChat(proj, requester)) {
       return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án mới xem được tệp này" });
     }
+  } else if (issueProjects.length) {
+    return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án mới xem được tệp này" });
   } else {
     // Tệp vừa tải lên chờ gửi tin: chỉ đúng người tải lên mới xem được.
     if (!requester || !sameUser(f.uploader, requester)) {

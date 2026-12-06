@@ -25,6 +25,7 @@ export interface Issue {
   projectId: number;
   key: string; // VD: DSP-14
   title: string;
+  description: string; // mô tả dài, tối đa ISSUE_DESC_MAX ký tự; "" = chưa có
   status: IssueStatus;
   assignee: string | null;
   tag: string | null;
@@ -32,12 +33,15 @@ export interface Issue {
   dueDate: string | null; // YYYY-MM-DD
   position: number;
   updatedAt: string;
+  createdBy: string; // người tạo việc; "" = việc tạo trước v0.12
   checkTotal: number; // số việc con
   checkDone: number; // số việc con đã xong
+  commentCount: number; // số bình luận
 }
 
 export interface NewIssue {
   title: string;
+  description?: string;
   status?: IssueStatus;
   assignee?: string | null;
   tag?: string | null;
@@ -45,7 +49,8 @@ export interface NewIssue {
   dueDate?: string | null;
 }
 
-export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
+export type IssuePatch = Partial<Pick<Issue, "title" | "description" | "status" | "assignee" | "tag" | "startDate" | "dueDate" | "position">>;
+export const ISSUE_DESC_MAX = 20_000; // ký tự mô tả việc
 
 /** Tách chuỗi người được phân công ("Đạt, Thịnh") thành mảng tên sạch, không trùng. */
 export function parseAssignees(raw: string | null | undefined): string[] {
@@ -179,6 +184,18 @@ export interface ChatMessage {
   createdAt: string;
 }
 export interface NewChatMessage { body: string; replyToId?: number | null; attachments?: ChatAttachment[] }
+
+// ---- Bình luận trong việc: nội dung giới hạn CHAT_MAX_LEN, đính kèm dùng kho tệp chat (POST /api/chat/files) ----
+export interface IssueComment {
+  id: number; // tăng dần theo thời gian
+  issueId: number;
+  author: string;
+  body: string;
+  attachments: ChatAttachment[];
+  createdAt: string;
+  updatedAt: string | null;
+}
+export interface NewIssueComment { body?: string; attachments?: ChatAttachment[] }
 
 // ---- Trò chuyện kiểu Teams: nhóm hoặc cá nhân, dùng chung mọi dự án ----
 // Người gửi lấy từ phiên đăng nhập PIN (TOKEN_HEADER), không tin tên máy tự khai.
@@ -691,6 +708,8 @@ export type ServerEvent =
   | { type: "issue.upserted"; issue: Issue }
   | { type: "issue.deleted"; id: number; projectId: number }
   | { type: "checklist.changed"; issueId: number; projectId: number; items: ChecklistItem[] }
+  | { type: "issue.comment.added"; projectId: number; issueId: number; comment: IssueComment; commentCount: number }
+  | { type: "issue.comment.deleted"; projectId: number; issueId: number; id: number; commentCount: number }
   | { type: "project.created"; project: Project }
   | { type: "project.updated"; project: Project }
   | { type: "project.deleted"; id: number; key: string }

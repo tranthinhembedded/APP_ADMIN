@@ -298,6 +298,21 @@ const MIGRATIONS: string[] = [
   ALTER TABLE members ADD COLUMN perms TEXT[] NOT NULL
     DEFAULT ARRAY['issue.edit','doc.edit','error.edit','file.upload','repo.pull','repo.push','meeting.edit','report.send','chat.group']::TEXT[];
   `,
+  // 19: mô tả và người tạo việc; bình luận trong việc (đính kèm dùng chung kho chat_uploads)
+  `
+  ALTER TABLE issues ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+  ALTER TABLE issues ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT '';
+  CREATE TABLE IF NOT EXISTS issue_comments (
+    id          SERIAL PRIMARY KEY,
+    issue_id    INT  NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    author      TEXT NOT NULL,
+    body        TEXT NOT NULL DEFAULT '',
+    attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ
+  );
+  CREATE INDEX IF NOT EXISTS issue_comments_issue_idx ON issue_comments(issue_id, id);
+  `,
 ];
 
 export type Db = PGlite;
@@ -316,23 +331,24 @@ export async function openDb(dataDir: string): Promise<Db> {
 }
 
 const ISSUE_SELECT = `
-  SELECT i.id, i.project_id, p.key || '-' || i.num AS key, i.title, i.status, i.assignee, i.tag,
-         to_char(i.start_date, 'YYYY-MM-DD') AS start_date, to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.position, i.updated_at,
+  SELECT i.id, i.project_id, p.key || '-' || i.num AS key, i.title, i.description, i.status, i.assignee, i.tag,
+         to_char(i.start_date, 'YYYY-MM-DD') AS start_date, to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.position, i.updated_at, i.created_by,
          (SELECT count(*)::int FROM checklist_items c WHERE c.issue_id = i.id) AS check_total,
-         (SELECT count(*)::int FROM checklist_items c WHERE c.issue_id = i.id AND c.done) AS check_done
+         (SELECT count(*)::int FROM checklist_items c WHERE c.issue_id = i.id AND c.done) AS check_done,
+         (SELECT count(*)::int FROM issue_comments ic WHERE ic.issue_id = i.id) AS comment_count
   FROM issues i JOIN projects p ON p.id = i.project_id`;
 
 interface IssueRow {
-  id: number; project_id: number; key: string; title: string; status: IssueStatus;
+  id: number; project_id: number; key: string; title: string; description: string; status: IssueStatus;
   assignee: string | null; tag: string | null; start_date: string | null; due_date: string | null; position: number; updated_at: Date;
-  check_total: number; check_done: number;
+  created_by: string; check_total: number; check_done: number; comment_count: number;
 }
 
 const toIssue = (r: IssueRow): Issue => ({
-  id: r.id, projectId: r.project_id, key: r.key, title: r.title, status: r.status,
+  id: r.id, projectId: r.project_id, key: r.key, title: r.title, description: r.description ?? "", status: r.status,
   assignee: r.assignee, tag: r.tag, startDate: r.start_date, dueDate: r.due_date, position: r.position,
-  updatedAt: new Date(r.updated_at).toISOString(),
-  checkTotal: r.check_total, checkDone: r.check_done,
+  updatedAt: new Date(r.updated_at).toISOString(), createdBy: r.created_by ?? "",
+  checkTotal: r.check_total, checkDone: r.check_done, commentCount: r.comment_count,
 });
 
 interface ProjectRow { id: number; key: string; name: string; parent_id: number | null; members?: string[] | null; }
@@ -424,7 +440,7 @@ export async function listIssues(db: Db, projectKey: string): Promise<Issue[]> {
   return rows.map(toIssue);
 }
 
-export async function createIssue(db: Db, projectKey: string, input: NewIssue): Promise<Issue | null> {
+export async function createIssue(db: Db, projectKey: string, input: NewIssue, createdBy = ""): Promise<Issue | null> {
   const id = await db.transaction(async (tx) => {
     const p = (await tx.query<{ id: number; num: number }>(
       `UPDATE projects SET next_num = next_num + 1 WHERE key = $1 RETURNING id, next_num - 1 AS num`, [projectKey])).rows[0];
@@ -433,16 +449,17 @@ export async function createIssue(db: Db, projectKey: string, input: NewIssue): 
     const pos = (await tx.query<{ m: number | null }>(
       `SELECT max(position) AS m FROM issues WHERE project_id = $1 AND status = $2`, [p.id, status])).rows[0].m ?? 0;
     const r = await tx.query<{ id: number }>(
-      `INSERT INTO issues (project_id, num, title, status, assignee, tag, start_date, due_date, position)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-      [p.id, p.num, input.title, status, input.assignee ?? null, input.tag ?? null, input.startDate ?? null, input.dueDate ?? null, pos + 1]);
+      `INSERT INTO issues (project_id, num, title, description, status, assignee, tag, start_date, due_date, position, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      [p.id, p.num, input.title, input.description ?? "", status, input.assignee ?? null, input.tag ?? null,
+        input.startDate ?? null, input.dueDate ?? null, pos + 1, createdBy]);
     return r.rows[0].id;
   });
   return id == null ? null : getIssue(db, id);
 }
 
 const PATCH_COLUMNS: Record<keyof IssuePatch, string> = {
-  title: "title", status: "status", assignee: "assignee", tag: "tag", startDate: "start_date", dueDate: "due_date", position: "position",
+  title: "title", description: "description", status: "status", assignee: "assignee", tag: "tag", startDate: "start_date", dueDate: "due_date", position: "position",
 };
 
 export async function updateIssue(db: Db, id: number, patch: IssuePatch): Promise<Issue | null> {
