@@ -8,9 +8,9 @@ const suggestKey = (name: string) =>
   name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "D")
     .split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0]).join("").toUpperCase().replace(/^[0-9]+/, "").slice(0, 6);
 
-export function NewProjectDialog({ taken, parents, defaultParentId = null, members = [], onlineUsers, me = "", onSubmit, onCancel }: {
+export function NewProjectDialog({ taken, parents, defaultParentId = null, members = [], onlineUsers, me = "", isHost = true, onSubmit, onCancel }: {
   taken: string[]; parents: Project[]; defaultParentId?: number | null;
-  members?: Member[]; onlineUsers?: Set<string>; me?: string;
+  members?: Member[]; onlineUsers?: Set<string>; me?: string; isHost?: boolean;
   onSubmit: (p: NewProject) => Promise<boolean>; onCancel: () => void;
 }) {
   const [name, setName] = useState("");
@@ -125,31 +125,33 @@ export function NewProjectDialog({ taken, parents, defaultParentId = null, membe
               <span className="newp-sec">THÀNH VIÊN DỰ ÁN</span>
               <span className="muted sm num">{selected.length} đã chọn</span>
             </div>
-            <div className="newp-madd">
-              <input
-                className="inp"
-                value={draftMember}
-                maxLength={60}
-                placeholder="Nhập tên thành viên mới…"
-                aria-label="Nhập tên thành viên mới"
-                onChange={(e) => setDraftMember(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    addCustomMember();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="btn2 newp-addbtn"
-                disabled={!draftMember.trim()}
-                onClick={addCustomMember}
-              >
-                <IconPlus size={13} />Thêm
-              </button>
-            </div>
+            {isHost && (
+              <div className="newp-madd">
+                <input
+                  className="inp"
+                  value={draftMember}
+                  maxLength={60}
+                  placeholder="Nhập tên thành viên mới…"
+                  aria-label="Nhập tên thành viên mới"
+                  onChange={(e) => setDraftMember(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      addCustomMember();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn2 newp-addbtn"
+                  disabled={!draftMember.trim()}
+                  onClick={addCustomMember}
+                >
+                  <IconPlus size={13} />Thêm
+                </button>
+              </div>
+            )}
             <div className="newp-mlist" role="group" aria-label="Chọn thành viên dự án">
               {allPeople.length === 0 ? (
                 <div className="muted sm" style={{ padding: "10px 6px" }}>Chưa có thành viên. Nhập tên ở trên để thêm.</div>

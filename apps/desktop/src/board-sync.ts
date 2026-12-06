@@ -12,7 +12,7 @@
 //     onPointerUpdate={(p) => sync.pointer(p.pointer.x, p.pointer.y, p.button)} />
 //   khi rời trang: sync.stop()
 import { BOARD_SYNC_MS, type Board, type BoardElement, type ServerEvent } from "@app/shared";
-import { getBoard, sendEvent, subscribeEvents } from "./api";
+import { authHeaders, getBoard, sendEvent, subscribeEvents } from "./api";
 
 /** Ảnh trong cảnh (đúng dạng BinaryFileData của Excalidraw). */
 export interface BoardFile { id: string; mimeType: string; dataURL: string; created: number }
@@ -206,7 +206,7 @@ export class BoardSync {
       const blob = await (await fetch(f.dataURL)).blob();
       const r = await fetch(
         `${this.base}/api/boards/${this.boardId}/files/${encodeURIComponent(f.id)}?type=${encodeURIComponent(f.mimeType)}`,
-        { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: blob });
+        { method: "PUT", headers: { ...authHeaders(), "content-type": "application/octet-stream" }, body: blob });
       if (r.ok) { this.serverFiles.add(f.id); this.schedule(); }
       else this.h.onRejected?.((await r.json().catch(() => null))?.error ?? `Không tải được ảnh lên (HTTP ${r.status})`);
     } catch { /* mất mạng: lần onChange sau thử lại */ }
@@ -224,7 +224,7 @@ export class BoardSync {
     const got: BoardFile[] = [];
     await Promise.all([...want].map(async (id) => {
       try {
-        const r = await fetch(`${this.base}/api/boards/${this.boardId}/files/${encodeURIComponent(id)}`);
+        const r = await fetch(`${this.base}/api/boards/${this.boardId}/files/${encodeURIComponent(id)}`, { headers: authHeaders() });
         if (!r.ok) return;
         const blob = await r.blob();
         got.push({ id, mimeType: blob.type, dataURL: await toDataURL(blob), created: Date.now() });

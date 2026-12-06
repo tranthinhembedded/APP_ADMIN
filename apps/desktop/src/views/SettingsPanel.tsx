@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { AppUpdateInfo, GmailAccount, GoogleClientConfig, GoogleStatus } from "@app/shared";
+import { PIN_MAX, PIN_MIN, type AppUpdateInfo, type GmailAccount, type GoogleClientConfig, type GoogleStatus, type Member } from "@app/shared";
 import type { AccountRow } from "../accounts";
-import { broadcastUpdateNotice, getAutostart, inTauri, setAutostart, uploadUpdatePackage } from "../api";
-import { IconClose, IconKey, IconSettings, IconUpload } from "../icons";
+import { auth, broadcastUpdateNotice, getAutostart, inTauri, members as membersApi, setAutostart, uploadUpdatePackage } from "../api";
+import { IconClose, IconKey, IconLock, IconLogOut, IconPlus, IconSettings, IconUpload } from "../icons";
+import { avatarStyle, initials } from "../ui";
 import { AccountsView } from "./AccountsView";
 
-export type SettingsTab = "general" | "accounts";
+export type SettingsTab = "general" | "security" | "accounts";
 
 function guessVersionFromName(name: string): string {
   const m = /(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)/.exec(name);
@@ -37,6 +38,11 @@ export function SettingsPanel({
   onGoogleConnect,
   onGoogleDisconnect,
   isHost,
+  meName,
+  membersList,
+  onlineUsers,
+  onLogout,
+  onRefreshMembers,
   myVersion,
   remoteUpdate,
   updateAvailable,
@@ -70,6 +76,11 @@ export function SettingsPanel({
   onGoogleConnect: () => Promise<void>;
   onGoogleDisconnect: () => Promise<boolean>;
   isHost: boolean;
+  meName: string;
+  membersList: Member[];
+  onlineUsers: Set<string>;
+  onLogout: () => Promise<void>;
+  onRefreshMembers: () => Promise<void>;
   myVersion: string;
   remoteUpdate: AppUpdateInfo | null;
   updateAvailable: boolean;
@@ -91,6 +102,18 @@ export function SettingsPanel({
   const [updNotes, setUpdNotes] = useState("");
   const [updPct, setUpdPct] = useState<number | null>(null);
   const [notifying, setNotifying] = useState(false);
+  // Bảo mật & PIN
+  const [curPin, setCurPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [newPin2, setNewPin2] = useState("");
+  const [pinBusy, setPinBusy] = useState(false);
+  const [addName, setAddName] = useState("");
+  const [addPin, setAddPin] = useState("");
+  const [addBusy, setAddBusy] = useState(false);
+  const [editPinFor, setEditPinFor] = useState<string | null>(null);
+  const [resetPinVal, setResetPinVal] = useState("");
+  const [rmMember, setRmMember] = useState<string | null>(null);
+  const [memBusy, setMemBusy] = useState(false);
   const fileInpRef = useRef<HTMLInputElement | null>(null);
   const onOpenAccountsRef = useRef(onOpenAccounts);
   onOpenAccountsRef.current = onOpenAccounts;
@@ -185,6 +208,84 @@ export function SettingsPanel({
     }
   };
 
+  const submitChangePin = async () => {
+    if (pinBusy) return;
+    if (curPin.length < PIN_MIN || newPin.length < PIN_MIN) {
+      onError(`Mã PIN gồm ${PIN_MIN}–${PIN_MAX} chữ số`);
+      return;
+    }
+    if (newPin !== newPin2) {
+      onError("Hai lần nhập PIN mới chưa khớp");
+      return;
+    }
+    setPinBusy(true);
+    try {
+      await auth.changePin(base, { currentPin: curPin, newPin });
+      setCurPin(""); setNewPin(""); setNewPin2("");
+      onOk("Đã đổi mã PIN thành công (các thiết bị khác sẽ cần đăng nhập lại)");
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const submitAddMember = async () => {
+    const clean = addName.trim().replace(/\s+/g, " ");
+    if (!clean || addBusy) return;
+    const p = addPin.trim();
+    if (p && (!/^\d+$/.test(p) || p.length < PIN_MIN || p.length > PIN_MAX)) {
+      onError(`Mã PIN phải gồm ${PIN_MIN}–${PIN_MAX} chữ số (hoặc bỏ trống)`);
+      return;
+    }
+    setAddBusy(true);
+    try {
+      await membersApi.add(base, clean, p || undefined);
+      setAddName(""); setAddPin("");
+      await onRefreshMembers();
+      onOk(p ? `Đã thêm ${clean} kèm mã PIN ban đầu` : `Đã thêm ${clean} (sẽ tự đặt PIN khi đăng nhập lần đầu)`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  const submitResetPin = async (memberName: string, clearPin = false) => {
+    if (memBusy) return;
+    const p = clearPin ? "" : resetPinVal.trim();
+    if (!clearPin && (!/^\d+$/.test(p) || p.length < PIN_MIN || p.length > PIN_MAX)) {
+      onError(`Mã PIN mới phải gồm ${PIN_MIN}–${PIN_MAX} chữ số`);
+      return;
+    }
+    setMemBusy(true);
+    try {
+      await membersApi.setPin(base, memberName, clearPin ? {} : { pin: p });
+      setEditPinFor(null); setResetPinVal("");
+      await onRefreshMembers();
+      onOk(clearPin ? `Đã xóa PIN của ${memberName} (người này sẽ tự đặt PIN mới)` : `Đã đặt PIN mới cho ${memberName}`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const confirmRemoveMember = async (memberName: string) => {
+    if (memBusy) return;
+    setMemBusy(true);
+    try {
+      await membersApi.remove(base, memberName);
+      setRmMember(null);
+      await onRefreshMembers();
+      onOk(`Đã xóa thành viên ${memberName} và thu hồi phiên đăng nhập`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
   return (
     <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="set-modal" role="dialog" aria-modal="true" aria-label="Cài đặt">
@@ -208,6 +309,15 @@ export function SettingsPanel({
             >
               <IconSettings size={15} />
               <span>Chung</span>
+            </button>
+            <button
+              type="button"
+              className={`set-nav-it ${tab === "security" ? "on" : ""}`}
+              aria-current={tab === "security" ? "page" : undefined}
+              onClick={() => onTabChange("security")}
+            >
+              <IconLock size={15} />
+              <span>Bảo mật & PIN</span>
             </button>
             <button
               type="button"
@@ -419,6 +529,205 @@ export function SettingsPanel({
                     </div>
                   )}
                 </div>
+              </div>
+            ) : tab === "security" ? (
+              <div className="set-gen">
+                <div className="set-gen-hd">
+                  <h3 className="set-pane-title">Bảo mật & PIN</h3>
+                  <div className="set-pane-sub">Đổi mã PIN cá nhân, đăng xuất và quản lý thành viên trên trạm chủ.</div>
+                </div>
+
+                <div className="set-card pin-sec-card">
+                  <div className="upd-hd">
+                    <div className="set-lbl">
+                      <span>Mã PIN của bạn ({meName})</span>
+                      <span className="set-sub">Dùng chung cho đăng nhập app và Git push/pull.</span>
+                    </div>
+                    <button type="button" className="btn2 chat-smbtn" onClick={() => void onLogout()}>
+                      <IconLogOut size={13} />Đăng xuất
+                    </button>
+                  </div>
+                  <div className="pin-sec-grid">
+                    <label className="upd-field">
+                      <span>PIN hiện tại</span>
+                      <input
+                        className="inp"
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={PIN_MAX}
+                        value={curPin}
+                        disabled={pinBusy || !online}
+                        placeholder="••••"
+                        onChange={(e) => setCurPin(e.target.value.replace(/\D/g, "").slice(0, PIN_MAX))}
+                      />
+                    </label>
+                    <label className="upd-field">
+                      <span>PIN mới ({PIN_MIN}–{PIN_MAX} số)</span>
+                      <input
+                        className="inp"
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={PIN_MAX}
+                        value={newPin}
+                        disabled={pinBusy || !online}
+                        placeholder="••••"
+                        onChange={(e) => setNewPin(e.target.value.replace(/\D/g, "").slice(0, PIN_MAX))}
+                      />
+                    </label>
+                    <label className="upd-field">
+                      <span>Nhập lại PIN mới</span>
+                      <input
+                        className="inp"
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={PIN_MAX}
+                        value={newPin2}
+                        disabled={pinBusy || !online}
+                        placeholder="••••"
+                        onChange={(e) => setNewPin2(e.target.value.replace(/\D/g, "").slice(0, PIN_MAX))}
+                        onKeyDown={(e) => { if (e.key === "Enter") void submitChangePin(); }}
+                      />
+                    </label>
+                  </div>
+                  <div className="upd-actions">
+                    <button
+                      type="button"
+                      className="btnp"
+                      disabled={!online || pinBusy || curPin.length < PIN_MIN || newPin.length < PIN_MIN || newPin2.length < PIN_MIN}
+                      onClick={() => void submitChangePin()}
+                    >
+                      {pinBusy ? "Đang lưu…" : "Đổi mã PIN"}
+                    </button>
+                  </div>
+                </div>
+
+                {isHost && (
+                  <div className="set-card pin-sec-card">
+                    <div className="upd-hd">
+                      <div className="set-lbl">
+                        <span>Thành viên & cấp PIN ({membersList.length})</span>
+                        <span className="set-sub">Chỉ máy trạm chủ mới được thêm, xóa thành viên và đặt lại PIN.</span>
+                      </div>
+                    </div>
+
+                    <div className="pin-add-row">
+                      <input
+                        className="inp grow"
+                        value={addName}
+                        maxLength={60}
+                        disabled={!online || addBusy}
+                        placeholder="Tên thành viên mới (VD: An)…"
+                        onChange={(e) => setAddName(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") void submitAddMember(); }}
+                      />
+                      <input
+                        className="inp pin-add-pin"
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={PIN_MAX}
+                        value={addPin}
+                        disabled={!online || addBusy}
+                        placeholder="PIN ban đầu (tùy chọn)"
+                        onChange={(e) => setAddPin(e.target.value.replace(/\D/g, "").slice(0, PIN_MAX))}
+                        onKeyDown={(e) => { if (e.key === "Enter") void submitAddMember(); }}
+                      />
+                      <button
+                        type="button"
+                        className="btnp"
+                        disabled={!online || addBusy || !addName.trim()}
+                        onClick={() => void submitAddMember()}
+                      >
+                        <IconPlus size={14} />Thêm
+                      </button>
+                    </div>
+
+                    <div className="pin-mem-list">
+                      {membersList.map((m) => {
+                        const isMe = m.name.toLowerCase() === meName.toLowerCase();
+                        const isOn = isMe || m.online || onlineUsers.has(m.name);
+                        const editing = editPinFor === m.name;
+                        const confirmingRm = rmMember === m.name;
+                        return (
+                          <div key={m.name} className="pin-mem-row">
+                            <span className="chat-avwrap">
+                              <span className="av sm" style={avatarStyle(m.name)}>{initials(m.name)}</span>
+                              <i className={`chat-presence ${isOn ? "on" : ""}`} />
+                            </span>
+                            <div className="grow ell">
+                              <b>{m.name}</b>{isMe && <span className="muted sm"> (bạn)</span>}
+                              <div className="sm">
+                                {m.hasPin
+                                  ? <span className="pin-badge ok">Đã đặt PIN</span>
+                                  : <span className="pin-badge warn">Chưa đặt PIN</span>}
+                              </div>
+                            </div>
+
+                            {editing ? (
+                              <div className="row" style={{ gap: 6 }}>
+                                <input
+                                  className="inp pin-inline-inp"
+                                  type="password"
+                                  inputMode="numeric"
+                                  maxLength={PIN_MAX}
+                                  autoFocus
+                                  value={resetPinVal}
+                                  disabled={memBusy}
+                                  placeholder={`${PIN_MIN}–${PIN_MAX} số`}
+                                  onChange={(e) => setResetPinVal(e.target.value.replace(/\D/g, "").slice(0, PIN_MAX))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") void submitResetPin(m.name, false);
+                                    if (e.key === "Escape") { setEditPinFor(null); setResetPinVal(""); }
+                                  }}
+                                />
+                                <button type="button" className="btnp chat-xsbtn" disabled={memBusy || resetPinVal.length < PIN_MIN} onClick={() => void submitResetPin(m.name, false)}>
+                                  Lưu
+                                </button>
+                                <button type="button" className="btn2 chat-xsbtn" disabled={memBusy} onClick={() => void submitResetPin(m.name, true)} title="Xóa PIN để người này tự đặt PIN mới">
+                                  Xóa PIN
+                                </button>
+                                <button type="button" className="btn2 chat-xsbtn" disabled={memBusy} onClick={() => { setEditPinFor(null); setResetPinVal(""); }}>
+                                  Hủy
+                                </button>
+                              </div>
+                            ) : confirmingRm ? (
+                              <div className="row" style={{ gap: 6 }}>
+                                <button type="button" className="btnbad chat-xsbtn" disabled={memBusy} onClick={() => void confirmRemoveMember(m.name)}>
+                                  Xác nhận xóa
+                                </button>
+                                <button type="button" className="btn2 chat-xsbtn" disabled={memBusy} onClick={() => setRmMember(null)}>
+                                  Hủy
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="row" style={{ gap: 6 }}>
+                                <button
+                                  type="button"
+                                  className="btn2 chat-xsbtn"
+                                  disabled={!online}
+                                  onClick={() => { setEditPinFor(m.name); setResetPinVal(""); setRmMember(null); }}
+                                >
+                                  {m.hasPin ? "Đặt lại PIN" : "Cấp PIN"}
+                                </button>
+                                {!isMe && (
+                                  <button
+                                    type="button"
+                                    className="xbtn"
+                                    disabled={!online}
+                                    aria-label={`Xóa thành viên ${m.name}`}
+                                    title={`Xóa ${m.name} khỏi hệ thống`}
+                                    onClick={() => { setRmMember(m.name); setEditPinFor(null); }}
+                                  >
+                                    <IconClose size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <AccountsView

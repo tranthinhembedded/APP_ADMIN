@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { inTauri, openExternal } from "./api";
+import { inTauri, openExternal, withToken } from "./api";
 
 export type DownloadStatus = "downloading" | "done" | "error";
 
@@ -92,6 +92,7 @@ function triggerBrowserBlob(blob: Blob, fileName: string) {
 
 /** Tải file từ URL về thư mục Downloads và hiển thị thanh tiến trình ở góc dưới phải. */
 export async function downloadFromUrl(url: string, fileName: string, totalHint = 0): Promise<string | null> {
+  const authedUrl = url.includes("/api/") && !/[?&]token=/.test(url) ? withToken(url) : url;
   const id = `dl-${Date.now()}-${++seq}`;
   upsertItem({
     id,
@@ -108,7 +109,7 @@ export async function downloadFromUrl(url: string, fileName: string, totalHint =
   if (inTauri) {
     await ensureProgressListener();
     try {
-      const savedPath = await invoke<string>("download_url_to_downloads", { id, url, fileName });
+      const savedPath = await invoke<string>("download_url_to_downloads", { id, url: authedUrl, fileName });
       const cur = items.find((x) => x.id === id);
       const finalSize = cur?.loaded || cur?.total || totalHint;
       patchItem(id, { status: "done", pct: 100, loaded: finalSize, total: finalSize, savedPath });
@@ -121,7 +122,7 @@ export async function downloadFromUrl(url: string, fileName: string, totalHint =
 
   // Chế độ trình duyệt (dev / test): đọc luồng thực để vẽ tiến trình % rồi tải xuống.
   try {
-    const res = await fetch(url);
+    const res = await fetch(authedUrl);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const hdrTotal = Number(res.headers.get("content-length") ?? 0) || totalHint;
     let blob: Blob;

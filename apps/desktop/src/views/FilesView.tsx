@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { FILE_NAME_HEADER, MAX_FILE_MB, USER_HEADER, type FileInfo, type Project } from "@app/shared";
+import { authHeaders, withToken } from "../api";
 import { downloadFromUrl } from "../downloads";
 import { IconClose, IconDownload, IconFiles, IconUpload } from "../icons";
 import { avatarStyle, fmtDateTime, initials } from "../ui";
@@ -29,6 +30,7 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
     x.setRequestHeader("content-type", "application/octet-stream");
     x.setRequestHeader(FILE_NAME_HEADER, encodeURIComponent(f.name));
     x.setRequestHeader(USER_HEADER, encodeURIComponent(user));
+    Object.entries(authHeaders()).forEach(([k, v]) => x.setRequestHeader(k, v));
     x.upload.onprogress = (e) => e.lengthComputable && set({ pct: Math.round((e.loaded / e.total) * 100) });
     x.onload = () => {
       if (x.status < 300) setUps((l) => l.filter((u) => u.name !== f.name));
@@ -84,7 +86,7 @@ export function FilesView({ project, files, base, user, filesDir, isHost, canEdi
                   <><button
                       type="button"
                       className="btn2"
-                      onClick={() => void downloadFromUrl(`${base}/api/files/${f.id}/download`, f.name, f.size)}
+                      onClick={() => void downloadFromUrl(withToken(`${base}/api/files/${f.id}/download`), f.name, f.size)}
                     ><IconDownload size={14} />Tải về</button>
                     <button className="xbtn" onClick={() => canEdit() && setConfirmId(f.id)} aria-label="Xóa file"><IconClose size={14} /></button></>
                 )}

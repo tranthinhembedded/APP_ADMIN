@@ -6,6 +6,7 @@ import {
   STATUS_LABEL, USER_HEADER, chatSnippet, stripChatTokens,
   type BoardInfo, type ChatAttachment, type ChatMessage, type Doc, type ErrorLog, type FileInfo, type Issue, type Meeting, type Member, type Project,
 } from "@app/shared";
+import { authHeaders, withToken } from "../api";
 import { downloadFromUrl } from "../downloads";
 import {
   IconActivity, IconAt, IconBoard, IconChat, IconClose, IconCode, IconDocs, IconDownload, IconErrors,
@@ -84,12 +85,11 @@ const fileExt = (name: string) => {
   return name.slice(i + 1, i + 6).toUpperCase();
 };
 
-export const chatFileUrl = (base: string, id: string, download = false, user = "") => {
+export const chatFileUrl = (base: string, id: string, download = false, _user = "") => {
   const qs = new URLSearchParams();
   if (download) qs.set("download", "1");
-  if (user) qs.set("user", user);
   const q = qs.toString();
-  return `${base}/api/chat/files/${encodeURIComponent(id)}${q ? `?${q}` : ""}`;
+  return withToken(`${base}/api/chat/files/${encodeURIComponent(id)}${q ? `?${q}` : ""}`);
 };
 
 async function uploadChatFile(base: string, file: File, userName: string): Promise<ChatAttachment> {
@@ -99,6 +99,7 @@ async function uploadChatFile(base: string, file: File, userName: string): Promi
   const r = await fetch(`${base}/api/chat/files`, {
     method: "POST",
     headers: {
+      ...authHeaders(),
       "Content-Type": "application/octet-stream",
       [FILE_NAME_HEADER]: encodeURIComponent(file.name || "tep-dinh-kem"),
       [CHAT_MIME_HEADER]: file.type || "application/octet-stream",
@@ -1013,8 +1014,8 @@ export function ChatView({
   onSend: (body: string, replyToId: number | null, attachments: ChatAttachment[]) => Promise<boolean>;
   onDelete: (id: number) => void;
   onRef: (action: ChatRefAction) => void;
-  onAddMember: (name: string) => Promise<string | null>;
-  onRemoveMember: (name: string) => Promise<string | null>;
+  onAddMember?: (name: string) => Promise<string | null>;
+  onRemoveMember?: (name: string) => Promise<string | null>;
   onCreateGroup: () => void;
   onStartDirect: (person: string) => Promise<void>;
   onFlash?: (msg: string, ok?: boolean) => void;
@@ -1071,6 +1072,7 @@ export function ChatView({
   };
 
   const submitAdd = async () => {
+    if (!onAddMember) return;
     const name = memberDraft.trim().replace(/\s+/g, " ");
     if (!name || addBusy) return;
     setAddBusy(true);
@@ -1157,7 +1159,7 @@ export function ChatView({
           <div className="dcard">
             <div className="row">
               <h4 className="grow">Thành viên nhóm ({members.length})</h4>
-              {canManageMembers && (
+              {canManageMembers && onAddMember && (
                 <button className="link sm" onClick={() => (adding ? setAdding(false) : openAdd())}>
                   <IconUserPlus size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
                   {adding ? "Đóng" : "Thêm"}
@@ -1208,6 +1210,7 @@ export function ChatView({
                           className="btnbad chat-xsbtn"
                           disabled={rmBusy}
                           onClick={async () => {
+                            if (!onRemoveMember) return;
                             setRmBusy(true);
                             const err = await onRemoveMember(name);
                             setRmBusy(false);
@@ -1231,15 +1234,17 @@ export function ChatView({
                         >
                           Nhắn
                         </button>
-                        <button
-                          type="button"
-                          className="xbtn chat-mem-rm"
-                          title={`Xóa ${name} khỏi nhóm`}
-                          aria-label={`Xóa thành viên ${name}`}
-                          onClick={() => { setConfirmRemove(name); setAddErr(null); }}
-                        >
-                          <IconClose size={12} />
-                        </button>
+                        {onRemoveMember && (
+                          <button
+                            type="button"
+                            className="xbtn chat-mem-rm"
+                            title={`Xóa ${name} khỏi nhóm`}
+                            aria-label={`Xóa thành viên ${name}`}
+                            onClick={() => { setConfirmRemove(name); setAddErr(null); }}
+                          >
+                            <IconClose size={12} />
+                          </button>
+                        )}
                       </span>
                     ))}
                   </div>
