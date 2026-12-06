@@ -977,10 +977,10 @@ const hostOnly = (req: FastifyRequest): string | null => {
   return null;
 };
 const callbackUrl = () => `http://127.0.0.1:${PORT}/api/google/callback`;
-const page = (ok: boolean, msg: string) => `<!doctype html><html lang="vi"><meta charset="utf-8"><title>APP ADMIN – Google</title>
+const page = (ok: boolean, msg: string) => `<!doctype html><html lang="vi"><meta charset="utf-8"><title>CoreDesk – Google</title>
 <body style="font:16px system-ui;background:#0d1215;color:#e7eef2;display:grid;place-items:center;height:90vh">
 <div style="text-align:center"><h2 style="color:${ok ? "#3ec46d" : "#ef5350"}">${ok ? "ĐÃ KẾT NỐI GOOGLE" : "KẾT NỐI GOOGLE LỖI"}</h2>
-<p>${msg.replace(/[<>&]/g, "")}</p><p style="color:#8a99a3">Có thể đóng tab này và quay lại APP ADMIN.</p></div></body></html>`;
+<p>${msg.replace(/[<>&]/g, "")}</p><p style="color:#8a99a3">Có thể đóng tab này và quay lại CoreDesk.</p></div></body></html>`;
 
 app.get("/api/google/status", async () => google.current());
 /** Thử token Google của trạm chủ. Máy nào gọi cũng được (chỉ đọc trạng thái), mỗi 10 s tối đa một lần gọi Google. */

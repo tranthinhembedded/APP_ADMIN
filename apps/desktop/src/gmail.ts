@@ -54,7 +54,7 @@ export async function checkGmail(base: string): Promise<AccountCheck | null> {
 /**
  * Kết nối Gmail: mở cổng nhận mã trên máy này, mở trang đăng nhập Google bằng trình duyệt mặc định,
  * chờ người dùng đồng ý (tối đa 5 phút) rồi đổi mã lấy token qua trạm chủ.
- * Google báo "chưa xác minh": bấm Nâng cao → Đi tới APP ADMIN.
+ * Google báo "chưa xác minh": bấm Nâng cao → Đi tới CoreDesk.
  */
 export async function connectGmail(base: string, loginHint?: string): Promise<GmailAccount> {
   if (!inTauri) throw new Error("Kết nối Gmail chỉ làm được trong app desktop");
