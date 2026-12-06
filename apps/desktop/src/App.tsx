@@ -207,6 +207,7 @@ function AppSession({
   return (
     <Shell
       cfg={cfg}
+      sessionIsHost={authState.session.isHost}
       hostInfo={hostInfo}
       hostErr={hostErr}
       setHostErr={setHostErr}
@@ -291,6 +292,7 @@ function Setup({ onDone }: { onDone: (c: MachineConfig) => void }) {
 // ================= màn chính =================
 function Shell({
   cfg,
+  sessionIsHost,
   hostInfo,
   hostErr,
   setHostErr,
@@ -300,6 +302,7 @@ function Shell({
   onReset,
 }: {
   cfg: MachineConfig;
+  sessionIsHost: boolean;
   hostInfo: HostInfo | null;
   hostErr: string | null;
   setHostErr: (e: string | null) => void;
@@ -308,6 +311,8 @@ function Shell({
   onLogout: () => Promise<void>;
   onReset: () => void;
 }) {
+  const isLocalHost = cfg.role === "host";
+  const isAdmin = isLocalHost || sessionIsHost;
   const base = useMemo(() => baseUrl(cfg), [cfg]);
   const [link, setLink] = useState<LinkState>("connecting");
   const [online, setOnline] = useState(0);
@@ -1584,7 +1589,7 @@ function Shell({
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
     return it ? <IssueDetail issue={it} items={checklists[it.id]} comments={commentsMap[it.id]} base={base} repoRev={repoRev.seq} members={teamNames}
-      me={meName} isHost={cfg.role === "host"} canEdit={can("issue.edit")} canDelete={can("issue.delete")}
+      me={meName} isHost={isAdmin} canEdit={can("issue.edit")} canDelete={can("issue.delete")}
       onClose={() => setSelIssue(null)} onPatch={(p) => patchIssue(it.id, p)}
       onAdd={(t) => addCheck(it.id, t)} onToggle={toggleCheck} onRename={renameCheck} onRemove={removeCheck}
       onAddComment={(c) => addIssueComment(it.id, c)}
@@ -2002,7 +2007,7 @@ function Shell({
           </div>
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
-            <div className="grow ell">{cfg.userName} <span className="lv">· {cfg.role === "host" ? "Trạm chủ" : "Thành viên"}</span></div>
+            <div className="grow ell">{cfg.userName} <span className="lv">· {isLocalHost ? "Trạm chủ" : isAdmin ? "Quản trị" : "Thành viên"}</span></div>
             <button className="xbtn" title="Đăng xuất / Khóa PIN" aria-label="Đăng xuất" onClick={() => void onLogout()}>
               <IconLogOut size={14} />
             </button>
@@ -2073,7 +2078,7 @@ function Shell({
           ) : project ? (
             view === "timeline" ? <TimelineView project={project} issues={visibleIssues} selected={selIssue} onSelect={setSelIssue}
                 onCreate={() => { setView("board"); setAddSignal((n) => n + 1); }} detail={detailOf(selIssue)} viewSwitch={viewSwitch} filterChip={filterChip} />
-            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} isHost={cfg.role === "host"} base={base}
+            : view === "chat" ? <ChatView project={project} messages={messages} hasMore={chatMore} me={meName} isHost={isAdmin} base={base}
                 issues={issues} meetings={meetings} docs={docs} errors={errors} boards={boards} files={files}
                 allMembers={members} onlineUsers={onlineUsers}
                 onLoadMore={loadOlderMessages} onSend={sendMessage} onDelete={deleteMessage}
@@ -2081,13 +2086,13 @@ function Shell({
                 onPin={pinMessage}
                 onSearch={(opts) => queryProjectMessages(base, project.key, opts)}
                 onRef={handleChatRef}
-                onAddMember={cfg.role === "host" ? addMember : undefined}
-                onRemoveMember={cfg.role === "host" ? removeMember : undefined}
+                onAddMember={isAdmin ? addMember : undefined}
+                onRemoveMember={isAdmin ? removeMember : undefined}
                 onCreateGroup={() => canEdit() && setNewConvMode("group")}
                 onStartDirect={startDirect}
                 onFlash={flash} />
             : view === "code" ? <CodeView project={project} repos={repos} base={base} gitVersion={gitVersion}
-                isHost={cfg.role === "host"} lanIp={ip} tsIp={tsIp} issues={issues}
+                isHost={isLocalHost} lanIp={ip} tsIp={tsIp} issues={issues}
                 canEditNow={link === "online" && !versionGap} repoRev={repoRev} focus={focusCode}
                 onRepoCreated={(r) => setRepos((l) => upsert(l, r).sort((a, b) => a.name.localeCompare(b.name)))}
                 onOpenIssue={(id) => { setMyOnly(false); setView("board"); setSelIssue(id); }}
@@ -2111,11 +2116,11 @@ function Shell({
                 />
               </Suspense>
             )
-            : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={cfg.role === "host"}
+            : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={isLocalHost}
                 canEdit={canEdit} onDelete={deleteFile} onChangeFolder={changeFileFolder} onFlash={flash}
                 onOpenFolder={() => filesDir && open(files.length ? `${filesDir}${filesDir.includes("\\") ? "\\" : "/"}${project.key}` : filesDir)} />
             : view === "meetings" ? <MeetingsView project={project} meetings={meetings} me={cfg.userName} focusId={focusMeeting}
-                google={google} isHost={cfg.role === "host"} onCreate={createMeeting} onPatch={patchMeeting} onDelete={deleteMeeting}
+                google={google} isHost={isAdmin} onCreate={createMeeting} onPatch={patchMeeting} onDelete={deleteMeeting}
                 onCreateMeetRoom={createMeetRoom} onGoogleConfig={saveGoogleConfig} onGoogleConnect={connectGoogle} onGoogleDisconnect={disconnectGoogle} onOpen={open} />
             : view === "errors" ? <ErrorLogView project={project} errors={errors} issues={issues} activity={activity} members={teamNames} focusId={focusError} onCreate={createError} onPatch={patchError} onDelete={deleteError} />
             : view === "report" ? (
@@ -2178,7 +2183,7 @@ function Shell({
           members={members}
           onlineUsers={onlineUsers}
           me={meName}
-          isHost={cfg.role === "host"}
+          isHost={isAdmin}
           onSubmit={createProject}
           onCancel={() => { setNewProject(false); setNewProjectParent(null); }}
         />
@@ -2238,7 +2243,7 @@ function Shell({
           me={meName}
           initialMode={newConvMode}
           onRefreshMembers={loadMembers}
-          onAddMember={cfg.role === "host" ? addMember : undefined}
+          onAddMember={isAdmin ? addMember : undefined}
           onSubmit={createConversation}
           onCancel={() => setNewConvMode(null)}
         />
@@ -2287,7 +2292,7 @@ function Shell({
           onGoogleConfig={saveGoogleConfig}
           onGoogleConnect={connectGoogle}
           onGoogleDisconnect={disconnectGoogle}
-          isHost={cfg.role === "host"}
+          isHost={isAdmin}
           meName={meName}
           membersList={members}
           onlineUsers={onlineUsers}

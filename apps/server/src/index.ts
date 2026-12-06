@@ -235,15 +235,25 @@ const google = new Google(GOOGLE_DIR, (g) => broadcast({ type: "google", google:
 // Gmail của từng người: dùng chung OAuth client với Meet, token nằm trên máy từng người.
 const gmail = new GmailRelay(() => google.clientConfig());
 
-// ---- máy trạm chủ: request từ chính máy này (loopback) và từ app (không phải trang web lạ) ----
-// Chỉ app trên chính máy trạm chủ được quản lý thành viên, PIN, nhập Client secret, kết nối/ngắt Google.
+// ---- máy trạm chủ & tài khoản quản trị từ xa ----
+// Khi chạy trên trạm chủ: request từ loopback (127.0.0.1) được toàn quyền quản trị.
+// Khi triển khai lên server riêng (Ubuntu/Linux): đặt APP_ADMIN_USERS="Thinh" để tài khoản quản trị
+// (sau khi đăng nhập PIN hợp lệ) vẫn quản lý thành viên, PIN, phân quyền, Google và cập nhật từ xa.
 const APP_ORIGIN = /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost|http:\/\/localhost:1420)$/;
 const LOCAL_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const ADMIN_USERS = new Set(
+  (process.env.APP_ADMIN_USERS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
+const isAdminName = (name?: string | null) => Boolean(name && ADMIN_USERS.has(name.trim().toLowerCase()));
 const hostOnly = (req: FastifyRequest): string | null => {
-  if (!LOCAL_IPS.has(req.ip)) return "Chỉ làm được trên máy trạm chủ";
   const o = req.headers.origin;
   if (o && !APP_ORIGIN.test(o)) return "Nguồn gọi không hợp lệ";
-  return null;
+  if (LOCAL_IPS.has(req.ip)) return null;
+  if (isAdminName(req.authUser)) return null;
+  return "Chỉ quản trị hoặc máy trạm chủ mới thực hiện được";
 };
 
 // ---- kiểm đăng nhập và quyền dự án cho mọi API ----
@@ -387,7 +397,7 @@ app.get<{ Querystring: { token?: string } }>("/ws", { websocket: true }, (socket
   clients.add(socket);
   clientUser.set(socket, user);
   clientToken.set(socket, s.token);
-  if (!hostOnly(req)) clientHost.add(socket);
+  if (!hostOnly(req) || isAdminName(user)) clientHost.add(socket);
   send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
   const latestUpd = loadLatestUpdate();
@@ -479,7 +489,8 @@ const BAD_PIN = `PIN gồm ${PIN_MIN}–${PIN_MAX} chữ số`;
 const startSession = async (req: FastifyRequest, name: string): Promise<AuthSession> => {
   const s = await sessions.create(name);
   void seenMember(db, name).catch(() => {});
-  return { token: s.token, name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString(), perms: await effectivePerms(req, name) };
+  const admin = !hostOnly(req) || isAdminName(name);
+  return { token: s.token, name, isHost: admin, createdAt: s.createdAt.toISOString(), perms: admin ? ALL_PERMS : await memberPerms(db, name) };
 };
 const memberChanged = async (name: string, type: "member.added" | "member.updated") => {
   changed();
