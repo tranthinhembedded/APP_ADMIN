@@ -1,4 +1,4 @@
-import type { SVGProps } from "react";
+import { useId, type SVGProps } from "react";
 
 type P = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -272,3 +272,35 @@ export const IconImage = (p: P) => (
     <path d="m21 16-5-5L5 20" />
   </Svg>
 );
+
+export const IconCoreDeskLogo = ({ size = 24, ...rest }: P) => {
+  const uid = useId().replace(/:/g, "");
+  const bg = `cd-bg-${uid}`;
+  const st = `cd-st-${uid}`;
+  const core = `cd-core-${uid}`;
+  return (
+    <svg width={size} height={size} viewBox="0 0 128 128" fill="none" aria-hidden="true" {...rest}>
+      <defs>
+        <linearGradient id={bg} x1="10" y1="6" x2="118" y2="122" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#1E1B4B" />
+          <stop offset="0.55" stopColor="#11182E" />
+          <stop offset="1" stopColor="#0B1324" />
+        </linearGradient>
+        <linearGradient id={st} x1="24" y1="20" x2="104" y2="108" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#A78BFA" />
+          <stop offset="0.5" stopColor="#6366F1" />
+          <stop offset="1" stopColor="#2DD4BF" />
+        </linearGradient>
+        <radialGradient id={core} cx="0.5" cy="0.5" r="0.5">
+          <stop stopColor="#5EEAD4" />
+          <stop offset="0.55" stopColor="#6366F1" />
+          <stop offset="1" stopColor="#4F46E5" />
+        </radialGradient>
+      </defs>
+      <rect x="3" y="3" width="122" height="122" rx="28" fill={`url(#${bg})`} stroke="#A78BFA" strokeOpacity="0.38" strokeWidth="2.4" />
+      <path d="M96 45 L64 26.5 L32 45 L32 83 L64 101.5 L96 83" stroke={`url(#${st})`} strokeWidth="11.5" strokeLinecap="round" strokeLinejoin="round" />
+      <polygon points="64,45.5 80.5,55 80.5,73 64,82.5 47.5,73 47.5,55" fill={`url(#${core})`} />
+      <polygon points="64,45.5 80.5,55 64,64 47.5,55" fill="#FFFFFF" fillOpacity="0.28" />
+    </svg>
+  );
+};

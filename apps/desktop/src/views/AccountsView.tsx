@@ -471,7 +471,7 @@ export function AccountsView({
       </div>
 
       <div className="acc-note">
-        Lần đầu Google báo "chưa xác minh" thì bấm Nâng cao → Đi tới APP ADMIN.
+        Lần đầu Google báo "chưa xác minh" thì bấm Nâng cao → Đi tới CoreDesk.
       </div>
     </div>
   );

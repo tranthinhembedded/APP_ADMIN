@@ -226,9 +226,9 @@ fn accept_redirect(l: TcpListener, timeout: Duration) -> Result<String, String> 
                 let ok = !query.contains("error=");
                 let body = format!(
                     concat!(
-                        "<!doctype html><html><head><meta charset=\"utf-8\"><title>APP ADMIN</title></head>",
+                        "<!doctype html><html><head><meta charset=\"utf-8\"><title>CoreDesk</title></head>",
                         "<body style=\"font-family:sans-serif;background:#1e1f22;color:#e7eef2;display:grid;place-items:center;height:90vh\">",
-                        "<div style=\"text-align:center\"><h2>{}</h2><p>Có thể đóng tab này và quay lại APP ADMIN.</p></div></body></html>"
+                        "<div style=\"text-align:center\"><h2>{}</h2><p>Có thể đóng tab này và quay lại CoreDesk.</p></div></body></html>"
                     ),
                     if ok { "Đã kết nối Gmail" } else { "Chưa kết nối Gmail" }
                 );

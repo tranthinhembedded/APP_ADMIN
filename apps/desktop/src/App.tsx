@@ -20,7 +20,7 @@ import {
 } from "./downloads";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconMail, IconMeetings,
+  IconActivity, IconBoard, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconLaptop, IconMail, IconMeetings,
   IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -97,7 +97,10 @@ function TitleBar({ tab, icon, right }: { tab?: string; icon?: ReactNode; right?
   const win = inTauri ? getCurrentWindow() : null;
   return (
     <div className="title" data-tauri-drag-region>
-      <div className="brandbox" data-tauri-drag-region><span className="logo">A</span>APP ADMIN</div>
+      <div className="brandbox" data-tauri-drag-region>
+        <span className="logo"><IconCoreDeskLogo size={26} /></span>
+        <span className="brand-word">Core<span>Desk</span></span>
+      </div>
       <div className="tabs" data-tauri-drag-region>
         {tab && <div className="tabx on">{icon}{tab}</div>}
       </div>
@@ -563,7 +566,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               updatedAt: nowIso,
             });
           }
-          void osNotify(`APP ADMIN · Bản mới v${ev.update.version}`, ev.update.notes || "Mở app và bấm Cập nhật ngay.");
+          void osNotify(`CoreDesk · Bản mới v${ev.update.version}`, ev.update.notes || "Mở app và bấm Cập nhật ngay.");
         }
       }
     }
@@ -1936,7 +1939,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
             pushPopup({
               id: -Date.now(),
               kind: "chat",
-              title: "APP ADMIN · Thông báo thử",
+              title: "CoreDesk · Thông báo thử",
               body: "Popup thông báo góc màn hình đã hoạt động. Bấm vào để mở nhanh nội dung.",
               actor: meName,
               link: {},
@@ -1945,7 +1948,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               createdAt: nowIso,
               updatedAt: nowIso,
             });
-            void osNotify("APP ADMIN", "Popup thông báo Windows đang hoạt động!");
+            void osNotify("CoreDesk", "Popup thông báo Windows đang hoạt động!");
           }}
           onError={(m) => flash(m)}
           onOk={(m) => flash(m, true)}
@@ -2057,8 +2060,8 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
               }}
             >
               <div className="npop-hd">
-                <span className="npop-logo">A</span>
-                <span className="npop-app">APP ADMIN</span>
+                <span className="npop-logo"><IconCoreDeskLogo size={18} /></span>
+                <span className="npop-app">CoreDesk</span>
                 <div className="grow" />
                 <button
                   type="button"
