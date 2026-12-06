@@ -616,6 +616,15 @@ fn stop_server(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Chặn mở trùng: đăng ký đầu tiên trước khi khởi tạo WebView2 để không đụng khóa EBWebView (0x800700AA).
+        // Nếu đã có bản CoreDesk đang chạy thì tự khôi phục và đưa cửa sổ đó lên trên cùng.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
         // Khởi động cùng hệ thống (Windows: khóa Run trong registry của người dùng). Mở kèm cờ --autostart.
         .plugin(tauri_plugin_autostart::init(
