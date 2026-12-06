@@ -1022,10 +1022,15 @@ export function ChatView({
   const [rmBusy, setRmBusy] = useState(false);
   const addInputRef = useRef<HTMLInputElement>(null);
 
-  // Thành viên trong kênh: lấy từ danh sách thành viên trạm chủ + chính mình, ưu tiên người đang online.
+  // Thành viên trong kênh: ưu tiên danh sách thành viên riêng của dự án (nếu có); dự án cũ thì dùng toàn bộ thành viên trạm chủ.
   const members = useMemo(() => {
-    const seen = new Set<string>([me]);
-    for (const m of allMembers) if (m.name) seen.add(m.name);
+    const seen = new Set<string>();
+    if (project.members?.length) {
+      for (const n of project.members) if (n) seen.add(n);
+    } else {
+      if (me) seen.add(me);
+      for (const m of allMembers) if (m.name) seen.add(m.name);
+    }
     return Array.from(seen).filter(Boolean).sort((a, b) => {
       if (a === me) return -1;
       if (b === me) return 1;
@@ -1033,7 +1038,7 @@ export function ChatView({
       const bo = onlineUsers.has(b) ? 1 : 0;
       return bo - ao || a.toLowerCase().localeCompare(b.toLowerCase());
     });
-  }, [allMembers, me, onlineUsers]);
+  }, [project.members, allMembers, me, onlineUsers]);
 
   const mentionSources = useMemo<ChatMentionSources>(() => ({
     projectKey: project.key,

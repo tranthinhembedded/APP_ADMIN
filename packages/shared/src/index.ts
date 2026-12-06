@@ -17,6 +17,7 @@ export interface Project {
   key: string; // VD: DSP
   name: string;
   parentId: number | null; // null = dự án chính, != null = dự án con
+  members: string[]; // rỗng = dùng toàn bộ thành viên trên trạm chủ (tương thích dự án cũ)
 }
 
 export interface Issue {
@@ -50,7 +51,7 @@ export type IssuePatch = Partial<Pick<Issue, "title" | "status" | "assignee" | "
 export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,5}$/;
 /** Độ sâu tối đa của cây dự án: 1 = dự án chính, 2 = dự án con. */
 export const PROJECT_MAX_DEPTH = 2;
-export interface NewProject { key: string; name: string; parentId?: number | null }
+export interface NewProject { key: string; name: string; parentId?: number | null; members?: string[] }
 
 // ---- Tài liệu dự án (kiểu Confluence, viết Markdown, tối đa 3 cấp) ----
 export const DOC_MAX_DEPTH = 3;
@@ -577,6 +578,7 @@ export type ServerEvent =
   | { type: "issue.deleted"; id: number; projectId: number }
   | { type: "checklist.changed"; issueId: number; items: ChecklistItem[] }
   | { type: "project.created"; project: Project }
+  | { type: "project.updated"; project: Project }
   | { type: "project.deleted"; id: number; key: string }
   | { type: "doc.upserted"; doc: Doc }
   | { type: "doc.deleted"; id: number; projectId: number }

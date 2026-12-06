@@ -1484,6 +1484,23 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .card-asg-opt.clear { color: #FCA5A5; border-top: 1px solid var(--line); margin-top: 2px; padding-top: 6px; border-radius: 0 0 7px 7px; }
 .card-asg-opt.clear:hover { background: rgba(242, 63, 67, 0.16); }
 
+/* ---- hộp thoại tạo dự án 2 cột (Thông tin dự án + Thành viên dự án) ---- */
+.newp-modal { width: min(680px, calc(100vw - 32px)); gap: 14px; }
+.newp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.newp-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.newp-mcol { padding-left: 18px; border-left: 1px solid var(--line); }
+.newp-sec { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--subtle); }
+.newp-mhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.newp-madd { display: flex; align-items: center; gap: 6px; }
+.newp-madd .inp { flex: 1; min-width: 0; padding: 7px 10px; font-size: 13px; }
+.newp-addbtn { padding: 7px 10px; font-size: 12.5px; flex: none; }
+.newp-mlist { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; padding-right: 2px; }
+.newp-foot { gap: 8px; margin-top: 2px; padding-top: 12px; border-top: 1px solid var(--line); }
+@media (max-width: 680px) {
+  .newp-grid { grid-template-columns: 1fr; }
+  .newp-mcol { padding-left: 0; padding-top: 12px; border-left: none; border-top: 1px solid var(--line); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

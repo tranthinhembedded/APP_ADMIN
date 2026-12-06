@@ -595,7 +595,7 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
       });
     }
     const mine = (pid: number) => pid === projectId.current;
-    if (ev.type === "project.created") setProjects((l) => upsert(l, ev.project));
+    if (ev.type === "project.created" || ev.type === "project.updated") setProjects((l) => upsert(l, ev.project));
     if (ev.type === "project.deleted") {
       setProjects((l) => {
         const next = l.filter((p) => p.key !== ev.key);
@@ -1065,6 +1065,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           : [...list, member];
         return next.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
       });
+      if (project && project.members?.length) {
+        try {
+          const updated = await api<Project>(base, `/api/projects/${encodeURIComponent(project.key)}/members`, {
+            method: "PATCH",
+            body: { add: [member.name] },
+          });
+          setProjects((l) => upsert(l, updated));
+        } catch { /* giữ nguyên nếu dự án vừa đổi */ }
+      }
       flash(`Đã thêm thành viên ${member.name}`, true);
       return null;
     } catch (e) {
@@ -1263,11 +1272,15 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
 
   const teamNames = useMemo(() => {
     const set = new Set<string>();
-    if (meName) set.add(meName);
-    for (const m of members) if (m.name) set.add(m.name);
+    if (project?.members?.length) {
+      for (const n of project.members) if (n) set.add(n);
+    } else {
+      if (meName) set.add(meName);
+      for (const m of members) if (m.name) set.add(m.name);
+    }
     for (const i of issues) if (i.assignee) set.add(i.assignee);
     return Array.from(set).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-  }, [members, meName, issues]);
+  }, [project?.members, members, meName, issues]);
 
   const detailOf = (id: number | null) => {
     const it = issues.find((i) => i.id === id);
@@ -1795,6 +1808,9 @@ function Shell({ cfg, onReset }: { cfg: MachineConfig; onReset: () => void }) {
           taken={projects.map((p) => p.key)}
           parents={rootProjects}
           defaultParentId={newProjectParent}
+          members={members}
+          onlineUsers={onlineUsers}
+          me={meName}
           onSubmit={createProject}
           onCancel={() => { setNewProject(false); setNewProjectParent(null); }}
         />
