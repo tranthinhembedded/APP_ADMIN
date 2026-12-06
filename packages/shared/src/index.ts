@@ -99,22 +99,46 @@ export interface Doc {
   parentId: number | null;
   title: string;
   body: string; // Markdown
+  version: number; // tăng mỗi lần lưu, dùng chống ghi đè đồng thời
   updatedBy: string;
   updatedAt: string;
   createdAt: string;
 }
-export type DocPatch = Partial<Pick<Doc, "title" | "body" | "parentId">>;
+export type DocPatch = Partial<Pick<Doc, "title" | "body" | "parentId">> & { expectedVersion?: number };
+export interface DocVersion {
+  id: number;
+  docId: number;
+  version: number;
+  title: string;
+  body: string;
+  savedBy: string;
+  createdAt: string;
+}
+
+// ---- Thùng rác 7 ngày (thẻ Kanban & Tài liệu bị xóa) ----
+export type TrashKind = "issue" | "doc";
+export interface TrashItem {
+  id: number;
+  projectId: number;
+  kind: TrashKind;
+  title: string;
+  deletedBy: string;
+  deletedAt: string;
+  expiresAt: string;
+}
 
 // ---- File: lưu ở thư mục Google Drive của trạm chủ ----
 export interface FileInfo {
   id: number;
   projectId: number;
   name: string;
+  folder: string; // thư mục phân loại logic (VD: "Datasheet", "Bản vẽ 3D", "" = gốc)
   size: number; // byte
   uploadedBy: string;
   createdAt: string;
 }
 export const FILE_NAME_HEADER = "x-file-name";
+export const FILE_FOLDER_HEADER = "x-file-folder";
 export const MAX_FILE_MB = 500;
 
 // ---- Lịch họp ----
@@ -318,6 +342,7 @@ export interface ErrorLog {
   severity: ErrorSeverity;
   status: ErrorStatus;
   issueKey: string | null; // việc liên quan, VD: DSP-14
+  assignee: string | null; // người phụ trách xử lý lỗi
   reporter: string;
   createdAt: string;
   fixedAt: string | null;
@@ -329,9 +354,10 @@ export interface NewErrorLog {
   symptom?: string;
   severity?: ErrorSeverity;
   issueKey?: string | null;
+  assignee?: string | null;
 }
 
-export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | "fix" | "severity" | "status" | "issueKey">>;
+export type ErrorPatch = Partial<Pick<ErrorLog, "title" | "symptom" | "cause" | "fix" | "severity" | "status" | "issueKey" | "assignee">>;
 
 // ---- Mã nguồn: repo git lưu trên trạm chủ, team clone/push qua http://<trạm chủ>:<cổng>/git/<DỰ ÁN>/<repo>.git ----
 /** Tên repo: chữ, số, ".", "_", "-"; bắt đầu bằng chữ hoặc số; không có đuôi .git. */
@@ -421,11 +447,11 @@ export interface IssueCode {
 }
 
 // ---- Thông báo: riêng cho từng người, server tự tạo ----
-export const NOTIFICATION_KINDS = ["chat", "mention", "issue.assigned", "issue.moved", "meeting.soon", "error.critical"] as const;
+export const NOTIFICATION_KINDS = ["chat", "mention", "issue.assigned", "issue.moved", "issue.due", "meeting.soon", "error.critical"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
   chat: "Tin nhắn", mention: "Nhắc tên", "issue.assigned": "Giao việc", "issue.moved": "Đổi trạng thái",
-  "meeting.soon": "Sắp họp", "error.critical": "Lỗi nghiêm trọng",
+  "issue.due": "Sắp / trễ hạn", "meeting.soon": "Sắp họp", "error.critical": "Lỗi nghiêm trọng",
 };
 /** Họp sắp bắt đầu trong bao nhiêu phút thì báo. */
 export const MEETING_REMIND_MIN = 10;
@@ -760,6 +786,7 @@ export type ServerEvent =
   | { type: "doc.upserted"; doc: Doc }
   | { type: "doc.deleted"; id: number; projectId: number }
   | { type: "file.added"; file: FileInfo }
+  | { type: "file.updated"; file: FileInfo }
   | { type: "file.deleted"; id: number; projectId: number }
   | { type: "meeting.upserted"; meeting: Meeting }
   | { type: "meeting.deleted"; id: number; projectId: number }
@@ -774,6 +801,8 @@ export type ServerEvent =
   | { type: "dm.deleted"; id: number; conversationId: number }
   | { type: "dm.updated"; message: ConversationMessage }
   | { type: "error.upserted"; error: ErrorLog }
+  | { type: "error.deleted"; id: number; projectId: number }
+  | { type: "trash.changed"; projectId: number }
   | { type: "activity.added"; activity: Activity }
   | { type: "repo.upserted"; repo: Repo } // tạo, sửa mô tả, hoặc vừa có push
   // chỉ gửi tới người nhận: thông báo mới hoặc vừa gộp thêm (play âm thanh khi isNew/count tăng)
@@ -803,6 +832,9 @@ export interface DailyTask {
   done: boolean;
   doneAt: string | null;
   position: number;
+  issueId: number | null; // liên kết với thẻ Kanban (đánh dấu xong sẽ tự chuyển thẻ sang XONG)
+  issueKey?: string | null;
+  projectKey?: string | null;
   createdAt: string;
 }
 
@@ -811,6 +843,7 @@ export interface NewDailyTask {
   title: string;
   note?: string;
   done?: boolean;
+  issueId?: number | null;
 }
 
 export interface DailyTaskPatch {

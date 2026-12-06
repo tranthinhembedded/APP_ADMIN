@@ -6,7 +6,7 @@ import {
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type IssueComment, type NewIssueComment, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
-  type ChatMessage, type ChatMessageEdit, type ChatMessagePin, type ConversationMessage, type GlobalSearchResult, type MyIssue,
+  type ChatMessage, type ChatMessageEdit, type ChatMessagePin, type ConversationMessage, type Doc, type DocVersion, type FileInfo, type GlobalSearchResult, type Issue, type MyIssue, type TrashItem,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
@@ -76,11 +76,18 @@ const authLost = (reason: string) => authLostHandlers.forEach((fn) => { try { fn
 
 /** Lỗi API: status + reason (khi bị chặn vì đăng nhập/quyền). reconnect = true: token Gmail trên máy hỏng, cần Kết nối Gmail lại. */
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly reconnect = false, readonly reason?: AuthFailReason, readonly detail?: AuthError) { super(message); }
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly reconnect = false,
+    readonly reason?: AuthFailReason,
+    readonly detail?: AuthError,
+    readonly raw?: Record<string, unknown> | null,
+  ) { super(message); }
 }
-const toApiError = (status: number, j: (Partial<AuthError> & { reconnect?: boolean }) | null) => {
+const toApiError = (status: number, j: (Partial<AuthError> & { reconnect?: boolean } & Record<string, unknown>) | null) => {
   if (status === 401 && j?.reason === "no_token") authLost(j.error ?? "Cần đăng nhập lại");
-  return new ApiError(j?.error ?? `HTTP ${status}`, status, !!j?.reconnect, j?.reason, j?.reason ? (j as AuthError) : undefined);
+  return new ApiError(j?.error ?? `HTTP ${status}`, status, !!j?.reconnect, j?.reason, j?.reason ? (j as AuthError) : undefined, j);
 };
 
 // ---- REST ----
@@ -370,6 +377,23 @@ export const queryProjectMessages = (base: string, key: string, opts: { q?: stri
   api<ChatMessage[]>(base, `/api/projects/${key}/messages${msgQuery(opts)}`);
 export const queryConvMessages = (base: string, convId: number, opts: { q?: string; pinned?: boolean }) =>
   api<ConversationMessage[]>(base, `/api/conversations/${convId}/messages${msgQuery(opts)}`);
+
+// ---- Đợt 4: lịch sử tài liệu, thùng rác 7 ngày, đổi thư mục file, xóa lỗi ----
+export const docVersions = {
+  list: (base: string, docId: number) => api<DocVersion[]>(base, `/api/docs/${docId}/versions`),
+  restore: (base: string, docId: number, versionId: number) =>
+    api<Doc>(base, `/api/docs/${docId}/restore`, { method: "POST", body: { versionId } }),
+};
+export const trashApi = {
+  list: (base: string, projectKey: string) => api<TrashItem[]>(base, `/api/projects/${projectKey}/trash`),
+  restore: (base: string, id: number) =>
+    api<{ kind: "issue" | "doc"; projectId: number; issue?: Issue; doc?: Doc }>(base, `/api/trash/${id}/restore`, { method: "POST" }),
+  remove: (base: string, id: number) => api<{ ok: true; id: number }>(base, `/api/trash/${id}`, { method: "DELETE" }),
+};
+export const updateFileFolder = (base: string, fileId: number, folder: string) =>
+  api<FileInfo>(base, `/api/files/${fileId}`, { method: "PATCH", body: { folder } });
+export const deleteErrorApi = (base: string, errorId: number) =>
+  api<{ ok: true; id: number }>(base, `/api/errors/${errorId}`, { method: "DELETE" });
 
 // ---- quyền của phiên đang đăng nhập (máy trạm chủ đủ quyền). Server vẫn kiểm lại từng API. ----
 let myPerms: Permission[] = [];

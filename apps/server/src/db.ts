@@ -321,6 +321,34 @@ const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS chat_messages_proj_pin_idx ON chat_messages(project_id, pinned_at) WHERE pinned_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS chat_messages_conv_pin_idx ON chat_messages(conversation_id, pinned_at) WHERE pinned_at IS NOT NULL;
   `,
+  // 21: Đợt 4 — nối Việc hôm nay với Kanban, chống ghi đè + lịch sử Tài liệu, Thùng rác 7 ngày, Error assignee, File Drive folder
+  `
+  ALTER TABLE daily_tasks ADD COLUMN IF NOT EXISTS issue_id INT REFERENCES issues(id) ON DELETE SET NULL;
+  ALTER TABLE docs ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
+  CREATE TABLE IF NOT EXISTS doc_versions (
+    id SERIAL PRIMARY KEY,
+    doc_id INT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+    version INT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    saved_by TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS doc_versions_doc_idx ON doc_versions(doc_id, version DESC);
+  CREATE TABLE IF NOT EXISTS trash_items (
+    id SERIAL PRIMARY KEY,
+    project_id INT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    deleted_by TEXT NOT NULL,
+    deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '7 days'
+  );
+  CREATE INDEX IF NOT EXISTS trash_items_proj_idx ON trash_items(project_id, deleted_at DESC);
+  ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS assignee TEXT;
+  ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 export type Db = PGlite;

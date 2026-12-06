@@ -31,18 +31,18 @@ export async function listActivity(db: Db, projectKey: string, limit = 200): Pro
 const ERROR_SELECT = `
   SELECT e.id, e.project_id, p.key || '-E' || e.num AS key, e.title, e.symptom, e.cause, e.fix,
          e.severity, e.status, CASE WHEN i.id IS NULL THEN NULL ELSE p.key || '-' || i.num END AS issue_key,
-         e.reporter, e.created_at, e.fixed_at, e.updated_at
+         e.assignee, e.reporter, e.created_at, e.fixed_at, e.updated_at
   FROM error_logs e JOIN projects p ON p.id = e.project_id LEFT JOIN issues i ON i.id = e.issue_id`;
 
 interface ErrorRow {
   id: number; project_id: number; key: string; title: string; symptom: string; cause: string; fix: string;
-  severity: ErrorSeverity; status: ErrorStatus; issue_key: string | null; reporter: string;
+  severity: ErrorSeverity; status: ErrorStatus; issue_key: string | null; assignee: string | null; reporter: string;
   created_at: Date; fixed_at: Date | null; updated_at: Date;
 }
 const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null);
 const toError = (r: ErrorRow): ErrorLog => ({
   id: r.id, projectId: r.project_id, key: r.key, title: r.title, symptom: r.symptom, cause: r.cause, fix: r.fix,
-  severity: r.severity, status: r.status, issueKey: r.issue_key, reporter: r.reporter,
+  severity: r.severity, status: r.status, issueKey: r.issue_key, assignee: r.assignee ?? null, reporter: r.reporter,
   createdAt: iso(r.created_at)!, fixedAt: iso(r.fixed_at), updatedAt: iso(r.updated_at)!,
 });
 
@@ -71,15 +71,15 @@ export async function createError(db: Db, projectKey: string, input: NewErrorLog
     if (!p) return null;
     const issueId = await issueIdByKey(tx as unknown as Db, p.id, input.issueKey);
     const r = await tx.query<{ id: number }>(
-      `INSERT INTO error_logs (project_id, num, title, symptom, severity, issue_id, reporter)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-      [p.id, p.num, input.title, input.symptom ?? "", input.severity ?? "medium", issueId, reporter]);
+      `INSERT INTO error_logs (project_id, num, title, symptom, severity, issue_id, assignee, reporter)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [p.id, p.num, input.title, input.symptom ?? "", input.severity ?? "medium", issueId, input.assignee ?? null, reporter]);
     return r.rows[0].id;
   });
   return id == null ? null : getError(db, id);
 }
 
-const TEXT_COLS = { title: "title", symptom: "symptom", cause: "cause", fix: "fix", severity: "severity" } as const;
+const TEXT_COLS = { title: "title", symptom: "symptom", cause: "cause", fix: "fix", severity: "severity", assignee: "assignee" } as const;
 
 export async function updateError(db: Db, id: number, patch: ErrorPatch): Promise<ErrorLog | null> {
   const cur = await getError(db, id);
@@ -100,4 +100,11 @@ export async function updateError(db: Db, id: number, patch: ErrorPatch): Promis
     await db.query(`UPDATE error_logs SET ${sets.join(", ")}, updated_at = now() WHERE id = $${vals.length}`, vals);
   }
   return getError(db, id);
+}
+
+export async function deleteError(db: Db, id: number): Promise<ErrorLog | null> {
+  const cur = await getError(db, id);
+  if (!cur) return null;
+  await db.query(`DELETE FROM error_logs WHERE id = $1`, [id]);
+  return cur;
 }

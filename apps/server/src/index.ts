@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
-  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, ISSUE_DESC_MAX, MEETING_MODE_LABEL, NOTIFICATION_PAGE, parseAssignees, STATUS_LABEL, type NewIssueComment, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE,
+  CHAT_FILE_MAX_MB, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_PAGE, chatSnippet, DOC_MAX_DEPTH, FILE_FOLDER_HEADER, ISSUE_DESC_MAX, MEETING_MODE_LABEL, NOTIFICATION_PAGE, parseAssignees, STATUS_LABEL, type NewIssueComment, COMMIT_PAGE, REPO_DESC_MAX, REPO_NAME_RE, CONVERSATION_KINDS, CONVERSATION_NAME_MAX, GROUP_MAX_MEMBERS, DEFAULT_PORT, MEETING_LOCATION_MAX, MEETING_MODES, ERROR_SEVERITIES, FILE_NAME_HEADER, ISSUE_STATUSES, MAX_FILE_MB, PROJECT_KEY_RE,
   MAX_UPDATE_MB, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER,
   PIN_MAX, PIN_MIN, PIN_RE, TOKEN_HEADER, TOKEN_QUERY,
   type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type PinChange, type PinReset,
@@ -25,10 +25,11 @@ import {
   listProjectSubtree, openDb, patchProjectMembers, seedIfEmpty, updateIssue,
 } from "./db.js";
 import {
-  addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listFiles,
-  listMeetings, listProjectDocsById, projectId, setMeetingUrl, updateDoc, updateMeeting,
+  addFile, createDoc, createMeeting, deleteDoc, deleteFileRow, deleteMeeting, getDoc, getFile, getMeeting, listDocs, listDocVersions, listFiles,
+  listMeetings, listProjectDocsById, projectId, restoreDocVersion, setMeetingUrl, updateDoc, updateFileFolder, updateMeeting,
 } from "./content.js";
-import { addActivity, createError, getError, listActivity, listErrors, updateError } from "./logs.js";
+import { addActivity, createError, deleteError, getError, listActivity, listErrors, updateError } from "./logs.js";
+import { deleteTrashItem, listTrash, restoreTrashItem, saveDocToTrash, saveIssueToTrash } from "./trash.js";
 import { Backup } from "./backup.js";
 import { addCheck, deleteCheck, getCheck, listChecklist, updateCheck } from "./checklist.js";
 import {
@@ -268,6 +269,7 @@ const ITEM_PROJECT_SQL: Record<string, string> = {
   repos: `SELECT project_id FROM repos WHERE id = $1`,
   messages: `SELECT project_id FROM chat_messages WHERE id = $1`,
   "issue-comments": `SELECT i.project_id FROM issue_comments ic JOIN issues i ON i.id = ic.issue_id WHERE ic.id = $1`,
+  trash: `SELECT project_id FROM trash_items WHERE id = $1`,
 };
 // ---- quyền theo từng người: route ghi dữ liệu → quyền cần có. Máy trạm chủ luôn đủ quyền. ----
 // Tạo nhóm chat kiểm trong handler (chỉ khi kind = group); git kiểm trong gitHandler; bảng trắng WS kiểm trong onClientEvent.
@@ -285,6 +287,7 @@ const ROUTE_PERM: Record<string, Permission> = {
   "POST /api/issues/:id/comments": "issue.edit",
   "POST /api/projects/:key/docs": "doc.edit",
   "PATCH /api/docs/:id": "doc.edit",
+  "POST /api/docs/:id/restore": "doc.edit",
   "DELETE /api/docs/:id": "doc.delete",
   "POST /api/projects/:key/boards": "doc.edit",
   "PATCH /api/boards/:id": "doc.edit",
@@ -295,6 +298,7 @@ const ROUTE_PERM: Record<string, Permission> = {
   "DELETE /api/mails/:id": "report.send",
   "POST /api/mails/:id/send": "report.send",
   "POST /api/projects/:key/files": "file.upload",
+  "PATCH /api/files/:id": "file.upload",
   "DELETE /api/files/:id": "file.delete",
   "POST /api/projects/:key/meetings": "meeting.edit",
   "PATCH /api/meetings/:id": "meeting.edit",
@@ -302,8 +306,11 @@ const ROUTE_PERM: Record<string, Permission> = {
   "DELETE /api/meetings/:id": "meeting.edit",
   "POST /api/projects/:key/errors": "error.edit",
   "PATCH /api/errors/:id": "error.edit",
+  "DELETE /api/errors/:id": "error.edit",
   "POST /api/projects/:key/repos": "repo.push",
   "PATCH /api/repos/:id": "repo.push",
+  "POST /api/trash/:id/restore": "issue.edit",
+  "DELETE /api/trash/:id": "issue.delete",
 };
 const isHostReq = (req: FastifyRequest) => !hostOnly(req);
 /** Quyền đang có của phiên: máy trạm chủ đủ quyền, máy khác theo bảng members.perms. */
@@ -747,10 +754,12 @@ app.patch<{ Params: { id: string }; Body: IssuePatch }>("/api/issues/:id", async
 app.delete<{ Params: { id: string } }>("/api/issues/:id", async (req, reply) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ error: "Mã việc không hợp lệ" });
+  await saveIssueToTrash(db, id, actorOf(req));
   const gone = await deleteIssue(db, id);
   if (!gone) return reply.code(404).send({ error: "Không có việc này" });
   changed();
   broadcast({ type: "issue.deleted", id: gone.id, projectId: gone.projectId });
+  broadcast({ type: "trash.changed", projectId: gone.projectId });
   await log(gone.projectId, actorOf(req), "issue.deleted", gone.key, { title: gone.title });
   return { ok: true, id: gone.id };
 });
@@ -923,8 +932,18 @@ app.patch<{ Params: { id: string }; Body: DocPatch }>("/api/docs/:id", async (re
     const parentErr = await validateDocParent(before.projectId, before.id, nextParent);
     if (parentErr) return reply.code(400).send({ error: parentErr });
   }
-  const doc = await updateDoc(db, before.id, { title: p.title?.trim(), body: p.body, parentId: nextParent }, actorOf(req));
-  if (!doc) return reply.code(404).send({ error: "Không có tài liệu này" });
+  const res = await updateDoc(db, before.id, {
+    title: p.title?.trim(), body: p.body, parentId: nextParent, expectedVersion: p.expectedVersion,
+  }, actorOf(req));
+  if (!res) return reply.code(404).send({ error: "Không có tài liệu này" });
+  if (!res.ok) {
+    return reply.code(409).send({
+      error: `Tài liệu vừa được ${res.current.updatedBy} cập nhật (phiên bản v${res.current.version})`,
+      conflict: true,
+      current: res.current,
+    });
+  }
+  const doc = res.doc;
   changed();
   broadcast({ type: "doc.upserted", doc });
   // Gõ liên tục sẽ lưu nhiều lần: cùng người sửa trong 10 phút chỉ ghi nhật ký một lần.
@@ -933,13 +952,51 @@ app.patch<{ Params: { id: string }; Body: DocPatch }>("/api/docs/:id", async (re
   return doc;
 });
 
+app.get<{ Params: { id: string } }>("/api/docs/:id/versions", async (req) => listDocVersions(db, Number(req.params.id)));
+
+app.post<{ Params: { id: string }; Body: { versionId?: number } }>("/api/docs/:id/restore", async (req, reply) => {
+  const vid = Number(req.body?.versionId);
+  if (!Number.isInteger(vid) || vid <= 0) return reply.code(400).send({ error: "Phiên bản không hợp lệ" });
+  const doc = await restoreDocVersion(db, Number(req.params.id), vid, actorOf(req));
+  if (!doc) return reply.code(404).send({ error: "Không thấy tài liệu hoặc phiên bản này" });
+  changed();
+  broadcast({ type: "doc.upserted", doc });
+  await log(doc.projectId, actorOf(req), "doc.updated", null, { title: `${doc.title} (khôi phục)` });
+  return doc;
+});
+
 app.delete<{ Params: { id: string } }>("/api/docs/:id", async (req, reply) => {
-  const res = await deleteDoc(db, Number(req.params.id));
+  const before = await getDoc(db, Number(req.params.id));
+  if (!before) return reply.code(404).send({ error: "Không có tài liệu này" });
+  await saveDocToTrash(db, before, actorOf(req));
+  const res = await deleteDoc(db, before.id);
   if (!res) return reply.code(404).send({ error: "Không có tài liệu này" });
   changed();
   for (const id of res.deletedIds) broadcast({ type: "doc.deleted", id, projectId: res.doc.projectId });
+  broadcast({ type: "trash.changed", projectId: res.doc.projectId });
   await log(res.doc.projectId, actorOf(req), "doc.deleted", null, { title: res.doc.title });
   return res.doc;
+});
+
+// ---- thùng rác 7 ngày (thẻ Kanban & Tài liệu) ----
+app.get<{ Params: { key: string } }>("/api/projects/:key/trash", async (req) => listTrash(db, req.params.key));
+
+app.post<{ Params: { id: string } }>("/api/trash/:id/restore", async (req, reply) => {
+  const restored = await restoreTrashItem(db, Number(req.params.id), actorOf(req));
+  if (!restored) return reply.code(404).send({ error: "Không thấy mục này trong thùng rác" });
+  changed();
+  if (restored.issue) broadcast({ type: "issue.upserted", issue: restored.issue });
+  if (restored.doc) broadcast({ type: "doc.upserted", doc: restored.doc });
+  broadcast({ type: "trash.changed", projectId: restored.projectId });
+  return restored;
+});
+
+app.delete<{ Params: { id: string } }>("/api/trash/:id", async (req, reply) => {
+  const gone = await deleteTrashItem(db, Number(req.params.id));
+  if (!gone) return reply.code(404).send({ error: "Không thấy mục này trong thùng rác" });
+  changed();
+  broadcast({ type: "trash.changed", projectId: gone.projectId });
+  return { ok: true, id: gone.id };
 });
 
 // ---- bảng trắng: trang, ảnh dán vào trang ----
@@ -1227,11 +1284,22 @@ app.post<{ Params: { key: string } }>("/api/projects/:key/files", async (req, re
     const code = (e as NodeJS.ErrnoException).code;
     return reply.code(code ? 500 : 413).send({ error: code ? `Không ghi được vào ${FILES_DIR} (${code})` : (e as Error).message });
   }
-  const file = await addFile(db, pid, name, rel, size, actorOf(req));
+  let folder = "";
+  try { folder = decodeURIComponent(String(req.headers[FILE_FOLDER_HEADER] ?? "")).trim().replace(/^\/+|\/+$/g, "").slice(0, 80); } catch {}
+  const file = await addFile(db, pid, name, rel, size, actorOf(req), folder);
   changed();
   broadcast({ type: "file.added", file });
   await log(pid, actorOf(req), "file.uploaded", null, { title: name });
   return reply.code(201).send(file);
+});
+
+app.patch<{ Params: { id: string }; Body: { folder?: string } }>("/api/files/:id", async (req, reply) => {
+  const folder = String(req.body?.folder ?? "").trim().replace(/^\/+|\/+$/g, "").slice(0, 80);
+  const file = await updateFileFolder(db, Number(req.params.id), folder);
+  if (!file) return reply.code(404).send({ error: "Không có file này" });
+  changed();
+  broadcast({ type: "file.updated", file });
+  return file;
 });
 
 app.get<{ Params: { id: string } }>("/api/files/:id/download", async (req, reply) => {
@@ -1877,7 +1945,7 @@ app.patch<{ Params: { id: string }; Body: ErrorPatch }>("/api/errors/:id", async
   if (!before || !error) return reply.code(404).send({ error: "Không có lỗi này" });
   changed();
   broadcast({ type: "error.upserted", error });
-  const fields = (["title", "symptom", "cause", "fix", "severity", "issueKey"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
+  const fields = (["title", "symptom", "cause", "fix", "severity", "issueKey", "assignee"] as const).filter((f) => p[f] !== undefined && p[f] !== before[f]);
   if (fields.length) await log(error.projectId, actorOf(req), "error.updated", error.key, { title: error.title, fields });
   if (before.status !== error.status) {
     await log(error.projectId, actorOf(req), error.status === "fixed" ? "error.fixed" : "error.reopened", error.key, { title: error.title });
@@ -1885,7 +1953,27 @@ app.patch<{ Params: { id: string }; Body: ErrorPatch }>("/api/errors/:id", async
   if (error.severity === "critical" && before.severity !== "critical" && error.status === "open") {
     await notifyCritical(error, actorOf(req), "escalated");
   }
+  if (error.assignee && error.assignee !== before.assignee) {
+    await notify([error.assignee], {
+      kind: "error.critical",
+      title: actorOf(req),
+      body: `giao xử lý lỗi ${error.key}: ${error.title}`,
+      actor: actorOf(req),
+      projectId: error.projectId,
+      groupKey: `error-asg:${error.id}`,
+      link: { projectKey: projectKeyOf(error.key), errorId: error.id, errorKey: error.key, view: "errors" },
+    });
+  }
   return error;
+});
+
+app.delete<{ Params: { id: string } }>("/api/errors/:id", async (req, reply) => {
+  const gone = await deleteError(db, Number(req.params.id));
+  if (!gone) return reply.code(404).send({ error: "Không có lỗi này" });
+  changed();
+  broadcast({ type: "error.deleted", id: gone.id, projectId: gone.projectId });
+  await log(gone.projectId, actorOf(req), "error.updated", gone.key, { title: `Đã xóa lỗi ${gone.key}: ${gone.title}` });
+  return { ok: true, id: gone.id };
 });
 
 /** Lỗi nghiêm trọng: báo cho mọi thành viên (gộp theo từng lỗi để đổi mức độ qua lại không spam lặp). */
@@ -2225,7 +2313,9 @@ app.post<{ Body: Partial<NewDailyTask> }>("/api/daily-tasks", async (req, reply)
   const title = String(req.body?.title ?? "").trim().slice(0, 300);
   if (!title) return reply.code(400).send({ error: "Cần nhập nội dung công việc" });
   const note = String(req.body?.note ?? "").trim().slice(0, 1000);
-  const task = await createDailyTask(db, me, { taskDate, title, note, done: Boolean(req.body?.done) });
+  const rawIssueId = req.body?.issueId == null ? null : Number(req.body.issueId);
+  const issueId = rawIssueId && Number.isInteger(rawIssueId) && rawIssueId > 0 ? rawIssueId : null;
+  const task = await createDailyTask(db, me, { taskDate, title, note, done: Boolean(req.body?.done), issueId });
   changed();
   sendTo([me], { type: "daily.upserted", task });
   return reply.code(201).send(task);
@@ -2247,6 +2337,17 @@ app.patch<{ Params: { id: string }; Body: DailyTaskPatch }>("/api/daily-tasks/:i
   if (req.body?.position !== undefined && Number.isFinite(Number(req.body.position))) patch.position = Math.trunc(Number(req.body.position));
   const task = await updateDailyTask(db, id, me, patch);
   if (!task) return reply.code(404).send({ error: "Không thấy việc này" });
+  // Nếu đánh dấu xong một Việc hôm nay đã nối thẻ Kanban -> tự chuyển thẻ sang XONG (nếu có quyền).
+  if (patch.done === true && task.issueId) {
+    const linked = await getIssue(db, task.issueId);
+    if (linked && linked.status !== "done" && canSee(linked.projectId, me) && (await hasPerm(req, me, "issue.edit"))) {
+      const updatedIssue = await updateIssue(db, linked.id, { status: "done" });
+      if (updatedIssue) {
+        broadcast({ type: "issue.upserted", issue: updatedIssue });
+        await log(updatedIssue.projectId, me, "issue.moved", updatedIssue.key, { title: updatedIssue.title, from: linked.status, to: "done" });
+      }
+    }
+  }
   changed();
   sendTo([me], { type: "daily.upserted", task });
   return task;
@@ -2396,6 +2497,35 @@ app.post("/api/update/notify", async (req, reply) => {
 app.get<{ Params: { key: string }; Querystring: { limit?: string } }>("/api/projects/:key/activity",
   async (req) => listActivity(db, req.params.key, Number(req.query.limit ?? 200)));
 
+// ---- nhắc việc sắp / đã trễ hạn (tối đa 1 lần/ngày/việc) ----
+async function checkOverdueIssues() {
+  try {
+    const today = localServerYmd();
+    const rows = (await db.query<{ id: number; project_id: number; key: string; title: string; assignee: string | null; due_date: string }>(
+      `SELECT i.id, i.project_id, p.key || '-' || i.num AS key, i.title, i.assignee, to_char(i.due_date, 'YYYY-MM-DD') AS due_date
+       FROM issues i JOIN projects p ON p.id = i.project_id
+       WHERE i.status <> 'done' AND i.due_date IS NOT NULL AND to_char(i.due_date, 'YYYY-MM-DD') <= $1`,
+      [today],
+    )).rows;
+    for (const r of rows) {
+      const people = parseAssignees(r.assignee);
+      if (!people.length) continue;
+      const isToday = r.due_date === today;
+      await notify(people, {
+        kind: "issue.due",
+        title: isToday ? `Đến hạn hôm nay · ${r.key}` : `Đã trễ hạn · ${r.key}`,
+        body: `${r.title} (hạn ${r.due_date})`,
+        actor: "",
+        projectId: r.project_id,
+        groupKey: `overdue:${r.id}:${today}`,
+        link: { projectKey: projectKeyOf(r.key), issueId: r.id, issueKey: r.key, view: "issue" },
+      });
+    }
+  } catch (e) { app.log.error(`[overdue] ${(e as Error).message}`); }
+}
+const overdueStartup = setTimeout(() => void checkOverdueIssues(), 5_000);
+const overdueTimer = setInterval(() => void checkOverdueIssues(), 60 * 60_000);
+
 // ---- tắt gọn: đóng DB để không hỏng dữ liệu ----
 let closing = false;
 async function shutdown(sig: string) {
@@ -2405,6 +2535,8 @@ async function shutdown(sig: string) {
   clearInterval(backupTimer);
   clearInterval(remindTimer);
   clearTimeout(startupBackup);
+  clearTimeout(overdueStartup);
+  clearInterval(overdueTimer);
   await app.close();
   await boards.flush();
   if (backup.dirty || startupBackupPending) await backup.run("tắt app");

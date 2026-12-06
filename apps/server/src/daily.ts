@@ -12,8 +12,19 @@ interface DailyRow {
   done: boolean;
   done_at: Date | null;
   position: number;
+  issue_id: number | null;
+  issue_key: string | null;
+  project_key: string | null;
   created_at: Date;
 }
+
+const DAILY_SELECT = `
+  SELECT d.id, d.owner, d.task_date, d.title, d.note, d.done, d.done_at, d.position, d.issue_id, d.created_at,
+         CASE WHEN i.id IS NULL THEN NULL ELSE p.key || '-' || i.num END AS issue_key,
+         p.key AS project_key
+  FROM daily_tasks d
+  LEFT JOIN issues i ON i.id = d.issue_id
+  LEFT JOIN projects p ON p.id = i.project_id`;
 
 const toDaily = (r: DailyRow): DailyTask => ({
   id: r.id,
@@ -24,15 +35,22 @@ const toDaily = (r: DailyRow): DailyTask => ({
   done: r.done,
   doneAt: r.done_at ? new Date(r.done_at).toISOString() : null,
   position: r.position,
+  issueId: r.issue_id ?? null,
+  issueKey: r.issue_key ?? null,
+  projectKey: r.project_key ?? null,
   createdAt: new Date(r.created_at).toISOString(),
 });
 
+async function getDailyById(db: Db, id: number): Promise<DailyTask | null> {
+  const r = (await db.query<DailyRow>(`${DAILY_SELECT} WHERE d.id = $1`, [id])).rows[0];
+  return r ? toDaily(r) : null;
+}
+
 export async function listDailyTasks(db: Db, owner: string, date: string): Promise<DailyTask[]> {
   const rows = (await db.query<DailyRow>(
-    `SELECT id, owner, task_date, title, note, done, done_at, position, created_at
-     FROM daily_tasks
-     WHERE lower(owner) = lower($1) AND task_date = $2
-     ORDER BY position ASC, id ASC`,
+    `${DAILY_SELECT}
+     WHERE lower(d.owner) = lower($1) AND d.task_date = $2
+     ORDER BY d.position ASC, d.id ASC`,
     [owner, date],
   )).rows;
   return rows.map(toDaily);
@@ -59,13 +77,14 @@ export async function createDailyTask(db: Db, owner: string, input: NewDailyTask
   )).rows[0];
   const position = (posRow?.m ?? 0) + 1000;
   const done = Boolean(input.done);
-  const r = (await db.query<DailyRow>(
-    `INSERT INTO daily_tasks (owner, task_date, title, note, done, done_at, position)
-     VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 THEN now() ELSE NULL END, $6)
-     RETURNING id, owner, task_date, title, note, done, done_at, position, created_at`,
-    [owner, input.taskDate, input.title, input.note ?? "", done, position],
+  const issueId = input.issueId && Number.isInteger(input.issueId) && input.issueId > 0 ? input.issueId : null;
+  const r = (await db.query<{ id: number }>(
+    `INSERT INTO daily_tasks (owner, task_date, title, note, done, done_at, position, issue_id)
+     VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 THEN now() ELSE NULL END, $6, $7)
+     RETURNING id`,
+    [owner, input.taskDate, input.title, input.note ?? "", done, position, issueId],
   )).rows[0];
-  return toDaily(r);
+  return (await getDailyById(db, r.id))!;
 }
 
 export async function updateDailyTask(db: Db, id: number, owner: string, patch: DailyTaskPatch): Promise<DailyTask | null> {
@@ -83,40 +102,38 @@ export async function updateDailyTask(db: Db, id: number, owner: string, patch: 
   }
   if (!sets.length) {
     const cur = (await db.query<DailyRow>(
-      `SELECT id, owner, task_date, title, note, done, done_at, position, created_at
-       FROM daily_tasks WHERE id = $1 AND lower(owner) = lower($2)`,
+      `${DAILY_SELECT} WHERE d.id = $1 AND lower(d.owner) = lower($2)`,
       [id, owner],
     )).rows[0];
     return cur ? toDaily(cur) : null;
   }
   vals.push(id, owner);
-  const r = (await db.query<DailyRow>(
+  const r = (await db.query<{ id: number }>(
     `UPDATE daily_tasks SET ${sets.join(", ")}
      WHERE id = $${vals.length - 1} AND lower(owner) = lower($${vals.length})
-     RETURNING id, owner, task_date, title, note, done, done_at, position, created_at`,
+     RETURNING id`,
     vals,
   )).rows[0];
-  return r ? toDaily(r) : null;
+  return r ? getDailyById(db, r.id) : null;
 }
 
 export async function deleteDailyTask(db: Db, id: number, owner: string): Promise<DailyTask | null> {
-  const r = (await db.query<DailyRow>(
-    `DELETE FROM daily_tasks
-     WHERE id = $1 AND lower(owner) = lower($2)
-     RETURNING id, owner, task_date, title, note, done, done_at, position, created_at`,
+  const cur = (await db.query<DailyRow>(
+    `${DAILY_SELECT} WHERE d.id = $1 AND lower(d.owner) = lower($2)`,
     [id, owner],
   )).rows[0];
-  return r ? toDaily(r) : null;
+  if (!cur) return null;
+  await db.query(`DELETE FROM daily_tasks WHERE id = $1`, [cur.id]);
+  return toDaily(cur);
 }
 
-/** Chuyển các việc chưa xong từ một ngày cũ sang ngày mới (bỏ qua việc trùng tiêu đề đã có). */
+/** Chuyển các việc chưa xong từ một ngày cũ sang ngày mới (giữ nguyên liên kết issueId). */
 export async function carryOverDailyTasks(db: Db, owner: string, fromDate: string, toDate: string): Promise<DailyTask[]> {
   if (fromDate === toDate) return [];
   const src = (await db.query<DailyRow>(
-    `SELECT id, owner, task_date, title, note, done, done_at, position, created_at
-     FROM daily_tasks
-     WHERE lower(owner) = lower($1) AND task_date = $2 AND NOT done
-     ORDER BY position ASC, id ASC`,
+    `${DAILY_SELECT}
+     WHERE lower(d.owner) = lower($1) AND d.task_date = $2 AND NOT d.done
+     ORDER BY d.position ASC, d.id ASC`,
     [owner, fromDate],
   )).rows;
   if (!src.length) return [];
@@ -127,7 +144,7 @@ export async function carryOverDailyTasks(db: Db, owner: string, fromDate: strin
     const key = row.title.trim().toLowerCase();
     if (have.has(key)) continue;
     have.add(key);
-    created.push(await createDailyTask(db, owner, { taskDate: toDate, title: row.title, note: row.note, done: false }));
+    created.push(await createDailyTask(db, owner, { taskDate: toDate, title: row.title, note: row.note, done: false, issueId: row.issue_id }));
   }
   return created;
 }
