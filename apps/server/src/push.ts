@@ -37,11 +37,7 @@ export const pushDirFor = (dataDir: string) => `${dataDir.replace(/[\\/]+$/, "")
 
 const isValidEndpoint = (raw: string): boolean => {
   try {
-    const u = new URL(raw);
-    if (u.protocol === "https:") return true;
-    // Cho phép http://127.0.0.1 hoặc localhost khi kiểm thử E2E cục bộ.
-    if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) return true;
-    return false;
+    return new URL(raw).protocol === "https:";
   } catch {
     return false;
   }
