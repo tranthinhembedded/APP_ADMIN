@@ -4,7 +4,8 @@ import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, existsSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import {
@@ -19,6 +20,7 @@ import {
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
   hasAssignee, SEARCH_LIMIT, SEARCH_LIMIT_MAX, type ChatMessageEdit, type ChatMessagePin, type GlobalSearchResult, type MyIssue,
+  type PushStatus, type PushSubscriptionInput,
 } from "@app/shared";
 import {
   createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, getProjectByKey, listIssues, listIssuesOfProjects, listProjects,
@@ -56,6 +58,7 @@ import { createMail, deleteMail, getMail, listMails, markSent, summary, updateMa
 import { EMAIL_RE, GmailError, GmailRelay } from "./gmail.js";
 import { findRepoRow, getRepoRow, insertRepo, listRepoRows, setRepoDescription, toRepo, touchPushed, type RepoRow } from "./repos.js";
 import { DAILY_DATE_RE, carryOverDailyTasks, createDailyTask, deleteDailyTask, listDailyDates, listDailyTasks, updateDailyTask } from "./daily.js";
+import { PushService, pushDirFor } from "./push.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -234,6 +237,9 @@ const GOOGLE_DIR = resolve(process.env.APP_GOOGLE_DIR?.trim() || googleDirFor(DA
 const google = new Google(GOOGLE_DIR, (g) => broadcast({ type: "google", google: g }));
 // Gmail của từng người: dùng chung OAuth client với Meet, token nằm trên máy từng người.
 const gmail = new GmailRelay(() => google.clientConfig());
+// Web Push (VAPID): khóa lưu riêng cạnh DB (chmod 600), dùng đẩy thông báo sang điện thoại Android/iOS (PWA).
+const PUSH_DIR = resolve(process.env.APP_PUSH_DIR?.trim() || pushDirFor(DATA_DIR));
+const push = new PushService(PUSH_DIR, (msg) => app.log.error(msg));
 
 // ---- máy trạm chủ & tài khoản quản trị từ xa ----
 // Khi chạy trên trạm chủ: request từ loopback (127.0.0.1) được toàn quyền quản trị.
@@ -257,7 +263,7 @@ const hostOnly = (req: FastifyRequest): string | null => {
 };
 
 // ---- kiểm đăng nhập và quyền dự án cho mọi API ----
-const PUBLIC_ROUTES = new Set(["/api/health", "/api/google/callback", "/api/update/latest", "/api/update/download", "/api/auth/login"]);
+const PUBLIC_ROUTES = new Set(["/", "/m", "/m/", "/m/*", "/api/health", "/api/google/callback", "/api/update/latest", "/api/update/download", "/api/auth/login"]);
 const deny = (reply: FastifyReply, code: number, error: string, reason: AuthFailReason, extra: Partial<AuthError> = {}) =>
   reply.code(code).send({ ...extra, error, reason } satisfies AuthError);
 const tokenOf = (req: FastifyRequest) => {
@@ -368,6 +374,11 @@ const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...
 };
 
 // ---- thông báo: lưu cho từng người rồi gửi tới đúng máy của người đó ----
+function mobileUrlOf(n: NotifyInput): string {
+  if (n.link.conversationId) return `/m/#conv/${n.link.conversationId}`;
+  if (n.link.projectKey && n.link.view === "chat") return `/m/#proj/${encodeURIComponent(n.link.projectKey)}`;
+  return "/m/#notifs";
+}
 /** Báo cho danh sách người nhận (bỏ người gây ra và tên trống). Lỗi chỉ ghi log, không làm hỏng thao tác chính. */
 async function notify(recipients: Iterable<string>, n: NotifyInput) {
   try {
@@ -378,7 +389,17 @@ async function notify(recipients: Iterable<string>, n: NotifyInput) {
       if (n.projectId != null && !canSee(n.projectId, to)) continue; // người ngoài dự án không nhận thông báo của dự án
       done.add(to);
       const notification = await upsertNotification(db, to, n);
-      sendTo([to], { type: "notification.upserted", notification, unread: await unreadCount(db, to) });
+      const unread = await unreadCount(db, to);
+      sendTo([to], { type: "notification.upserted", notification, unread });
+      void push.sendPush(db, to, {
+        title: notification.title,
+        body: notification.count > 1 ? `(${notification.count} tin mới) ${notification.body}` : notification.body,
+        tag: n.groupKey || `${n.kind}:${notification.id}`,
+        url: mobileUrlOf(n),
+        kind: n.kind,
+        unread,
+        meetUrl: n.link.meetUrl,
+      }).catch((e) => app.log.error(`[push] ${(e as Error).message}`));
     }
     if (done.size) changed();
   } catch (e) { app.log.error(`[notify] ${(e as Error).message}`); }
@@ -1379,7 +1400,7 @@ app.post<{ Params: { key: string }; Body: NewMeeting }>("/api/projects/:key/meet
     body: `${actorOf(req)} đặt lịch lúc ${fmtDateTimeVn(new Date(meeting.startsAt))}${where}`,
     actor: actorOf(req),
     projectId: meeting.projectId,
-    link: { projectKey: req.params.key.toUpperCase(), meetingId: meeting.id, view: "meetings" },
+    link: { projectKey: req.params.key.toUpperCase(), meetingId: meeting.id, meetUrl: meeting.meetUrl || undefined, view: "meetings" },
     groupKey: `meeting-new:${meeting.id}`,
   });
   void remindMeetings();
@@ -1600,14 +1621,33 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
   else broadcast({ type: "chat.added", message });
   const pool = proj.members.length > 0 ? proj.members : await memberNames();
   const mentioned = body ? findMentions(body, pool) : [];
+  const preview = chatSnippet(body, attachments);
+  const link = { projectKey: proj.key, messageId: message.id, view: "chat" as const };
   if (mentioned.length) {
-    const preview = chatSnippet(body, attachments);
     await notify(mentioned, {
-      kind: "mention", title: message.sender, body: `nhắc bạn trong chat ${req.params.key}: ${preview}`, actor: message.sender, projectId: proj.id,
-      link: { projectKey: req.params.key, messageId: message.id, view: "chat" },
+      kind: "mention", title: message.sender, body: `nhắc bạn trong chat ${proj.key}: ${preview}`, actor: message.sender, projectId: proj.id,
+      link,
+    });
+  }
+  const rest = pool.filter((m) => !sameUser(m, me) && !mentioned.some((x) => sameUser(x, m)));
+  if (rest.length) {
+    await notify(rest, {
+      kind: "chat", title: `Chat ${proj.key} · ${proj.name}`, body: `${message.sender}: ${preview}`, actor: message.sender, projectId: proj.id,
+      link, groupKey: `proj-chat:${proj.id}`,
     });
   }
   return reply.code(201).send(message);
+});
+
+app.post<{ Params: { key: string } }>("/api/projects/:key/chat/read", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
+  const proj = await getProjectByKey(db, req.params.key);
+  if (!proj) return reply.code(404).send({ error: "Không có dự án" });
+  const done = await markGroupRead(db, me, `proj-chat:${proj.id}`);
+  const unread = await unreadCount(db, me);
+  if (done.length) { changed(); sendTo([me], { type: "notification.read", ids: done, unread }); }
+  return { ids: done, unread };
 });
 
 app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) => {
@@ -2296,6 +2336,44 @@ app.post<{ Body: { ids?: unknown } }>("/api/notifications/read", async (req, rep
   return { ids: done, unread };
 });
 
+// ---- Web Push (PWA mobile Android / iOS) ----
+app.get("/api/push/status", async (req): Promise<PushStatus> => {
+  const me = actorOf(req);
+  return { supported: true, publicKey: push.publicKey, subscriptions: await push.listSubscriptions(db, me) };
+});
+app.post<{ Body: PushSubscriptionInput }>("/api/push/subscribe", async (req, reply) => {
+  const me = rawUserOf(req);
+  if (!me) return reply.code(401).send({ error: "Thiếu thông tin người dùng" });
+  try {
+    const device = await push.saveSubscription(db, me, req.body);
+    changed();
+    return reply.code(201).send(device);
+  } catch (e) {
+    return reply.code(400).send({ error: (e as Error).message });
+  }
+});
+app.post<{ Body: { endpoint?: string } }>("/api/push/unsubscribe", async (req) => {
+  const me = rawUserOf(req);
+  const removed = me && typeof req.body?.endpoint === "string"
+    ? await push.removeSubscription(db, me, req.body.endpoint)
+    : false;
+  if (removed) changed();
+  return { ok: true, removed };
+});
+app.post("/api/push/test", async (req) => {
+  const me = actorOf(req);
+  const unread = await unreadCount(db, me);
+  const res = await push.sendPush(db, me, {
+    title: "CoreDesk · Thử thông báo",
+    body: `Xin chào ${me}! Thông báo đẩy trên điện thoại đang hoạt động tốt.`,
+    tag: "coredesk-test",
+    url: "/m/#notifs",
+    kind: "test",
+    unread,
+  });
+  return { ok: true, ...res };
+});
+
 /** Mỗi phút: nhắc những cuộc họp sắp bắt đầu. */
 const fmtTime = (d: Date) =>
   d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Ho_Chi_Minh" });
@@ -2321,7 +2399,7 @@ async function remindMeetings() {
       const recips = await meetingRecipients(m.project_id, m.attendees, m.created_by);
       await notify(recips, {
         kind: "meeting.soon", title: `Sắp họp: ${m.title}`, body: `Bắt đầu lúc ${fmtTime(new Date(m.starts_at))}${where}`, actor: "",
-        projectId: m.project_id, link: { projectKey: m.project_key, meetingId: m.id, view: "meetings" }, groupKey: `meeting:${m.id}`,
+        projectId: m.project_id, link: { projectKey: m.project_key, meetingId: m.id, meetUrl: m.meet_url || undefined, view: "meetings" }, groupKey: `meeting:${m.id}`,
       });
     }
   } catch (e) { app.log.error(`[remind] ${(e as Error).message}`); }
@@ -2565,6 +2643,52 @@ async function checkOverdueIssues() {
 }
 const overdueStartup = setTimeout(() => void checkOverdueIssues(), 5_000);
 const overdueTimer = setInterval(() => void checkOverdueIssues(), 60 * 60_000);
+
+// ---- Mobile PWA (phục vụ giao diện nhẹ Chat + Thông báo tại /m/) ----
+const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
+const MOBILE_CANDIDATES = [
+  process.env.APP_MOBILE_DIR?.trim() ? resolve(process.env.APP_MOBILE_DIR.trim()) : "",
+  join(SERVER_DIR, "mobile"),
+  resolve(SERVER_DIR, "../../mobile/dist"),
+].filter(Boolean);
+const findMobileDir = () => MOBILE_CANDIDATES.find((d) => existsSync(join(d, "index.html"))) ?? null;
+const STATIC_MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+};
+function serveMobilePath(rel: string, reply: FastifyReply) {
+  const dir = findMobileDir();
+  if (!dir) return reply.code(404).type("text/plain; charset=utf-8").send("Chưa build giao diện Mobile (/m/).");
+  const clean = rel.replace(/^\/+/, "");
+  if (clean.includes("..")) return reply.code(400).send({ error: "Đường dẫn không hợp lệ" });
+  let target = join(dir, clean || "index.html");
+  if (!existsSync(target) || statSync(target).isDirectory()) {
+    if (extname(clean)) return reply.code(404).send({ error: "Không tìm thấy tệp" });
+    target = join(dir, "index.html");
+  }
+  const resolved = resolve(target);
+  if (!resolved.startsWith(resolve(dir))) return reply.code(403).send({ error: "Truy cập bị từ chối" });
+  const ext = extname(resolved).toLowerCase();
+  const mime = STATIC_MIME[ext] ?? "application/octet-stream";
+  const isImmutable = clean.startsWith("assets/");
+  reply.header("content-type", mime);
+  reply.header("cache-control", isImmutable ? "public, max-age=31536000, immutable" : "no-cache");
+  if (clean === "sw.js") reply.header("service-worker-allowed", "/m/");
+  return reply.send(createReadStream(resolved));
+}
+app.get("/", async (_req, reply) => reply.redirect("/m/"));
+app.get("/m", async (_req, reply) => reply.redirect("/m/"));
+app.get("/m/", async (_req, reply) => serveMobilePath("index.html", reply));
+app.get<{ Params: { "*": string } }>("/m/*", async (req, reply) => serveMobilePath(req.params["*"] ?? "", reply));
 
 // ---- tắt gọn: đóng DB để không hỏng dữ liệu ----
 let closing = false;

@@ -28,5 +28,11 @@ while (!existsSync(join(dir, "node_modules/@electric-sql/pglite"))) {
   dir = up;
 }
 cpSync(join(dir, "node_modules/@electric-sql/pglite"), join(out, "node_modules/@electric-sql/pglite"), { recursive: true });
+// Nếu đã build giao diện Mobile PWA (apps/mobile/dist), chép kèm vào dist/mobile để triển khai 1 gói duy nhất.
+const mobileDist = resolve("../mobile/dist");
+if (existsSync(join(mobileDist, "index.html"))) {
+  cpSync(mobileDist, join(out, "mobile"), { recursive: true });
+  console.log("mobile pwa -> dist/mobile");
+}
 writeFileSync(join(out, "package.json"), JSON.stringify({ type: "module" }));
 console.log("server bundle -> dist/server.mjs");

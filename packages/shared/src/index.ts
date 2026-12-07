@@ -465,9 +465,29 @@ export interface NotificationLink {
   conversationId?: number; // chat nhóm/cá nhân
   messageId?: number;
   meetingId?: number;
+  meetUrl?: string; // link Google Meet (nếu là thông báo lịch họp)
   errorId?: number;
   errorKey?: string;
   view?: "chat" | "issue" | "meetings" | "errors";
+}
+
+// ---- Web Push (PWA mobile Android / iOS) ----
+export interface PushSubscriptionInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  deviceLabel?: string;
+}
+export interface PushDeviceInfo {
+  id: number;
+  endpoint: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastUsedAt: string;
+}
+export interface PushStatus {
+  supported: boolean;
+  publicKey: string | null;
+  subscriptions: PushDeviceInfo[];
 }
 export interface AppNotification {
   id: number;
