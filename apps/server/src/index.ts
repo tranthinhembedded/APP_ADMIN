@@ -14,7 +14,7 @@ import {
   PIN_MAX, PIN_MIN, PIN_RE, TOKEN_HEADER, TOKEN_QUERY,
   type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type PinChange, type PinReset,
   ALL_PERMS, cleanPerms, permLabel, type Permission, type PermsUpdate,
-  type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdateStatus,
+  type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdatePackageFile, type UpdatePlatform, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
@@ -83,32 +83,163 @@ const FILES_DIR = resolve(process.env.APP_FILES_DIR?.trim()
 // Sao lưu: mỗi lần push ghi lại 1 file .bundle cho repo đó vào <thư mục sao lưu>/repos.
 const REPOS_DIR = resolve(process.env.APP_REPOS_DIR?.trim() || `${DATA_DIR.replace(/[\\/]+$/, "")}-repos`);
 const REPO_BACKUP_DIR = BACKUP_DIR ? join(resolve(BACKUP_DIR), "repos") : null;
-// Gói cài đặt bản mới do trạm chủ nạp lên để các máy thành viên cập nhật từ xa.
+// Gói cài đặt bản mới do trạm chủ nạp lên để các máy thành viên (Windows + Linux) tự nhận tín hiệu cập nhật.
 const UPDATES_DIR = resolve(process.env.APP_UPDATES_DIR?.trim() || join(DATA_DIR, "updates"));
 const UPDATE_MANIFEST = join(UPDATES_DIR, "latest.json");
 const UPDATE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(exe|deb|AppImage)$/i;
 const UPDATE_VER_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
+const UPDATE_NAME_VER_RE = /(\d+\.\d+\.\d+)/;
 
-function loadLatestUpdate(): AppUpdateInfo | null {
-  try {
-    if (!existsSync(UPDATE_MANIFEST)) return null;
-    const raw = JSON.parse(readFileSync(UPDATE_MANIFEST, "utf8")) as Partial<AppUpdateInfo>;
-    if (!raw.version || !raw.fileName || !raw.sha256 || !UPDATE_FILE_RE.test(raw.fileName) || raw.fileName.includes("..")) return null;
-    const target = join(UPDATES_DIR, raw.fileName);
-    if (!existsSync(target)) return null;
-    const st = statSync(target);
-    return {
-      version: String(raw.version),
-      fileName: raw.fileName,
-      size: st.size,
-      sha256: String(raw.sha256).toLowerCase(),
-      notes: String(raw.notes ?? ""),
-      publishedAt: String(raw.publishedAt ?? st.mtime.toISOString()),
-    };
-  } catch {
-    return null;
+const platformOfUpdateFile = (name: string): UpdatePlatform | null => {
+  const low = name.toLowerCase();
+  if (low.endsWith(".exe")) return "win";
+  if (low.endsWith(".deb")) return "deb";
+  if (low.endsWith(".appimage")) return "appimage";
+  return null;
+};
+
+const cmpSemver = (a: string, b: string): number => {
+  const pa = a.replace(/^v/i, "").split("-")[0].split(".").map((n) => Number(n) || 0);
+  const pb = b.replace(/^v/i, "").split("-")[0].split(".").map((n) => Number(n) || 0);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
   }
+  return 0;
+};
+
+const sha256File = (fullPath: string): string =>
+  createHash("sha256").update(readFileSync(fullPath)).digest("hex");
+
+function normalizeUpdateManifest(raw: Partial<AppUpdateInfo>): AppUpdateInfo | null {
+  if (!raw.version || !UPDATE_VER_RE.test(String(raw.version))) return null;
+  const pkgs: Partial<Record<UpdatePlatform, UpdatePackageFile>> = {};
+  const addPkg = (p: UpdatePlatform, fileName?: string, sha256?: string) => {
+    if (!fileName || !UPDATE_FILE_RE.test(fileName) || fileName.includes("..")) return;
+    const target = join(UPDATES_DIR, fileName);
+    if (!existsSync(target)) return;
+    const st = statSync(target);
+    if (!st.isFile() || st.size <= 0) return;
+    pkgs[p] = {
+      fileName,
+      size: st.size,
+      sha256: (sha256 && /^[a-f0-9]{64}$/i.test(sha256) ? sha256 : sha256File(target)).toLowerCase(),
+    };
+  };
+  if (raw.packages && typeof raw.packages === "object") {
+    for (const p of ["win", "deb", "appimage"] as const) {
+      const item = raw.packages[p];
+      if (item) addPkg(p, item.fileName, item.sha256);
+    }
+  }
+  if (raw.fileName) {
+    const p = platformOfUpdateFile(raw.fileName);
+    if (p && !pkgs[p]) addPkg(p, raw.fileName, raw.sha256);
+  }
+  const primary = pkgs.win ?? pkgs.deb ?? pkgs.appimage ?? null;
+  if (!primary) return null;
+  return {
+    version: String(raw.version),
+    fileName: primary.fileName,
+    size: primary.size,
+    sha256: primary.sha256,
+    notes: String(raw.notes ?? ""),
+    publishedAt: String(raw.publishedAt ?? new Date().toISOString()),
+    packages: pkgs,
+  };
 }
+
+/** Quét thêm các file bộ cài (.exe, .deb, .AppImage) thả trực tiếp vào UPDATES_DIR cùng phiên bản mới nhất. */
+function syncUpdatesDir(): AppUpdateInfo | null {
+  let manifest: AppUpdateInfo | null = null;
+  try {
+    if (existsSync(UPDATE_MANIFEST)) {
+      manifest = normalizeUpdateManifest(JSON.parse(readFileSync(UPDATE_MANIFEST, "utf8")) as Partial<AppUpdateInfo>);
+    }
+  } catch { manifest = null; }
+
+  try {
+    if (existsSync(UPDATES_DIR)) {
+      const found = readdirSync(UPDATES_DIR)
+        .filter((f) => !f.startsWith(".") && UPDATE_FILE_RE.test(f))
+        .map((fileName) => ({
+          fileName,
+          platform: platformOfUpdateFile(fileName)!,
+          version: UPDATE_NAME_VER_RE.exec(fileName)?.[1] ?? null,
+        }))
+        .filter((x) => x.platform && x.version && UPDATE_VER_RE.test(x.version));
+
+      if (found.length) {
+        let bestVer = manifest?.version ?? "";
+        for (const f of found) {
+          if (!bestVer || cmpSemver(f.version!, bestVer) > 0) bestVer = f.version!;
+        }
+        const ofBest = found.filter((f) => f.version === bestVer);
+        const pkgs: Partial<Record<UpdatePlatform, UpdatePackageFile>> =
+          manifest && manifest.version === bestVer && manifest.packages ? { ...manifest.packages } : {};
+        let dirty = !manifest || manifest.version !== bestVer;
+        for (const f of ofBest) {
+          const cur = pkgs[f.platform];
+          const full = join(UPDATES_DIR, f.fileName);
+          const st = statSync(full);
+          if (!cur || cur.fileName !== f.fileName || cur.size !== st.size) {
+            pkgs[f.platform] = { fileName: f.fileName, size: st.size, sha256: sha256File(full) };
+            dirty = true;
+          }
+        }
+        const primary = pkgs.win ?? pkgs.deb ?? pkgs.appimage;
+        if (primary) {
+          manifest = {
+            version: bestVer,
+            fileName: primary.fileName,
+            size: primary.size,
+            sha256: primary.sha256,
+            notes: manifest && manifest.version === bestVer ? manifest.notes : `Bản phát hành v${bestVer} cho Windows & Linux`,
+            publishedAt: manifest && manifest.version === bestVer ? manifest.publishedAt : new Date().toISOString(),
+            packages: pkgs,
+          };
+          if (dirty) {
+            const tmpM = `${UPDATE_MANIFEST}.tmp`;
+            writeFileSync(tmpM, JSON.stringify(manifest, null, 2), "utf8");
+            renameSync(tmpM, UPDATE_MANIFEST);
+          }
+        }
+      }
+    }
+  } catch { /* bỏ qua lỗi quét đĩa */ }
+
+  return manifest;
+}
+
+/**
+ * Thông tin bản mới nhất phát tới các máy Windows & Linux:
+ * - Nếu đã nạp bộ cài (.exe / .deb / .AppImage) có phiên bản >= server thì trả đủ gói tải tự động.
+ * - Nếu server vừa nâng cấp lên phiên bản mới hơn cả gói đang có (hoặc chưa nạp file cài) thì vẫn phát tín hiệu
+ *   phiên bản mới `VERSION` để mọi máy Windows & Linux lập tức biết có bản mới.
+ */
+function loadLatestUpdate(): AppUpdateInfo | null {
+  const pkgUpdate = syncUpdatesDir();
+  if (VERSION !== "dev" && UPDATE_VER_RE.test(VERSION)) {
+    if (!pkgUpdate || cmpSemver(VERSION, pkgUpdate.version) > 0) {
+      return {
+        version: VERSION,
+        fileName: "",
+        size: 0,
+        sha256: "",
+        notes: `Máy chủ đã nâng cấp lên v${VERSION}. Vui lòng cập nhật app trên Windows / Linux.`,
+        publishedAt: new Date().toISOString(),
+        packages: {},
+      };
+    }
+  }
+  return pkgUpdate;
+}
+
+const updateSignature = (u: AppUpdateInfo | null) => {
+  if (!u) return "";
+  const p = u.packages ?? {};
+  return `${u.version}|${p.win?.sha256 ?? ""}|${p.deb?.sha256 ?? ""}|${p.appimage?.sha256 ?? ""}`;
+};
 
 const t0 = performance.now();
 mkdirSync(DATA_DIR, { recursive: true });
@@ -136,8 +267,7 @@ const sessions = new Sessions(db, (msg) => app.log.error(msg));
 await sessions.load();
 const pinGuard = new PinGuard();
 
-// ---- quyền dự án: danh sách thành viên từng dự án giữ trong RAM để kiểm mọi API và lọc sự kiện realtime ----
-// Dự án chưa có danh sách thành viên = mọi người trên trạm chủ đều vào được (giữ như cũ).
+// ---- quyền dự án: member chỉ thấy dự án mình được thêm vào; quản trị / máy trạm chủ thấy toàn bộ ----
 const sameUser = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const hasUser = (list: Iterable<string>, user: string) => {
   const u = user.trim().toLowerCase();
@@ -145,6 +275,13 @@ const hasUser = (list: Iterable<string>, user: string) => {
   for (const item of list) if (item.trim().toLowerCase() === u) return true;
   return false;
 };
+const ADMIN_USERS = new Set(
+  (process.env.APP_ADMIN_USERS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
+const isAdminName = (name?: string | null) => Boolean(name && ADMIN_USERS.has(name.trim().toLowerCase()));
 const projectAccess = new Map<number, { key: string; members: string[] }>();
 const refreshProjectAccess = async () => {
   const list = await listProjects(db);
@@ -152,9 +289,11 @@ const refreshProjectAccess = async () => {
   for (const p of list) projectAccess.set(p.id, { key: p.key, members: p.members });
 };
 await refreshProjectAccess();
-const canSee = (projectId: number, user: string) => {
+const canSee = (projectId: number, user: string, isHost = false) => {
   const p = projectAccess.get(projectId);
-  return !!p && !!user && (p.members.length === 0 || hasUser(p.members, user));
+  if (!p || !user) return false;
+  if (isHost || isAdminName(user)) return true;
+  return hasUser(p.members, user);
 };
 const projectIdOfKey = (key: string) => {
   for (const [id, p] of projectAccess) if (p.key === key) return id;
@@ -166,10 +305,11 @@ const projectIdOfKey = (key: string) => {
 const clients = new Set<WebSocket>();
 const clientUser = new Map<WebSocket, string>(); // máy nào đang đăng nhập tên gì
 const clientToken = new Map<WebSocket, string>(); // để đóng đúng máy khi phiên bị thu hồi
-const clientHost = new Set<WebSocket>(); // kết nối mở từ chính máy trạm chủ (đủ quyền)
+const clientHost = new Set<WebSocket>(); // kết nối mở từ chính máy trạm chủ hoặc tài khoản quản trị (đủ quyền)
 const WS_UNAUTHORIZED = 4401;
 const send = (ws: WebSocket, ev: ServerEvent) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(ev));
-const sendWhere = (ev: ServerEvent, ok: (user: string) => boolean) => clientUser.forEach((u, ws) => { if (ok(u)) send(ws, ev); });
+const sendWhere = (ev: ServerEvent, ok: (user: string, ws: WebSocket) => boolean) =>
+  clientUser.forEach((u, ws) => { if (ok(u, ws)) send(ws, ev); });
 /** Sự kiện thuộc dự án nào: projectId ở ngoài hoặc trong đối tượng đi kèm (issue, doc, activity…). null = sự kiện chung. */
 const eventProjectId = (ev: ServerEvent): number | null => {
   if ("projectId" in ev && typeof ev.projectId === "number") return ev.projectId;
@@ -179,28 +319,28 @@ const eventProjectId = (ev: ServerEvent): number | null => {
   }
   return null;
 };
-/** Gửi tới mọi máy; sự kiện của một dự án chỉ tới người vào được dự án đó. */
+/** Gửi tới mọi máy; sự kiện của một dự án chỉ tới thành viên được thêm vào dự án đó (và quản trị/trạm chủ). */
 const broadcast = (ev: ServerEvent) => {
   if (ev.type === "project.created" || ev.type === "project.updated") {
     const p = ev.project;
     const before = projectAccess.get(p.id);
     projectAccess.set(p.id, { key: p.key, members: p.members });
-    sendWhere(ev, (u) => canSee(p.id, u));
+    sendWhere(ev, (u, ws) => canSee(p.id, u, clientHost.has(ws)));
     // Người vừa bị bỏ khỏi dự án: báo như dự án đã xóa để app gỡ dự án khỏi danh sách.
     if (before) {
-      const sawBefore = (u: string) => before.members.length === 0 || hasUser(before.members, u);
-      sendWhere({ type: "project.deleted", id: p.id, key: p.key }, (u) => sawBefore(u) && !canSee(p.id, u));
+      const sawBefore = (u: string, ws: WebSocket) => clientHost.has(ws) || isAdminName(u) || hasUser(before.members, u);
+      sendWhere({ type: "project.deleted", id: p.id, key: p.key }, (u, ws) => sawBefore(u, ws) && !canSee(p.id, u, clientHost.has(ws)));
     }
     return;
   }
   if (ev.type === "project.deleted") {
     const id = ev.id;
-    sendWhere(ev, (u) => canSee(id, u));
+    sendWhere(ev, (u, ws) => canSee(id, u, clientHost.has(ws)));
     projectAccess.delete(id);
     return;
   }
   const pid = eventProjectId(ev);
-  sendWhere(ev, (u) => pid === null || canSee(pid, u));
+  sendWhere(ev, (u, ws) => pid === null || canSee(pid, u, clientHost.has(ws)));
 };
 /** Chỉ gửi tới máy của những người trong danh sách (sự kiện trò chuyện riêng & kênh dự án giới hạn thành viên). */
 const sendTo = (names: Iterable<string>, ev: ServerEvent) => {
@@ -247,18 +387,13 @@ const push = new PushService(PUSH_DIR, (msg) => app.log.error(msg));
 // (sau khi đăng nhập PIN hợp lệ) vẫn quản lý thành viên, PIN, phân quyền, Google và cập nhật từ xa.
 const APP_ORIGIN = /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost|http:\/\/localhost:1420)$/;
 const LOCAL_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-const ADMIN_USERS = new Set(
-  (process.env.APP_ADMIN_USERS ?? "")
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean),
-);
-const isAdminName = (name?: string | null) => Boolean(name && ADMIN_USERS.has(name.trim().toLowerCase()));
 const hostOnly = (req: FastifyRequest): string | null => {
   const o = req.headers.origin;
   if (o && !APP_ORIGIN.test(o)) return "Nguồn gọi không hợp lệ";
+  if (ADMIN_USERS.size > 0) {
+    return isAdminName(req.authUser) ? null : "Chỉ quản trị viên mới thực hiện được";
+  }
   if (LOCAL_IPS.has(req.ip)) return null;
-  if (isAdminName(req.authUser)) return null;
   return "Chỉ quản trị hoặc máy trạm chủ mới thực hiện được";
 };
 
@@ -358,7 +493,7 @@ app.addHook("onRequest", async (req, reply) => {
   req.authUser = s.name;
   req.authToken = s.token;
   const pid = await projectOfRoute(req, route);
-  if (pid !== null && !canSee(pid, s.name)) return deny(reply, 403, "Bạn không thuộc dự án này", "forbidden");
+  if (pid !== null && !canSee(pid, s.name, isHostReq(req))) return deny(reply, 403, "Bạn không thuộc dự án này", "forbidden");
   const need = ROUTE_PERM[`${req.method} ${route}`];
   if (need && !(await hasPerm(req, s.name, need))) return denyPerm(reply, need);
 });
@@ -366,8 +501,8 @@ app.addHook("onRequest", async (req, reply) => {
 // ---- ai thao tác: tên lấy từ phiên đăng nhập; ghi nhật ký rồi đẩy realtime ----
 const rawUserOf = (req: FastifyRequest) => req.authUser ?? "";
 const actorOf = (req: FastifyRequest) => rawUserOf(req) || "Không rõ";
-const canAccessProjectChat = (proj: { members: string[] }, user: string) =>
-  proj.members.length === 0 || (!!user && hasUser(proj.members, user));
+const canAccessProjectChat = (proj: { members: string[] }, user: string, isHost = false) =>
+  isHost || isAdminName(user) || (!!user && hasUser(proj.members, user));
 const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...infer R] ? R : never) => {
   const activity = await addActivity(db, ...args);
   broadcast({ type: "activity.added", activity });
@@ -418,11 +553,12 @@ app.get<{ Querystring: { token?: string } }>("/ws", { websocket: true }, (socket
   clients.add(socket);
   clientUser.set(socket, user);
   clientToken.set(socket, s.token);
-  if (!hostOnly(req) || isAdminName(user)) clientHost.add(socket);
+  const isHostSocket = ADMIN_USERS.size > 0 ? isAdminName(user) : !hostOnly(req);
+  if (isHostSocket) clientHost.add(socket);
   send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
   const latestUpd = loadLatestUpdate();
-  if (latestUpd) send(socket, { type: "update.available", update: latestUpd, force: false });
+  if (latestUpd) send(socket, { type: "update.available", update: latestUpd, force: true });
   broadcast(presence());
   void seenMember(db, user).catch(() => {});
   socket.on("message", (raw) => void onClientEvent(socket, user, raw.toString()));
@@ -464,14 +600,14 @@ async function onClientEvent(socket: WebSocket, user: string, raw: string) {
       leaveBoard(socket);
       const id = Number(ev.boardId);
       const info = Number.isInteger(id) ? await boards.info(id) : null;
-      if (!info || !canSee(info.projectId, user)) return;
+      if (!info || !canSee(info.projectId, user, clientHost.has(socket))) return;
       boardOf.set(socket, id);
       announceViewers(id);
     } else if (ev?.type === "board.elements") {
       const id = Number(ev.boardId);
       if (!Array.isArray(ev.elements) || !Number.isInteger(id)) return;
       const info = await boards.info(id);
-      if (info && !canSee(info.projectId, user)) return;
+      if (info && !canSee(info.projectId, user, clientHost.has(socket))) return;
       if (!clientHost.has(socket) && !(await memberPerms(db, user)).includes("doc.edit")) {
         return send(socket, { type: "board.rejected", boardId: id, reason: `Bạn chưa có quyền: ${permLabel("doc.edit")}` });
       }
@@ -510,7 +646,7 @@ const BAD_PIN = `PIN gồm ${PIN_MIN}–${PIN_MAX} chữ số`;
 const startSession = async (req: FastifyRequest, name: string): Promise<AuthSession> => {
   const s = await sessions.create(name);
   void seenMember(db, name).catch(() => {});
-  const admin = !hostOnly(req) || isAdminName(name);
+  const admin = ADMIN_USERS.size > 0 ? isAdminName(name) : !hostOnly(req);
   return { token: s.token, name, isHost: admin, createdAt: s.createdAt.toISOString(), perms: admin ? ALL_PERMS : await memberPerms(db, name) };
 };
 const memberChanged = async (name: string, type: "member.added" | "member.updated") => {
@@ -539,8 +675,9 @@ app.post<{ Body: AuthLogin }>("/api/auth/login", async (req, reply) => {
   if (wait) return lockedReply(reply, wait);
   const member = await findMemberAuth(db, name);
   if (!member) {
-    // Chỉ máy trạm chủ được tự tạo tài khoản: lần đầu dùng (chưa có ai) hoặc chủ động đặt PIN cho tên mới.
-    if (hostOnly(req) || !(setup || (await countMembers(db)) === 0)) {
+    // Chỉ quản trị (khi đặt APP_ADMIN_USERS) hoặc máy trạm chủ được tự tạo tài khoản mới.
+    const canBootstrap = ADMIN_USERS.size > 0 ? isAdminName(name) : !hostOnly(req);
+    if (!canBootstrap || !(setup || (await countMembers(db)) === 0)) {
       return deny(reply, 403, "Tài khoản chưa có trên trạm chủ. Nhờ trạm chủ thêm tên bạn vào nhóm", "unknown_member");
     }
     if (!pin) return deny(reply, 401, "Đặt PIN cho tài khoản mới", "need_setup");
@@ -592,7 +729,7 @@ app.post<{ Body: PinChange }>("/api/auth/pin", async (req, reply) => {
   return { ok: true };
 });
 
-app.get("/api/projects", async (req) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req))));
+app.get("/api/projects", async (req) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req), isHostReq(req))));
 
 const cleanMemberList = (raw: unknown): string[] => {
   if (!Array.isArray(raw)) return [];
@@ -629,12 +766,12 @@ app.post<{ Body: NewProject }>("/api/projects", async (req, reply) => {
     const parent = await getProjectById(db, pid);
     if (!parent) return reply.code(404).send({ error: "Không có dự án cha" });
     if (parent.parentId != null) return reply.code(400).send({ error: "Chỉ hỗ trợ tạo dự án con dưới dự án chính" });
-    if (!canSee(parent.id, rawUserOf(req))) return deny(reply, 403, "Bạn không thuộc dự án cha này", "forbidden");
+    if (!canSee(parent.id, rawUserOf(req), isHostReq(req))) return deny(reply, 403, "Bạn không thuộc dự án cha này", "forbidden");
     parentId = parent.id;
   }
   const memberList = cleanMemberList(req.body?.members);
-  // Có danh sách thành viên thì người tạo luôn nằm trong đó, để không tự khóa mình ra ngoài.
-  if (memberList.length && !hasUser(memberList, rawUserOf(req))) memberList.unshift(rawUserOf(req));
+  // Luôn gắn người tạo vào danh sách thành viên để dự án mới luôn có quyền hiển thị rõ ràng.
+  if (rawUserOf(req) && !hasUser(memberList, rawUserOf(req))) memberList.unshift(rawUserOf(req));
   const unknownErr = await unknownForNonHost(req, memberList);
   if (unknownErr) return reply.code(400).send({ error: unknownErr });
   const project = await createProject(db, key, name.slice(0, 120), parentId, memberList);
@@ -657,8 +794,8 @@ app.patch<{ Params: { key: string }; Body: { add?: string[]; remove?: string[] }
   if (!PROJECT_KEY_RE.test(key)) return reply.code(400).send({ error: "Mã dự án không hợp lệ" });
   const cur = await getProjectByKey(db, key);
   if (!cur) return reply.code(404).send({ error: "Không có dự án này" });
-  const isHostReq = !hostOnly(req);
-  if (!isHostReq && !canAccessProjectChat(cur, rawUserOf(req))) {
+  const isHost = !hostOnly(req);
+  if (!isHost && !canAccessProjectChat(cur, rawUserOf(req), false)) {
     return reply.code(403).send({ error: "Chỉ thành viên dự án hoặc trạm chủ mới đổi được thành viên dự án" });
   }
   const add = cleanMemberList(req.body?.add);
@@ -1589,7 +1726,7 @@ app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/api/ch
 app.get<{ Params: { key: string }; Querystring: { before?: string; limit?: string; pinned?: string; q?: string } }>("/api/projects/:key/messages", async (req, reply) => {
   const proj = await getProjectByKey(db, req.params.key);
   if (!proj) return reply.code(404).send({ error: "Không có dự án" });
-  if (!canAccessProjectChat(proj, rawUserOf(req))) {
+  if (!canAccessProjectChat(proj, rawUserOf(req), isHostReq(req))) {
     return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án này mới xem được chat nhóm dự án" });
   }
   if (req.query.pinned === "1") return listPinnedMessages(db, proj.key);
@@ -1606,7 +1743,7 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
   if (body.length > CHAT_MAX_LEN) return reply.code(400).send({ error: `Tin nhắn quá ${CHAT_MAX_LEN} ký tự` });
   const proj = await getProjectByKey(db, req.params.key);
   if (!proj) return reply.code(404).send({ error: "Không có dự án" });
-  if (!canAccessProjectChat(proj, me)) {
+  if (!canAccessProjectChat(proj, me, isHostReq(req))) {
     return reply.code(403).send({ error: "Chỉ thành viên thuộc dự án này mới gửi được tin trong chat nhóm dự án" });
   }
   const attachments = await resolveChatAttachments(db, req.body?.attachments, me);
@@ -1617,9 +1754,9 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
   }
   const message = await addMessage(db, proj.id, me, body, replyToId, attachments);
   changed();
-  if (proj.members.length > 0) sendTo(proj.members, { type: "chat.added", message });
-  else broadcast({ type: "chat.added", message });
-  const pool = proj.members.length > 0 ? proj.members : await memberNames();
+  broadcast({ type: "chat.added", message });
+  const admins = (await memberNames()).filter((n) => isAdminName(n));
+  const pool = [...new Set([...proj.members, ...admins])];
   const mentioned = body ? findMentions(body, pool) : [];
   const preview = chatSnippet(body, attachments);
   const link = { projectKey: proj.key, messageId: message.id, view: "chat" as const };
@@ -1737,7 +1874,7 @@ app.post<{ Params: { id: string }; Body: ChatMessagePin }>("/api/messages/:id/pi
 
 // ---- Việc của tôi (mọi dự án) và tìm toàn cục ----
 /** Dự án người gọi vào được, cùng cách lọc với GET /api/projects. */
-const myProjects = async (req: FastifyRequest) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req)));
+const myProjects = async (req: FastifyRequest) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req), isHostReq(req)));
 
 app.get("/api/my-issues", async (req, reply) => {
   const me = rawUserOf(req);
@@ -2388,9 +2525,9 @@ const fmtDateTimeVn = (d: Date) => {
 async function meetingRecipients(projectId: number, attendees: string, createdBy: string): Promise<string[]> {
   const explicit = attendees.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
   if (explicit.length > 0) return meetingPeople({ attendees, created_by: createdBy });
-  const projMembers = projectAccess.get(projectId)?.members;
-  const baseList = projMembers && projMembers.length > 0 ? projMembers : await memberNames();
-  return [...new Set([...baseList, createdBy].filter(Boolean))];
+  const projMembers = projectAccess.get(projectId)?.members ?? [];
+  const admins = (await memberNames()).filter((n) => isAdminName(n));
+  return [...new Set([...projMembers, ...admins, createdBy].filter(Boolean))];
 }
 async function remindMeetings() {
   try {
@@ -2505,16 +2642,25 @@ app.get("/api/update/latest", async (): Promise<UpdateStatus> => ({
   hostVersion: VERSION,
 }));
 
-app.get("/api/update/download", async (_req, reply) => {
+app.get<{ Querystring: { platform?: string } }>("/api/update/download", async (req, reply) => {
   const upd = loadLatestUpdate();
   if (!upd) return reply.code(404).send({ error: "Trạm chủ chưa nạp bộ cài bản mới" });
-  const full = join(UPDATES_DIR, upd.fileName);
+  const want = String(req.query.platform ?? "").trim().toLowerCase() as UpdatePlatform | "";
+  const chosen =
+    (want && upd.packages?.[want]) ||
+    (!want && upd.fileName ? { fileName: upd.fileName, size: upd.size, sha256: upd.sha256 } : null);
+  if (!chosen?.fileName) {
+    return reply.code(404).send({
+      error: want ? `Trạm chủ chưa nạp bộ cài cho hệ điều hành này (${want})` : "Trạm chủ chưa nạp file bộ cài bản mới",
+    });
+  }
+  const full = join(UPDATES_DIR, chosen.fileName);
   if (!existsSync(full)) return reply.code(404).send({ error: "Không thấy file bộ cài trên trạm chủ" });
   const st = statSync(full);
   reply.header("content-type", "application/octet-stream");
   reply.header("content-length", String(st.size));
-  reply.header("content-disposition", `attachment; filename="${upd.fileName}"`);
-  reply.header("x-update-sha256", upd.sha256);
+  reply.header("content-disposition", `attachment; filename="${chosen.fileName}"`);
+  reply.header("x-update-sha256", chosen.sha256);
   return reply.send(createReadStream(full));
 });
 
@@ -2525,13 +2671,14 @@ app.post("/api/update/upload", async (req, reply) => {
   const rawName = String(req.headers[FILE_NAME_HEADER] ?? "");
   let fileName = "";
   try { fileName = decodeURIComponent(rawName).trim(); } catch { fileName = rawName.trim(); }
-  if (!fileName || fileName.includes("..") || fileName.includes("/") || fileName.includes("\\") || !UPDATE_FILE_RE.test(fileName)) {
+  const platform = platformOfUpdateFile(fileName);
+  if (!fileName || !platform || fileName.includes("..") || fileName.includes("/") || fileName.includes("\\") || !UPDATE_FILE_RE.test(fileName)) {
     return reply.code(400).send({ error: "Tên bộ cài không hợp lệ (chỉ nhận .exe, .deb, .AppImage, không dấu)" });
   }
 
   const version = String(req.headers[UPDATE_VERSION_HEADER] ?? "").trim().replace(/^v/i, "");
   if (!UPDATE_VER_RE.test(version)) {
-    return reply.code(400).send({ error: "Số phiên bản không hợp lệ (VD: 0.10.0)" });
+    return reply.code(400).send({ error: "Số phiên bản không hợp lệ (VD: 0.12.5)" });
   }
 
   const rawNotes = String(req.headers[UPDATE_NOTES_HEADER] ?? "");
@@ -2544,7 +2691,7 @@ app.post("/api/update/upload", async (req, reply) => {
   }
 
   mkdirSync(UPDATES_DIR, { recursive: true });
-  const prev = loadLatestUpdate();
+  const prev = syncUpdatesDir();
   const tmpPath = join(UPDATES_DIR, `.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}-${fileName}`);
   const finalPath = join(UPDATES_DIR, fileName);
   const maxBytes = MAX_UPDATE_MB * 1024 * 1024;
@@ -2579,21 +2726,36 @@ app.post("/api/update/upload", async (req, reply) => {
 
   try {
     renameSync(tmpPath, finalPath);
-    if (prev && prev.fileName !== fileName) {
+    const sameVer = prev && prev.version === version;
+    const pkgs: Partial<Record<UpdatePlatform, UpdatePackageFile>> = sameVer && prev?.packages ? { ...prev.packages } : {};
+    // Dọn file cũ: nếu cùng phiên bản chỉ xóa file cũ cùng nền tảng; nếu phiên bản mới xóa các file bản cũ.
+    if (prev?.packages) {
+      for (const [k, p] of Object.entries(prev.packages)) {
+        if (!p || p.fileName === fileName) continue;
+        if (!sameVer || k === platform) {
+          try { unlinkSync(join(UPDATES_DIR, p.fileName)); } catch {}
+        }
+      }
+    } else if (prev?.fileName && prev.fileName !== fileName && !sameVer) {
       try { unlinkSync(join(UPDATES_DIR, prev.fileName)); } catch {}
     }
+
+    pkgs[platform] = { fileName, size, sha256: hash.digest("hex") };
+    const primary = pkgs.win ?? pkgs.deb ?? pkgs.appimage!;
     const update: AppUpdateInfo = {
       version,
-      fileName,
-      size,
-      sha256: hash.digest("hex"),
-      notes,
+      fileName: primary.fileName,
+      size: primary.size,
+      sha256: primary.sha256,
+      notes: notes || (sameVer ? prev?.notes ?? "" : ""),
       publishedAt: new Date().toISOString(),
+      packages: pkgs,
     };
     const tmpManifest = `${UPDATE_MANIFEST}.tmp`;
     writeFileSync(tmpManifest, JSON.stringify(update, null, 2), "utf8");
     renameSync(tmpManifest, UPDATE_MANIFEST);
-    app.log.info(`[update] đã nạp v${update.version} (${update.fileName}, ${(update.size / 1048576).toFixed(1)} MB)`);
+    lastAnnouncedUpdateSig = updateSignature(update);
+    app.log.info(`[update] đã nạp v${update.version} (${platform}: ${fileName}, ${(size / 1048576).toFixed(1)} MB)`);
     broadcast({ type: "update.available", update, force: true });
     return reply.code(201).send(update);
   } catch (e) {
@@ -2607,9 +2769,22 @@ app.post("/api/update/notify", async (req, reply) => {
   if (blocked) return reply.code(403).send({ error: blocked });
   const update = loadLatestUpdate();
   if (!update) return reply.code(404).send({ error: "Trạm chủ chưa nạp bộ cài bản mới" });
+  lastAnnouncedUpdateSig = updateSignature(update);
   broadcast({ type: "update.available", update, force: true });
   return { ok: true, update, online: clients.size };
 });
+
+// Tự quét thư mục updates mỗi 30 giây: hễ thả bộ cài Windows/Linux mới vào server là tự phát tín hiệu cập nhật ngay.
+let lastAnnouncedUpdateSig = updateSignature(loadLatestUpdate());
+const updateScanTimer = setInterval(() => {
+  const latest = loadLatestUpdate();
+  const sig = updateSignature(latest);
+  if (latest && sig && sig !== lastAnnouncedUpdateSig) {
+    lastAnnouncedUpdateSig = sig;
+    app.log.info(`[update] phát hiện bản mới v${latest.version}, tự động phát tín hiệu cập nhật tới ${clients.size} máy`);
+    broadcast({ type: "update.available", update: latest, force: true });
+  }
+}, Number(process.env.APP_UPDATE_SCAN_SEC ?? 30) * 1000);
 
 // ---- nhật ký hoạt động ----
 app.get<{ Params: { key: string }; Querystring: { limit?: string } }>("/api/projects/:key/activity",
@@ -2701,6 +2876,7 @@ async function shutdown(sig: string) {
   clearTimeout(startupBackup);
   clearTimeout(overdueStartup);
   clearInterval(overdueTimer);
+  clearInterval(updateScanTimer);
   await app.close();
   await boards.flush();
   if (backup.dirty || startupBackupPending) await backup.run("tắt app");

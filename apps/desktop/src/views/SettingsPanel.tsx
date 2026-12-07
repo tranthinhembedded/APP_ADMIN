@@ -445,7 +445,23 @@ export function SettingsPanel({
                         <div className="upd-st-body">
                           <div className="upd-st-line">
                             <b>Đang phát v{remoteUpdate.version}</b>
-                            <span className="muted"> · {remoteUpdate.fileName} ({fmtMb(remoteUpdate.size)})</span>
+                            {remoteUpdate.packages && Object.keys(remoteUpdate.packages).length > 0 ? (
+                              <span className="muted">
+                                {" · "}
+                                {(["win", "deb", "appimage"] as const)
+                                  .filter((k) => remoteUpdate.packages?.[k])
+                                  .map((k) => {
+                                    const p = remoteUpdate.packages![k]!;
+                                    const lbl = k === "win" ? "Windows" : k === "deb" ? "Linux .deb" : "Linux AppImage";
+                                    return `${lbl} (${fmtMb(p.size)})`;
+                                  })
+                                  .join(" · ")}
+                              </span>
+                            ) : remoteUpdate.fileName ? (
+                              <span className="muted"> · {remoteUpdate.fileName} ({fmtMb(remoteUpdate.size)})</span>
+                            ) : (
+                              <span className="muted"> · Chưa nạp file bộ cài (chỉ báo phiên bản mới)</span>
+                            )}
                           </div>
                           {remoteUpdate.notes && <div className="set-sub">{remoteUpdate.notes}</div>}
                         </div>
@@ -473,7 +489,7 @@ export function SettingsPanel({
                           onClick={() => fileInpRef.current?.click()}
                         >
                           <IconUpload size={14} />
-                          {updFile ? updFile.name : "Chọn file bộ cài (.exe)"}
+                          {updFile ? updFile.name : "Chọn bộ cài (.exe / .deb / .AppImage)"}
                         </button>
                         {updFile && <span className="set-sub">{fmtMb(updFile.size)}</span>}
                       </div>
