@@ -596,6 +596,143 @@ fn reveal_in_folder(path: String) -> Result<(), String> {
     }
 }
 
+#[derive(serde::Serialize)]
+struct ClipboardImage {
+    mime: String,
+    name: String,
+    data: Vec<u8>,
+}
+
+#[cfg(target_os = "linux")]
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_clipboard_image() -> Option<ClipboardImage> {
+    const MAX_BYTES: usize = 25 * 1024 * 1024;
+    let cb = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+
+    // 1. Ưu tiên đọc đúng luồng ảnh gốc (PNG/JPEG/WebP/GIF) từ clipboard (chụp màn hình, Copy Image trên trình duyệt).
+    for (mime, ext) in [
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+        ("image/webp", "webp"),
+        ("image/gif", "gif"),
+    ] {
+        let atom = gtk::gdk::Atom::intern(mime);
+        if cb.wait_is_target_available(&atom) {
+            if let Some(sel) = cb.wait_for_contents(&atom) {
+                let data = sel.data();
+                if !data.is_empty() && data.len() <= MAX_BYTES {
+                    return Some(ClipboardImage {
+                        mime: mime.to_string(),
+                        name: format!("clipboard.{ext}"),
+                        data,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: GdkPixbuf (BMP/TIFF/ảnh thô từ phần mềm đồ họa Linux) → nén PNG trong RAM.
+    if cb.wait_is_image_available() {
+        if let Some(pixbuf) = cb.wait_for_image() {
+            if let Ok(data) = pixbuf.save_to_bufferv("png", &[]) {
+                if !data.is_empty() && data.len() <= MAX_BYTES {
+                    return Some(ClipboardImage {
+                        mime: "image/png".to_string(),
+                        name: "clipboard.png".to_string(),
+                        data,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: người dùng bấm Ctrl+C vào file ảnh trong trình quản lý tệp (Nautilus/Nemo/Dolphin).
+    if cb.wait_is_uris_available() {
+        for uri in cb.wait_for_uris() {
+            let s = uri.as_str().trim();
+            let path_part = match s.strip_prefix("file://localhost") {
+                Some(p) => p,
+                None => match s.strip_prefix("file://") {
+                    Some(p) => p,
+                    None => continue,
+                },
+            };
+            let decoded = percent_decode_path(path_part);
+            let p = Path::new(&decoded);
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let mime = match ext.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                _ => continue,
+            };
+            if let Ok(meta) = fs::metadata(p) {
+                if meta.is_file() && meta.len() > 0 && (meta.len() as usize) <= MAX_BYTES {
+                    if let Ok(data) = fs::read(p) {
+                        let name = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("clipboard.png")
+                            .to_string();
+                        return Some(ClipboardImage {
+                            mime: mime.to_string(),
+                            name,
+                            data,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Đọc ảnh đang có trong clipboard hệ thống (phục vụ Linux WebKitGTK nơi <textarea> thường không nhận ảnh khi Ctrl+V).
+#[tauri::command]
+async fn read_clipboard_image(app: tauri::AppHandle) -> Result<Option<ClipboardImage>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel::<Option<ClipboardImage>>();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(read_linux_clipboard_image());
+        })
+        .map_err(|e| e.to_string())?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            rx.recv_timeout(Duration::from_secs(3))
+                .map_err(|_| "Hết thời gian đọc ảnh từ clipboard".to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
 /// Tắt server gọn: đóng stdin để server sao lưu lần cuối và đóng DB, quá 15 s thì buộc tắt.
 fn stop_server(app: &tauri::AppHandle) {
     let state = app.state::<ServerProc>();
@@ -644,7 +781,7 @@ pub fn run() {
         .manage(OAuthListener(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             start_host_server, host_server_exit_code, lan_ip, tailscale_ip, open_external,
-            oauth_listen, oauth_wait, install_update,
+            oauth_listen, oauth_wait, install_update, read_clipboard_image,
             download_url_to_downloads, save_bytes_to_downloads, reveal_in_folder
         ])
         .build(tauri::generate_context!())

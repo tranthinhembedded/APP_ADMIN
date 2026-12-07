@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CHAT_FILE_MAX_MB, CHAT_MAX_ATTACHMENTS, CHAT_MAX_LEN, CHAT_MIME_HEADER, FILE_NAME_HEADER,
   ISSUE_DESC_MAX, ISSUE_STATUSES, STATUS_LABEL, formatAssignees, parseAssignees,
   type ChatAttachment, type ChecklistItem, type Issue, type IssueCode, type IssueComment, type IssuePatch, type IssueStatus, type NewIssueComment,
 } from "@app/shared";
 import { authHeaders, code, withToken } from "../api";
+import { useImagePaste } from "../clipboard";
 import { downloadFromUrl } from "../downloads";
 import {
   IconCheck, IconClose, IconDownload, IconFileText, IconGitBranch, IconGitCommit, IconPaperclip, IconPlus, IconSend, IconTrash,
@@ -236,13 +237,9 @@ export function IssueDetail({
     if (next !== (issue.description ?? "")) onPatch({ description: next });
   };
 
-  const handleDescPaste = async (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!base || editDesc === null) return;
-    const imgItem = Array.from(e.clipboardData.items).find((it) => it.kind === "file" && it.type.startsWith("image/"));
-    if (!imgItem) return;
-    const file = imgItem.getAsFile();
-    if (!file) return;
-    e.preventDefault();
+  const pasteDescImage = async (files: File[]) => {
+    const file = files.find((f) => f.type.startsWith("image/"));
+    if (!base || editDesc === null || !file) return;
     setDescUploading(true);
     try {
       const att = await uploadAttachment(base, file);
@@ -256,6 +253,8 @@ export function IssueDetail({
       setDescUploading(false);
     }
   };
+  const descPaste = useImagePaste((files) => void pasteDescImage(files), true);
+  const cmtPaste = useImagePaste((files) => void uploadCommentFiles(files));
 
   const uploadCommentFiles = async (list: File[]) => {
     if (!base || !list.length) return;
@@ -457,8 +456,9 @@ export function IssueDetail({
               value={editDesc}
               placeholder="Ghi yêu cầu kỹ thuật, thông số đo, link hoặc Ctrl+V dán ảnh…"
               onChange={(e) => setEditDesc(e.target.value)}
-              onPaste={(e) => void handleDescPaste(e)}
+              onPaste={descPaste.onPaste}
               onKeyDown={(e) => {
+                descPaste.onKeyDown(e);
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); saveDesc(); }
                 if (e.key === "Escape") setEditDesc(null);
               }}
@@ -622,17 +622,9 @@ export function IssueDetail({
                 disabled={cmtBusy}
                 placeholder="Viết bình luận… (@ nhắc người, Ctrl+V dán ảnh, Enter gửi)"
                 onChange={(e) => handleCmtChange(e.target.value, e.target.selectionStart)}
-                onPaste={(e) => {
-                  const files = Array.from(e.clipboardData.items)
-                    .filter((it) => it.kind === "file")
-                    .map((it) => it.getAsFile())
-                    .filter((f): f is File => Boolean(f));
-                  if (files.length) {
-                    e.preventDefault();
-                    void uploadCommentFiles(files);
-                  }
-                }}
+                onPaste={cmtPaste.onPaste}
                 onKeyDown={(e) => {
+                  cmtPaste.onKeyDown(e);
                   if (atOptions.length > 0) {
                     if (e.key === "ArrowDown") { e.preventDefault(); setAtIdx((i) => (i + 1) % atOptions.length); return; }
                     if (e.key === "ArrowUp") { e.preventDefault(); setAtIdx((i) => (i - 1 + atOptions.length) % atOptions.length); return; }
