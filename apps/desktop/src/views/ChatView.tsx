@@ -1,12 +1,13 @@
 // Chat kênh chung của dự án và khung ChatThread dùng chung (dự án / nhóm / cá nhân)
 // Hỗ trợ paste ảnh, đính kèm tệp, xem ảnh phóng to, và @ mention người + lịch họp + việc/tài liệu/lỗi/tab chức năng.
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   CHAT_FILE_MAX_MB, CHAT_MAX_ATTACHMENTS, CHAT_MAX_LEN, CHAT_MIME_HEADER, CHAT_REF_RE, FILE_NAME_HEADER,
   STATUS_LABEL, USER_HEADER, chatSnippet, stripChatTokens,
   type BoardInfo, type ChatAttachment, type ChatMessage, type Doc, type ErrorLog, type FileInfo, type Issue, type Meeting, type Member, type Project,
 } from "@app/shared";
 import { authHeaders, can, withToken } from "../api";
+import { useImagePaste } from "../clipboard";
 import { downloadFromUrl } from "../downloads";
 import {
   IconActivity, IconAt, IconBoard, IconChat, IconClose, IconCode, IconDocs, IconDownload, IconEdit, IconErrors,
@@ -625,25 +626,7 @@ export function ChatThread({
     });
   };
 
-  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const dt = e.clipboardData;
-    if (!dt) return;
-    const files: File[] = [];
-    if (dt.items?.length) {
-      for (const item of Array.from(dt.items)) {
-        if (item.kind === "file") {
-          const f = item.getAsFile();
-          if (f) files.push(f);
-        }
-      }
-    } else if (dt.files?.length) {
-      files.push(...Array.from(dt.files));
-    }
-    if (files.length) {
-      e.preventDefault();
-      void addFiles(files);
-    }
-  };
+  const chatPaste = useImagePaste((files) => void addFiles(files));
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -1123,13 +1106,14 @@ export function ChatThread({
             rows={1}
             value={text}
             placeholder={placeholder}
-            onPaste={handlePaste}
+            onPaste={chatPaste.onPaste}
             onChange={(e) => {
               setText(e.target.value);
               updateMentionTrigger(e.target.value, e.target.selectionStart ?? e.target.value.length);
             }}
             onClick={(e) => updateMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onKeyDown={(e) => {
+              chatPaste.onKeyDown(e);
               if (pop && popOptions.length > 0) {
                 if (e.key === "ArrowDown") { e.preventDefault(); setPopIdx((i) => (i + 1) % popOptions.length); return; }
                 if (e.key === "ArrowUp") { e.preventDefault(); setPopIdx((i) => (i - 1 + popOptions.length) % popOptions.length); return; }

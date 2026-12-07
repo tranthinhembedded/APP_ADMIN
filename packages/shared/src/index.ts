@@ -757,7 +757,14 @@ export const UPDATE_VERSION_HEADER = "x-update-version";
 export const UPDATE_NOTES_HEADER = "x-update-notes";
 export const MAX_UPDATE_MB = 250;
 
-/** Thông tin gói cài đặt bản mới được nạp trên máy trạm chủ để đẩy cập nhật từ xa. */
+export type UpdatePlatform = "win" | "deb" | "appimage";
+export interface UpdatePackageFile {
+  fileName: string;
+  size: number;
+  sha256: string;
+}
+
+/** Thông tin gói cài đặt bản mới được nạp trên máy trạm chủ để đẩy cập nhật từ xa cho cả Windows và Linux. */
 export interface AppUpdateInfo {
   version: string;
   fileName: string;
@@ -765,6 +772,7 @@ export interface AppUpdateInfo {
   sha256: string;
   notes: string;
   publishedAt: string;
+  packages?: Partial<Record<UpdatePlatform, UpdatePackageFile>>;
 }
 
 export interface UpdateStatus {

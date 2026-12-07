@@ -2,7 +2,7 @@ import {
   DEFAULT_PORT, FILE_NAME_HEADER, NOTIFICATION_PAGE, UPDATE_NOTES_HEADER, UPDATE_VERSION_HEADER, USER_HEADER, TOKEN_HEADER, TOKEN_QUERY,
   type AuthError, type AuthFailReason, type AuthLogin, type AuthMe, type AuthSession, type Member, type PinChange, type PinReset,
   ALL_PERMS, type Permission,
-  type AppUpdateInfo, type DailyTask, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type NotificationList, type ServerEvent, type UpdateStatus,
+  type AppUpdateInfo, type DailyTask, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type NotificationList, type ServerEvent, type UpdatePackageFile, type UpdatePlatform, type UpdateStatus,
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type IssueComment, type NewIssueComment, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
@@ -325,20 +325,70 @@ export function uploadUpdatePackage(
   });
 }
 
-/** Tải và cài đặt bản mới ngay trên máy này (Tauri Windows: tải + kiểm SHA-256 + cài /S + mở lại). */
-export async function installRemoteUpdate(base: string, update: AppUpdateInfo): Promise<void> {
-  const downloadUrl = `${base}/api/update/download`;
+export type RuntimePlatform = UpdatePlatform | "mac";
+export async function runtimePlatform(): Promise<RuntimePlatform> {
+  if (inTauri) {
+    try { return await invoke<RuntimePlatform>("runtime_platform"); } catch {}
+  }
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes("win")) return "win";
+  if (ua.includes("mac")) return "mac";
+  return "deb";
+}
+
+/** Chọn đúng gói bộ cài cho hệ điều hành hiện tại (Win -> .exe, Linux -> .AppImage hoặc .deb). */
+export function pickUpdatePackage(
+  update: AppUpdateInfo | null,
+  platform: RuntimePlatform,
+): (UpdatePackageFile & { platform: UpdatePlatform }) | null {
+  if (!update) return null;
+  const pkgs = update.packages;
+  if (pkgs) {
+    if (platform === "win" && pkgs.win) return { ...pkgs.win, platform: "win" };
+    if (platform === "appimage") {
+      if (pkgs.appimage) return { ...pkgs.appimage, platform: "appimage" };
+      if (pkgs.deb) return { ...pkgs.deb, platform: "deb" };
+    }
+    if (platform === "deb") {
+      if (pkgs.deb) return { ...pkgs.deb, platform: "deb" };
+      if (pkgs.appimage) return { ...pkgs.appimage, platform: "appimage" };
+    }
+  }
+  if (!update.fileName || !update.sha256) return null;
+  const low = update.fileName.toLowerCase();
+  if (platform === "win" && low.endsWith(".exe")) {
+    return { fileName: update.fileName, size: update.size, sha256: update.sha256, platform: "win" };
+  }
+  if ((platform === "deb" || platform === "appimage") && (low.endsWith(".deb") || low.endsWith(".appimage"))) {
+    return {
+      fileName: update.fileName,
+      size: update.size,
+      sha256: update.sha256,
+      platform: low.endsWith(".deb") ? "deb" : "appimage",
+    };
+  }
+  return null;
+}
+
+/** Tải và cài đặt bản mới ngay trên máy này (Windows .exe /S, Linux .AppImage tự thay thế hoặc .deb qua pkexec). */
+export async function installRemoteUpdate(base: string, update: AppUpdateInfo, platform?: RuntimePlatform): Promise<void> {
+  const plat = platform ?? (await runtimePlatform());
+  const pkg = pickUpdatePackage(update, plat);
+  if (!pkg) {
+    throw new Error(`Trạm chủ chưa nạp bộ cài cho hệ điều hành này (${plat === "win" ? "Windows .exe" : "Linux .deb/.AppImage"}). Hãy tải bản mới từ Google Drive APP ADMIN.`);
+  }
+  const downloadUrl = `${base}/api/update/download?platform=${pkg.platform}`;
   if (!inTauri) {
     const a = document.createElement("a");
     a.href = downloadUrl;
-    a.download = update.fileName;
+    a.download = pkg.fileName;
     a.click();
     return;
   }
   await invoke<void>("install_update", {
     downloadUrl,
-    fileName: update.fileName,
-    expectedSha256: update.sha256,
+    fileName: pkg.fileName,
+    expectedSha256: pkg.sha256,
   });
 }
 

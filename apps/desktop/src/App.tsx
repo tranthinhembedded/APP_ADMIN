@@ -10,8 +10,8 @@ import {
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo, type TrashItem,
 } from "@app/shared";
 import {
-  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
-  type HostInfo, type LinkState, type MachineConfig,
+  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pickUpdatePackage, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, runtimePlatform, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
+  type HostInfo, type LinkState, type MachineConfig, type RuntimePlatform,
   setMySession, can,
 } from "./api";
 import { accountRows, attention, checkAccounts } from "./accounts";
@@ -454,7 +454,9 @@ function Shell({
   });
   const myVersionRef = useRef(myVersion);
   myVersionRef.current = myVersion;
+  const [myPlatform, setMyPlatform] = useState<RuntimePlatform>("win");
   const [remoteUpdate, setRemoteUpdate] = useState<AppUpdateInfo | null>(null);
+  const lastNotifiedUpdRef = useRef<string>("");
   const [updateDismissedVer, setUpdateDismissedVer] = useState<string | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
 
@@ -580,6 +582,7 @@ function Shell({
     getLatestUpdate(base).then((u) => {
       if (!cancelled) setRemoteUpdate(u.update);
     }).catch(() => {});
+    runtimePlatform().then((p) => { if (!cancelled) setMyPlatform(p); }).catch(() => {});
     if (cfg.role !== "member" || !inTauri) return () => { cancelled = true; };
     Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
       .then(([mine, h]) => { if (!cancelled) setVersionGap(h.version !== "dev" && h.version !== mine ? { mine, host: h.version } : null); })
@@ -697,13 +700,23 @@ function Shell({
     }
     if (ev.type === "hello" || ev.type === "backup") setBackup(ev.backup);
     if (ev.type === "google") setGoogle(ev.google);
+    if (ev.type === "hello") {
+      if (inTauri && cfg.role === "member") {
+        Promise.all([getVersion(), api<HealthInfo>(base, "/api/health")])
+          .then(([mine, h]) => setVersionGap(h.version !== "dev" && h.version !== mine ? { mine, host: h.version } : null))
+          .catch(() => {});
+      }
+      getLatestUpdate(base).then((u) => { if (u.update) setRemoteUpdate(u.update); }).catch(() => {});
+    }
     if (ev.type === "update.available") {
       setRemoteUpdate(ev.update);
       if (ev.force) {
-        setUpdateDismissedVer(null);
         const cur = myVersionRef.current;
-        const need = cur === "dev" ? cfg.role === "member" : isNewerVersion(ev.update.version, cur);
-        if (need) {
+        const need = cur === "dev" ? cfg.role === "member" : (Boolean(cur) && isNewerVersion(ev.update.version, cur));
+        const sig = `${ev.update.version}|${ev.update.fileName}|${Object.keys(ev.update.packages ?? {}).join(",")}`;
+        if (need && lastNotifiedUpdRef.current !== sig) {
+          lastNotifiedUpdRef.current = sig;
+          setUpdateDismissedVer(null);
           if (!notifyMutedRef.current) playNotifySound();
           const nowIso = new Date().toISOString();
           if (notifyPopupRef.current) {
@@ -711,7 +724,7 @@ function Shell({
               id: -100001,
               kind: "chat",
               title: `Có bản cập nhật mới v${ev.update.version}`,
-              body: ev.update.notes || "Trạm chủ vừa phát lệnh cập nhật. Bấm Cập nhật ngay ở thanh trên để tự cài bản mới.",
+              body: ev.update.notes || "Trạm chủ vừa có bản mới. Bấm Cập nhật ngay ở thanh trên để cài đặt.",
               actor: "Trạm chủ",
               link: {},
               count: 1,
@@ -1704,16 +1717,23 @@ function Shell({
   );
   const showUpdateBanner = Boolean(remoteUpdate && updateAvailable && updateDismissedVer !== remoteUpdate.version);
 
+  const myUpdatePkg = useMemo(() => pickUpdatePackage(remoteUpdate, myPlatform), [remoteUpdate, myPlatform]);
   const triggerRemoteUpdate = async () => {
     if (!remoteUpdate || updatingApp) return;
     setUpdatingApp(true);
-    flash(`Đang tải v${remoteUpdate.version} từ trạm chủ và kiểm tra SHA-256…`, true);
+    flash(`Đang tải v${remoteUpdate.version} (${myUpdatePkg?.fileName ?? myPlatform}) từ trạm chủ và kiểm tra SHA-256…`, true);
     try {
-      await installRemoteUpdate(base, remoteUpdate);
+      await installRemoteUpdate(base, remoteUpdate, myPlatform);
       if (inTauri) {
-        flash("Đã xác thực bộ cài – app sẽ tự đóng, cài đặt và mở lại sau vài giây…", true);
+        flash(
+          myPlatform === "deb"
+            ? "Đã tải gói .deb & mở trình cài đặt – nhập mật khẩu hệ thống để hoàn tất cập nhật."
+            : "Đã xác thực bộ cài – app sẽ tự đóng, cài đặt và mở lại sau vài giây…",
+          true,
+        );
+        if (myPlatform === "deb") setUpdatingApp(false);
       } else {
-        flash(`Đã tải bộ cài ${remoteUpdate.fileName}`, true);
+        flash(`Đã tải bộ cài ${myUpdatePkg?.fileName ?? remoteUpdate.fileName}`, true);
         setUpdatingApp(false);
       }
     } catch (e) {
@@ -1772,9 +1792,10 @@ function Shell({
       {!alert && versionGap && (
         <div className="alert warn upd-row">
           <span>
-            Khác phiên bản trạm chủ: máy này {versionGap.mine} – trạm chủ {versionGap.host}. Cài bản mới nhất, trong lúc này chỉ xem.
+            Máy chủ đã cập nhật lên <b>v{versionGap.host}</b> (máy này đang dùng v{versionGap.mine}).
+            {!myUpdatePkg && " Tải bản mới từ Google Drive APP ADMIN hoặc nhờ quản trị nạp bộ cài lên server."}
           </span>
-          {remoteUpdate && (remoteUpdate.version === versionGap.host || isNewerVersion(remoteUpdate.version, versionGap.mine)) && (
+          {remoteUpdate && myUpdatePkg && (remoteUpdate.version === versionGap.host || isNewerVersion(remoteUpdate.version, versionGap.mine)) && (
             <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>
               {updatingApp ? "Đang tải & cài đặt…" : `Cập nhật ngay lên v${remoteUpdate.version}`}
             </button>
@@ -1789,9 +1810,13 @@ function Shell({
             {remoteUpdate.notes ? ` — ${remoteUpdate.notes}` : " đã sẵn sàng."}
           </span>
           <div className="grow" />
-          <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>
-            {updatingApp ? "Đang tải & cài đặt…" : "Cập nhật ngay"}
-          </button>
+          {myUpdatePkg ? (
+            <button type="button" className="btnp upd-btn" disabled={updatingApp} onClick={() => void triggerRemoteUpdate()}>
+              {updatingApp ? "Đang tải & cài đặt…" : "Cập nhật ngay"}
+            </button>
+          ) : (
+            <span className="muted sm">Tải bản mới ở Drive APP ADMIN</span>
+          )}
           {!updatingApp && (
             <button type="button" className="btn2 upd-btn" onClick={() => setUpdateDismissedVer(remoteUpdate.version)}>
               Để sau
