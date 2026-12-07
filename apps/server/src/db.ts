@@ -349,6 +349,20 @@ const MIGRATIONS: string[] = [
   ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS assignee TEXT;
   ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
   `,
+  // 22: Web Push subscriptions cho ứng dụng Mobile PWA (Android & iOS)
+  `
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id           SERIAL PRIMARY KEY,
+    member_name  TEXT NOT NULL,
+    endpoint     TEXT NOT NULL UNIQUE,
+    p256dh       TEXT NOT NULL,
+    auth         TEXT NOT NULL,
+    device_label TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS push_subscriptions_member_idx ON push_subscriptions(LOWER(member_name));
+  `,
 ];
 
 export type Db = PGlite;

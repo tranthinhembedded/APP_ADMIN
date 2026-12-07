@@ -8,8 +8,10 @@
   ],
   "scripts": {
     "dev:server": "npm run dev -w @app/server",
+    "dev:mobile": "npm run dev -w @app/mobile",
     "dev:desktop": "npm run tauri -w @app/desktop -- dev",
-    "build:server": "npm run build -w @app/server",
+    "build:mobile": "npm run build -w @app/mobile",
+    "build:server": "npm run build -w @app/mobile && npm run build -w @app/server",
     "build:desktop": "npm run build:server && npm run tauri -w @app/desktop -- build",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
