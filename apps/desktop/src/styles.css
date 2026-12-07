@@ -829,7 +829,7 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .set-pane-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
 
 .set-gen { max-width: 560px; display: flex; flex-direction: column; gap: 14px; }
-.set-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
+.set-card { flex: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
 .set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 16px; border-bottom: 1px solid var(--line2); }
 .set-row:last-child { border-bottom: none; }
 .set-row.off .set-lbl { opacity: 0.55; }
@@ -1645,7 +1645,7 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 
 .my-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .my-body { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 16px; }
-.my-grp { display: flex; flex-direction: column; gap: 6px; }
+.my-grp { flex: none; display: flex; flex-direction: column; gap: 6px; }
 .my-ghd { display: flex; align-items: center; gap: 7px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; }
 .my-list { display: flex; flex-direction: column; gap: 6px; }
 .my-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
@@ -1727,8 +1727,8 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 }
 .board-anim { animation: boardViewIn 180ms var(--ease); }
 
-.blist { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 2px; }
-.blist-grp { background: rgba(15, 23, 42, 0.56); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.blist { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; padding-bottom: 12px; }
+.blist-grp { flex: none; background: rgba(15, 23, 42, 0.56); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .blist-hd { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line2); background: rgba(6, 14, 28, 0.36); }
 .blist-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
 .blist-rows { display: flex; flex-direction: column; }
