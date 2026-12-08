@@ -281,7 +281,16 @@ const ADMIN_USERS = new Set(
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),
 );
-const isAdminName = (name?: string | null) => Boolean(name && ADMIN_USERS.has(name.trim().toLowerCase()));
+const SUPER_ADMIN_USERS = new Set(
+  (process.env.APP_SUPER_ADMIN_USERS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
+const HAS_ADMIN_LIST = ADMIN_USERS.size > 0 || SUPER_ADMIN_USERS.size > 0;
+const isSuperAdminName = (name?: string | null) => Boolean(name && SUPER_ADMIN_USERS.has(name.trim().toLowerCase()));
+const isAdminName = (name?: string | null) =>
+  Boolean(name && (ADMIN_USERS.has(name.trim().toLowerCase()) || SUPER_ADMIN_USERS.has(name.trim().toLowerCase())));
 const projectAccess = new Map<number, { key: string; members: string[] }>();
 const refreshProjectAccess = async () => {
   const list = await listProjects(db);
@@ -291,7 +300,9 @@ const refreshProjectAccess = async () => {
 await refreshProjectAccess();
 const canSeeMembers = (members: string[], user: string, isHost = false) => {
   if (!user) return false;
-  // Dự án đã có danh sách thành viên: chỉ những người tham gia mới thấy (kể cả quản trị viên).
+  // Tài khoản toàn quyền của máy chủ (APP_SUPER_ADMIN_USERS): luôn thấy tất cả dự án.
+  if (isSuperAdminName(user)) return true;
+  // Dự án đã có danh sách thành viên: chỉ những người tham gia mới thấy (kể cả quản trị viên thường).
   if (members.length > 0) return hasUser(members, user);
   // Dự án cũ chưa phân công thành viên (members = []): chỉ quản trị/trạm chủ thấy để mở tab Thành viên gán người.
   return isHost || isAdminName(user);
@@ -395,7 +406,7 @@ const LOCAL_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const hostOnly = (req: FastifyRequest): string | null => {
   const o = req.headers.origin;
   if (o && !APP_ORIGIN.test(o)) return "Nguồn gọi không hợp lệ";
-  if (ADMIN_USERS.size > 0) {
+  if (HAS_ADMIN_LIST) {
     return isAdminName(req.authUser) ? null : "Chỉ quản trị viên mới thực hiện được";
   }
   if (LOCAL_IPS.has(req.ip)) return null;
@@ -558,7 +569,7 @@ app.get<{ Querystring: { token?: string } }>("/ws", { websocket: true }, (socket
   clients.add(socket);
   clientUser.set(socket, user);
   clientToken.set(socket, s.token);
-  const isHostSocket = ADMIN_USERS.size > 0 ? isAdminName(user) : !hostOnly(req);
+  const isHostSocket = HAS_ADMIN_LIST ? isAdminName(user) : !hostOnly(req);
   if (isHostSocket) clientHost.add(socket);
   send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
@@ -651,8 +662,15 @@ const BAD_PIN = `PIN gồm ${PIN_MIN}–${PIN_MAX} chữ số`;
 const startSession = async (req: FastifyRequest, name: string): Promise<AuthSession> => {
   const s = await sessions.create(name);
   void seenMember(db, name).catch(() => {});
-  const admin = ADMIN_USERS.size > 0 ? isAdminName(name) : !hostOnly(req);
-  return { token: s.token, name, isHost: admin, createdAt: s.createdAt.toISOString(), perms: admin ? ALL_PERMS : await memberPerms(db, name) };
+  const admin = HAS_ADMIN_LIST ? isAdminName(name) : !hostOnly(req);
+  return {
+    token: s.token,
+    name,
+    isHost: admin,
+    isSuperAdmin: isSuperAdminName(name),
+    createdAt: s.createdAt.toISOString(),
+    perms: admin ? ALL_PERMS : await memberPerms(db, name),
+  };
 };
 const memberChanged = async (name: string, type: "member.added" | "member.updated") => {
   changed();
@@ -680,8 +698,8 @@ app.post<{ Body: AuthLogin }>("/api/auth/login", async (req, reply) => {
   if (wait) return lockedReply(reply, wait);
   const member = await findMemberAuth(db, name);
   if (!member) {
-    // Chỉ quản trị (khi đặt APP_ADMIN_USERS) hoặc máy trạm chủ được tự tạo tài khoản mới.
-    const canBootstrap = ADMIN_USERS.size > 0 ? isAdminName(name) : !hostOnly(req);
+    // Chỉ quản trị (khi đặt APP_ADMIN_USERS/APP_SUPER_ADMIN_USERS) hoặc máy trạm chủ được tự tạo tài khoản mới.
+    const canBootstrap = HAS_ADMIN_LIST ? isAdminName(name) : !hostOnly(req);
     if (!canBootstrap || !(setup || (await countMembers(db)) === 0)) {
       return deny(reply, 403, "Tài khoản chưa có trên trạm chủ. Nhờ trạm chủ thêm tên bạn vào nhóm", "unknown_member");
     }
@@ -707,7 +725,13 @@ app.post<{ Body: AuthLogin }>("/api/auth/login", async (req, reply) => {
 
 app.get("/api/auth/me", async (req): Promise<AuthMe> => {
   const s = sessions.get(req.authToken)!;
-  return { name: s.name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString(), perms: await effectivePerms(req, s.name) };
+  return {
+    name: s.name,
+    isHost: !hostOnly(req),
+    isSuperAdmin: isSuperAdminName(s.name),
+    createdAt: s.createdAt.toISOString(),
+    perms: await effectivePerms(req, s.name),
+  };
 });
 
 app.post("/api/auth/logout", async (req) => {
@@ -1812,11 +1836,9 @@ app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) =
     return { ok: true };
   }
   if (!sameUser(m.sender, me)) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
-  const proj = await getProjectById(db, m.projectId);
   await deleteMessage(db, m.id);
   changed();
-  if (proj?.members.length) sendTo(proj.members, { type: "chat.deleted", id: m.id, projectId: m.projectId });
-  else broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
+  broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
   return { ok: true };
 });
 
@@ -1853,8 +1875,7 @@ async function messageChanged(t: Extract<MsgTarget, { ok: true }>, id: number) {
     return message;
   }
   const message = (await getMessage(db, id))!;
-  if (t.members.length) sendTo(t.members, { type: "chat.updated", message });
-  else broadcast({ type: "chat.updated", message });
+  broadcast({ type: "chat.updated", message });
   return message;
 }
 
@@ -1976,6 +1997,9 @@ app.delete<{ Params: { name: string } }>("/api/members/:name", async (req, reply
   const target = found.name;
   if (sameUser(target, rawUserOf(req))) {
     return reply.code(400).send({ error: "Không thể tự xóa chính mình" });
+  }
+  if (isSuperAdminName(target)) {
+    return reply.code(400).send({ error: "Không thể xóa tài khoản toàn quyền của máy chủ" });
   }
   const { deleted, affectedConversationIds } = await deleteMember(db, target);
   if (!deleted) return reply.code(404).send({ error: "Không thấy thành viên này" });
@@ -2418,6 +2442,7 @@ const gitHandler = async (req: FastifyRequest, reply: FastifyReply) => {
   if (!basicUser) {
     return reply.code(401).header("www-authenticate", 'Basic realm="CoreDesk git: ten thanh vien + PIN"').send("Cần tên thành viên và PIN");
   }
+  req.authUser = basicUser;
   const m = GIT_URL.exec(decodeURIComponent((req.raw.url ?? "").split("?")[0]));
   const row = m ? await findRepoRow(db, m[1], m[2]) : null;
   if (!m || !row) return reply.code(404).send("Không có repo này");

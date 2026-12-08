@@ -197,7 +197,13 @@ function AppSession({
             setMySession(session);
             setAuthState({
               state: "ready",
-              session: { name: session.name, isHost: session.isHost, createdAt: session.createdAt, perms: session.perms },
+              session: {
+                name: session.name,
+                isHost: session.isHost,
+                isSuperAdmin: session.isSuperAdmin,
+                createdAt: session.createdAt,
+                perms: session.perms,
+              },
             });
           }}
           onSwitchMachine={onReset}
@@ -210,6 +216,7 @@ function AppSession({
     <Shell
       cfg={cfg}
       sessionIsHost={authState.session.isHost}
+      sessionIsSuperAdmin={Boolean(authState.session.isSuperAdmin)}
       hostInfo={hostInfo}
       hostErr={hostErr}
       setHostErr={setHostErr}
@@ -295,6 +302,7 @@ function Setup({ onDone }: { onDone: (c: MachineConfig) => void }) {
 function Shell({
   cfg,
   sessionIsHost,
+  sessionIsSuperAdmin,
   hostInfo,
   hostErr,
   setHostErr,
@@ -305,6 +313,7 @@ function Shell({
 }: {
   cfg: MachineConfig;
   sessionIsHost: boolean;
+  sessionIsSuperAdmin: boolean;
   hostInfo: HostInfo | null;
   hostErr: string | null;
   setHostErr: (e: string | null) => void;
@@ -315,6 +324,7 @@ function Shell({
 }) {
   const isLocalHost = cfg.role === "host";
   const isAdmin = isLocalHost || sessionIsHost;
+  const isSuperAdmin = sessionIsSuperAdmin;
   const base = useMemo(() => baseUrl(cfg), [cfg]);
   const [link, setLink] = useState<LinkState>("connecting");
   const [online, setOnline] = useState(0);
@@ -1377,9 +1387,11 @@ function Shell({
         method: "PATCH",
         body: { add, remove },
       });
-      const stillIn = updated.members.length === 0
-        ? isAdmin
-        : updated.members.some((n) => n.trim().toLowerCase() === meName.trim().toLowerCase());
+      const stillIn = isSuperAdmin || (
+        updated.members.length === 0
+          ? isAdmin
+          : updated.members.some((n) => n.trim().toLowerCase() === meName.trim().toLowerCase())
+      );
       if (stillIn) {
         setProjects((l) => upsert(l, updated));
       } else {
@@ -2068,7 +2080,7 @@ function Shell({
           </div>
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
-            <div className="grow ell">{cfg.userName} <span className="lv">· {isLocalHost ? "Trạm chủ" : isAdmin ? "Quản trị" : "Thành viên"}</span></div>
+            <div className="grow ell">{cfg.userName} <span className="lv">· {isSuperAdmin ? "Toàn quyền" : isLocalHost ? "Trạm chủ" : isAdmin ? "Quản trị" : "Thành viên"}</span></div>
             <button className="xbtn" title="Đăng xuất / Khóa PIN" aria-label="Đăng xuất" onClick={() => void onLogout()}>
               <IconLogOut size={14} />
             </button>
