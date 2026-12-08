@@ -45,15 +45,16 @@ import { SettingsPanel, type SettingsTab } from "./views/SettingsPanel";
 import { ImportKanbanModal } from "./views/ImportKanbanModal";
 import { DailyTasksView, localTodayYmd } from "./views/DailyTasksView";
 import { MyTasksView } from "./views/MyTasksView";
+import { ProjectMembersView } from "./views/ProjectMembersView";
 import { PinGate, type AuthCheckState } from "./views/PinGate";
 import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
-type View = "today" | "my" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity";
-const VIEWS: Exclude<View, "today" | "my">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity"];
+type View = "today" | "my" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity" | "members";
+const VIEWS: Exclude<View, "today" | "my">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity", "members"];
 const VIEW_LABEL: Record<View, string> = {
-  today: "Việc hôm nay", my: "Việc của tôi", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký",
+  today: "Việc hôm nay", my: "Việc của tôi", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký", members: "Thành viên",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   today: <IconCheck size={15} />,
@@ -69,6 +70,7 @@ const VIEW_ICON: Record<View, ReactNode> = {
   errors: <IconErrors size={15} />,
   report: <IconMail size={15} />,
   activity: <IconActivity size={15} />,
+  members: <IconUsers size={15} />,
 };
 
 /** Cập nhật danh sách theo id: có thì thay, chưa có thì thêm. */
@@ -195,7 +197,13 @@ function AppSession({
             setMySession(session);
             setAuthState({
               state: "ready",
-              session: { name: session.name, isHost: session.isHost, createdAt: session.createdAt, perms: session.perms },
+              session: {
+                name: session.name,
+                isHost: session.isHost,
+                isSuperAdmin: session.isSuperAdmin,
+                createdAt: session.createdAt,
+                perms: session.perms,
+              },
             });
           }}
           onSwitchMachine={onReset}
@@ -208,6 +216,7 @@ function AppSession({
     <Shell
       cfg={cfg}
       sessionIsHost={authState.session.isHost}
+      sessionIsSuperAdmin={Boolean(authState.session.isSuperAdmin)}
       hostInfo={hostInfo}
       hostErr={hostErr}
       setHostErr={setHostErr}
@@ -293,6 +302,7 @@ function Setup({ onDone }: { onDone: (c: MachineConfig) => void }) {
 function Shell({
   cfg,
   sessionIsHost,
+  sessionIsSuperAdmin,
   hostInfo,
   hostErr,
   setHostErr,
@@ -303,6 +313,7 @@ function Shell({
 }: {
   cfg: MachineConfig;
   sessionIsHost: boolean;
+  sessionIsSuperAdmin: boolean;
   hostInfo: HostInfo | null;
   hostErr: string | null;
   setHostErr: (e: string | null) => void;
@@ -313,6 +324,7 @@ function Shell({
 }) {
   const isLocalHost = cfg.role === "host";
   const isAdmin = isLocalHost || sessionIsHost;
+  const isSuperAdmin = sessionIsSuperAdmin;
   const base = useMemo(() => baseUrl(cfg), [cfg]);
   const [link, setLink] = useState<LinkState>("connecting");
   const [online, setOnline] = useState(0);
@@ -1368,6 +1380,41 @@ function Shell({
       flash(`Không ghim được tin: ${(e as Error).message}`);
     }
   };
+  const patchProjectMembers = async (projectKey: string, add: string[], remove: string[]): Promise<boolean> => {
+    if (!canEdit()) return false;
+    try {
+      const updated = await api<Project>(base, `/api/projects/${encodeURIComponent(projectKey)}/members`, {
+        method: "PATCH",
+        body: { add, remove },
+      });
+      const stillIn = isSuperAdmin || (
+        updated.members.length === 0
+          ? isAdmin
+          : updated.members.some((n) => n.trim().toLowerCase() === meName.trim().toLowerCase())
+      );
+      if (stillIn) {
+        setProjects((l) => upsert(l, updated));
+      } else {
+        setProjects((l) => {
+          const rest = l.filter((x) => x.id !== updated.id);
+          if (active === updated.key) setActive(rest[0]?.key ?? null);
+          return rest;
+        });
+      }
+      if (add.length) void loadMembers();
+      flash(
+        add.length
+          ? `Đã thêm ${add.join(", ")} vào dự án ${projectKey}`
+          : `Đã gỡ ${remove.join(", ")} khỏi dự án ${projectKey}`,
+        true,
+      );
+      return true;
+    } catch (e) {
+      flash((e as Error).message);
+      return false;
+    }
+  };
+
   const addMember = async (name: string): Promise<string | null> => {
     if (!canEdit()) return "Đang mất kết nối trạm chủ";
     try {
@@ -1885,6 +1932,7 @@ function Shell({
                         {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
                         {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
                         {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
+                        {v === "members" && <span className="r">{p.members.length}</span>}
                       </div>
                     );
                   })}
@@ -2032,7 +2080,7 @@ function Shell({
           </div>
           <div className="me">
             <span className="av" style={avatarStyle(cfg.userName)}>{initials(cfg.userName)}</span>
-            <div className="grow ell">{cfg.userName} <span className="lv">· {isLocalHost ? "Trạm chủ" : isAdmin ? "Quản trị" : "Thành viên"}</span></div>
+            <div className="grow ell">{cfg.userName} <span className="lv">· {isSuperAdmin ? "Toàn quyền" : isLocalHost ? "Trạm chủ" : isAdmin ? "Quản trị" : "Thành viên"}</span></div>
             <button className="xbtn" title="Đăng xuất / Khóa PIN" aria-label="Đăng xuất" onClick={() => void onLogout()}>
               <IconLogOut size={14} />
             </button>
@@ -2161,6 +2209,16 @@ function Shell({
               />
             )
             : view === "activity" ? <ActivityView project={project} activity={activity} />
+            : view === "members" ? (
+              <ProjectMembersView
+                project={project}
+                allMembers={members}
+                onlineUsers={onlineUsers}
+                me={meName}
+                isHost={isAdmin}
+                onPatchMembers={(add, remove) => patchProjectMembers(project.key, add, remove)}
+              />
+            )
             : <Board project={project} parentProject={parentProject} onOpenParent={() => {
                 if (!parentProject) return;
                 setActive(parentProject.key);

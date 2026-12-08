@@ -697,7 +697,8 @@ export interface AuthError { error: string; reason: AuthFailReason; triesLeft?: 
 export interface AuthSession {
   token: string;
   name: string;
-  isHost: boolean; // request đến từ chính máy trạm chủ
+  isHost: boolean; // request đến từ chính máy trạm chủ hoặc tài khoản quản trị
+  isSuperAdmin?: boolean; // tài khoản toàn quyền của máy chủ (thấy tất cả dự án + đủ mọi quyền)
   createdAt: string; // ISO
   perms: Permission[]; // quyền đang có; máy trạm chủ luôn đủ quyền
 }

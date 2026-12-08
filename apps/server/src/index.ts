@@ -281,7 +281,16 @@ const ADMIN_USERS = new Set(
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),
 );
-const isAdminName = (name?: string | null) => Boolean(name && ADMIN_USERS.has(name.trim().toLowerCase()));
+const SUPER_ADMIN_USERS = new Set(
+  (process.env.APP_SUPER_ADMIN_USERS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
+const HAS_ADMIN_LIST = ADMIN_USERS.size > 0 || SUPER_ADMIN_USERS.size > 0;
+const isSuperAdminName = (name?: string | null) => Boolean(name && SUPER_ADMIN_USERS.has(name.trim().toLowerCase()));
+const isAdminName = (name?: string | null) =>
+  Boolean(name && (ADMIN_USERS.has(name.trim().toLowerCase()) || SUPER_ADMIN_USERS.has(name.trim().toLowerCase())));
 const projectAccess = new Map<number, { key: string; members: string[] }>();
 const refreshProjectAccess = async () => {
   const list = await listProjects(db);
@@ -289,11 +298,18 @@ const refreshProjectAccess = async () => {
   for (const p of list) projectAccess.set(p.id, { key: p.key, members: p.members });
 };
 await refreshProjectAccess();
+const canSeeMembers = (members: string[], user: string, isHost = false) => {
+  if (!user) return false;
+  // Tài khoản toàn quyền của máy chủ (APP_SUPER_ADMIN_USERS): luôn thấy tất cả dự án.
+  if (isSuperAdminName(user)) return true;
+  // Dự án đã có danh sách thành viên: chỉ những người tham gia mới thấy (kể cả quản trị viên thường).
+  if (members.length > 0) return hasUser(members, user);
+  // Dự án cũ chưa phân công thành viên (members = []): chỉ quản trị/trạm chủ thấy để mở tab Thành viên gán người.
+  return isHost || isAdminName(user);
+};
 const canSee = (projectId: number, user: string, isHost = false) => {
   const p = projectAccess.get(projectId);
-  if (!p || !user) return false;
-  if (isHost || isAdminName(user)) return true;
-  return hasUser(p.members, user);
+  return !!p && canSeeMembers(p.members, user, isHost);
 };
 const projectIdOfKey = (key: string) => {
   for (const [id, p] of projectAccess) if (p.key === key) return id;
@@ -326,9 +342,9 @@ const broadcast = (ev: ServerEvent) => {
     const before = projectAccess.get(p.id);
     projectAccess.set(p.id, { key: p.key, members: p.members });
     sendWhere(ev, (u, ws) => canSee(p.id, u, clientHost.has(ws)));
-    // Người vừa bị bỏ khỏi dự án: báo như dự án đã xóa để app gỡ dự án khỏi danh sách.
+    // Người vừa bị bỏ khỏi dự án (kể cả quản trị viên): báo project.deleted để app gỡ ngay khỏi thanh bên.
     if (before) {
-      const sawBefore = (u: string, ws: WebSocket) => clientHost.has(ws) || isAdminName(u) || hasUser(before.members, u);
+      const sawBefore = (u: string, ws: WebSocket) => canSeeMembers(before.members, u, clientHost.has(ws));
       sendWhere({ type: "project.deleted", id: p.id, key: p.key }, (u, ws) => sawBefore(u, ws) && !canSee(p.id, u, clientHost.has(ws)));
     }
     return;
@@ -390,7 +406,7 @@ const LOCAL_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const hostOnly = (req: FastifyRequest): string | null => {
   const o = req.headers.origin;
   if (o && !APP_ORIGIN.test(o)) return "Nguồn gọi không hợp lệ";
-  if (ADMIN_USERS.size > 0) {
+  if (HAS_ADMIN_LIST) {
     return isAdminName(req.authUser) ? null : "Chỉ quản trị viên mới thực hiện được";
   }
   if (LOCAL_IPS.has(req.ip)) return null;
@@ -502,7 +518,7 @@ app.addHook("onRequest", async (req, reply) => {
 const rawUserOf = (req: FastifyRequest) => req.authUser ?? "";
 const actorOf = (req: FastifyRequest) => rawUserOf(req) || "Không rõ";
 const canAccessProjectChat = (proj: { members: string[] }, user: string, isHost = false) =>
-  isHost || isAdminName(user) || (!!user && hasUser(proj.members, user));
+  canSeeMembers(proj.members, user, isHost);
 const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...infer R] ? R : never) => {
   const activity = await addActivity(db, ...args);
   broadcast({ type: "activity.added", activity });
@@ -553,7 +569,7 @@ app.get<{ Querystring: { token?: string } }>("/ws", { websocket: true }, (socket
   clients.add(socket);
   clientUser.set(socket, user);
   clientToken.set(socket, s.token);
-  const isHostSocket = ADMIN_USERS.size > 0 ? isAdminName(user) : !hostOnly(req);
+  const isHostSocket = HAS_ADMIN_LIST ? isAdminName(user) : !hostOnly(req);
   if (isHostSocket) clientHost.add(socket);
   send(socket, { type: "hello", online: clients.size, backup: backup.info, users: [...onlineUsers()].sort() });
   send(socket, { type: "google", google: google.status });
@@ -646,8 +662,15 @@ const BAD_PIN = `PIN gồm ${PIN_MIN}–${PIN_MAX} chữ số`;
 const startSession = async (req: FastifyRequest, name: string): Promise<AuthSession> => {
   const s = await sessions.create(name);
   void seenMember(db, name).catch(() => {});
-  const admin = ADMIN_USERS.size > 0 ? isAdminName(name) : !hostOnly(req);
-  return { token: s.token, name, isHost: admin, createdAt: s.createdAt.toISOString(), perms: admin ? ALL_PERMS : await memberPerms(db, name) };
+  const admin = HAS_ADMIN_LIST ? isAdminName(name) : !hostOnly(req);
+  return {
+    token: s.token,
+    name,
+    isHost: admin,
+    isSuperAdmin: isSuperAdminName(name),
+    createdAt: s.createdAt.toISOString(),
+    perms: admin ? ALL_PERMS : await memberPerms(db, name),
+  };
 };
 const memberChanged = async (name: string, type: "member.added" | "member.updated") => {
   changed();
@@ -675,8 +698,8 @@ app.post<{ Body: AuthLogin }>("/api/auth/login", async (req, reply) => {
   if (wait) return lockedReply(reply, wait);
   const member = await findMemberAuth(db, name);
   if (!member) {
-    // Chỉ quản trị (khi đặt APP_ADMIN_USERS) hoặc máy trạm chủ được tự tạo tài khoản mới.
-    const canBootstrap = ADMIN_USERS.size > 0 ? isAdminName(name) : !hostOnly(req);
+    // Chỉ quản trị (khi đặt APP_ADMIN_USERS/APP_SUPER_ADMIN_USERS) hoặc máy trạm chủ được tự tạo tài khoản mới.
+    const canBootstrap = HAS_ADMIN_LIST ? isAdminName(name) : !hostOnly(req);
     if (!canBootstrap || !(setup || (await countMembers(db)) === 0)) {
       return deny(reply, 403, "Tài khoản chưa có trên trạm chủ. Nhờ trạm chủ thêm tên bạn vào nhóm", "unknown_member");
     }
@@ -702,7 +725,13 @@ app.post<{ Body: AuthLogin }>("/api/auth/login", async (req, reply) => {
 
 app.get("/api/auth/me", async (req): Promise<AuthMe> => {
   const s = sessions.get(req.authToken)!;
-  return { name: s.name, isHost: !hostOnly(req), createdAt: s.createdAt.toISOString(), perms: await effectivePerms(req, s.name) };
+  return {
+    name: s.name,
+    isHost: !hostOnly(req),
+    isSuperAdmin: isSuperAdminName(s.name),
+    createdAt: s.createdAt.toISOString(),
+    perms: await effectivePerms(req, s.name),
+  };
 });
 
 app.post("/api/auth/logout", async (req) => {
@@ -730,6 +759,11 @@ app.post<{ Body: PinChange }>("/api/auth/pin", async (req, reply) => {
 });
 
 app.get("/api/projects", async (req) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req), isHostReq(req))));
+app.get("/api/admin/projects", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return reply.code(403).send({ error: blocked });
+  return listProjects(db);
+});
 
 const cleanMemberList = (raw: unknown): string[] => {
   if (!Array.isArray(raw)) return [];
@@ -1755,8 +1789,7 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
   const message = await addMessage(db, proj.id, me, body, replyToId, attachments);
   changed();
   broadcast({ type: "chat.added", message });
-  const admins = (await memberNames()).filter((n) => isAdminName(n));
-  const pool = [...new Set([...proj.members, ...admins])];
+  const pool = proj.members.length > 0 ? proj.members : (await memberNames()).filter((n) => isAdminName(n));
   const mentioned = body ? findMentions(body, pool) : [];
   const preview = chatSnippet(body, attachments);
   const link = { projectKey: proj.key, messageId: message.id, view: "chat" as const };
@@ -1803,11 +1836,9 @@ app.delete<{ Params: { id: string } }>("/api/messages/:id", async (req, reply) =
     return { ok: true };
   }
   if (!sameUser(m.sender, me)) return reply.code(403).send({ error: "Chỉ xóa được tin của mình" });
-  const proj = await getProjectById(db, m.projectId);
   await deleteMessage(db, m.id);
   changed();
-  if (proj?.members.length) sendTo(proj.members, { type: "chat.deleted", id: m.id, projectId: m.projectId });
-  else broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
+  broadcast({ type: "chat.deleted", id: m.id, projectId: m.projectId });
   return { ok: true };
 });
 
@@ -1844,8 +1875,7 @@ async function messageChanged(t: Extract<MsgTarget, { ok: true }>, id: number) {
     return message;
   }
   const message = (await getMessage(db, id))!;
-  if (t.members.length) sendTo(t.members, { type: "chat.updated", message });
-  else broadcast({ type: "chat.updated", message });
+  broadcast({ type: "chat.updated", message });
   return message;
 }
 
@@ -1967,6 +1997,9 @@ app.delete<{ Params: { name: string } }>("/api/members/:name", async (req, reply
   const target = found.name;
   if (sameUser(target, rawUserOf(req))) {
     return reply.code(400).send({ error: "Không thể tự xóa chính mình" });
+  }
+  if (isSuperAdminName(target)) {
+    return reply.code(400).send({ error: "Không thể xóa tài khoản toàn quyền của máy chủ" });
   }
   const { deleted, affectedConversationIds } = await deleteMember(db, target);
   if (!deleted) return reply.code(404).send({ error: "Không thấy thành viên này" });
@@ -2409,6 +2442,7 @@ const gitHandler = async (req: FastifyRequest, reply: FastifyReply) => {
   if (!basicUser) {
     return reply.code(401).header("www-authenticate", 'Basic realm="CoreDesk git: ten thanh vien + PIN"').send("Cần tên thành viên và PIN");
   }
+  req.authUser = basicUser;
   const m = GIT_URL.exec(decodeURIComponent((req.raw.url ?? "").split("?")[0]));
   const row = m ? await findRepoRow(db, m[1], m[2]) : null;
   if (!m || !row) return reply.code(404).send("Không có repo này");
@@ -2526,8 +2560,9 @@ async function meetingRecipients(projectId: number, attendees: string, createdBy
   const explicit = attendees.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
   if (explicit.length > 0) return meetingPeople({ attendees, created_by: createdBy });
   const projMembers = projectAccess.get(projectId)?.members ?? [];
+  if (projMembers.length > 0) return [...new Set([...projMembers, createdBy].filter(Boolean))];
   const admins = (await memberNames()).filter((n) => isAdminName(n));
-  return [...new Set([...projMembers, ...admins, createdBy].filter(Boolean))];
+  return [...new Set([...admins, createdBy].filter(Boolean))];
 }
 async function remindMeetings() {
   try {
