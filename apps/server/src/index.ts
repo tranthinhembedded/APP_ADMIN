@@ -289,11 +289,16 @@ const refreshProjectAccess = async () => {
   for (const p of list) projectAccess.set(p.id, { key: p.key, members: p.members });
 };
 await refreshProjectAccess();
+const canSeeMembers = (members: string[], user: string, isHost = false) => {
+  if (!user) return false;
+  // Dự án đã có danh sách thành viên: chỉ những người tham gia mới thấy (kể cả quản trị viên).
+  if (members.length > 0) return hasUser(members, user);
+  // Dự án cũ chưa phân công thành viên (members = []): chỉ quản trị/trạm chủ thấy để mở tab Thành viên gán người.
+  return isHost || isAdminName(user);
+};
 const canSee = (projectId: number, user: string, isHost = false) => {
   const p = projectAccess.get(projectId);
-  if (!p || !user) return false;
-  if (isHost || isAdminName(user)) return true;
-  return hasUser(p.members, user);
+  return !!p && canSeeMembers(p.members, user, isHost);
 };
 const projectIdOfKey = (key: string) => {
   for (const [id, p] of projectAccess) if (p.key === key) return id;
@@ -326,9 +331,9 @@ const broadcast = (ev: ServerEvent) => {
     const before = projectAccess.get(p.id);
     projectAccess.set(p.id, { key: p.key, members: p.members });
     sendWhere(ev, (u, ws) => canSee(p.id, u, clientHost.has(ws)));
-    // Người vừa bị bỏ khỏi dự án: báo như dự án đã xóa để app gỡ dự án khỏi danh sách.
+    // Người vừa bị bỏ khỏi dự án (kể cả quản trị viên): báo project.deleted để app gỡ ngay khỏi thanh bên.
     if (before) {
-      const sawBefore = (u: string, ws: WebSocket) => clientHost.has(ws) || isAdminName(u) || hasUser(before.members, u);
+      const sawBefore = (u: string, ws: WebSocket) => canSeeMembers(before.members, u, clientHost.has(ws));
       sendWhere({ type: "project.deleted", id: p.id, key: p.key }, (u, ws) => sawBefore(u, ws) && !canSee(p.id, u, clientHost.has(ws)));
     }
     return;
@@ -502,7 +507,7 @@ app.addHook("onRequest", async (req, reply) => {
 const rawUserOf = (req: FastifyRequest) => req.authUser ?? "";
 const actorOf = (req: FastifyRequest) => rawUserOf(req) || "Không rõ";
 const canAccessProjectChat = (proj: { members: string[] }, user: string, isHost = false) =>
-  isHost || isAdminName(user) || (!!user && hasUser(proj.members, user));
+  canSeeMembers(proj.members, user, isHost);
 const log = async (...args: Parameters<typeof addActivity> extends [unknown, ...infer R] ? R : never) => {
   const activity = await addActivity(db, ...args);
   broadcast({ type: "activity.added", activity });
@@ -730,6 +735,11 @@ app.post<{ Body: PinChange }>("/api/auth/pin", async (req, reply) => {
 });
 
 app.get("/api/projects", async (req) => (await listProjects(db)).filter((p) => canSee(p.id, rawUserOf(req), isHostReq(req))));
+app.get("/api/admin/projects", async (req, reply) => {
+  const blocked = hostOnly(req);
+  if (blocked) return reply.code(403).send({ error: blocked });
+  return listProjects(db);
+});
 
 const cleanMemberList = (raw: unknown): string[] => {
   if (!Array.isArray(raw)) return [];
@@ -1755,8 +1765,7 @@ app.post<{ Params: { key: string }; Body: NewChatMessage }>("/api/projects/:key/
   const message = await addMessage(db, proj.id, me, body, replyToId, attachments);
   changed();
   broadcast({ type: "chat.added", message });
-  const admins = (await memberNames()).filter((n) => isAdminName(n));
-  const pool = [...new Set([...proj.members, ...admins])];
+  const pool = proj.members.length > 0 ? proj.members : (await memberNames()).filter((n) => isAdminName(n));
   const mentioned = body ? findMentions(body, pool) : [];
   const preview = chatSnippet(body, attachments);
   const link = { projectKey: proj.key, messageId: message.id, view: "chat" as const };
@@ -2526,8 +2535,9 @@ async function meetingRecipients(projectId: number, attendees: string, createdBy
   const explicit = attendees.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
   if (explicit.length > 0) return meetingPeople({ attendees, created_by: createdBy });
   const projMembers = projectAccess.get(projectId)?.members ?? [];
+  if (projMembers.length > 0) return [...new Set([...projMembers, createdBy].filter(Boolean))];
   const admins = (await memberNames()).filter((n) => isAdminName(n));
-  return [...new Set([...projMembers, ...admins, createdBy].filter(Boolean))];
+  return [...new Set([...admins, createdBy].filter(Boolean))];
 }
 async function remindMeetings() {
   try {

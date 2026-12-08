@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_PERMS, PERMISSIONS, PERM_PRESETS, PIN_MAX, PIN_MIN, type Permission, type AppUpdateInfo, type GmailAccount, type GoogleClientConfig, type GoogleStatus, type Member } from "@app/shared";
+import { DEFAULT_PERMS, PERMISSIONS, PERM_PRESETS, PIN_MAX, PIN_MIN, type Permission, type AppUpdateInfo, type GmailAccount, type GoogleClientConfig, type GoogleStatus, type Member, type Project } from "@app/shared";
 import type { AccountRow } from "../accounts";
-import { auth, broadcastUpdateNotice, useCan, getAutostart, inTauri, members as membersApi, setAutostart, uploadUpdatePackage } from "../api";
+import { api, auth, broadcastUpdateNotice, useCan, getAutostart, inTauri, members as membersApi, setAutostart, uploadUpdatePackage } from "../api";
 import { IconClose, IconKey, IconLock, IconLogOut, IconPlus, IconSettings, IconUpload } from "../icons";
 import { avatarStyle, initials } from "../ui";
 import { AccountsView } from "./AccountsView";
@@ -123,6 +123,8 @@ export function SettingsPanel({
   const [addPreset, setAddPreset] = useState<string>("engineer");
   const [permFor, setPermFor] = useState<string | null>(null); // đang tích quyền cho ai
   const [permDraft, setPermDraft] = useState<Permission[]>([]);
+  const [allServerProjects, setAllServerProjects] = useState<Project[]>([]);
+  const [projBusyKey, setProjBusyKey] = useState<string | null>(null);
   const can = useCan();
   const fileInpRef = useRef<HTMLInputElement | null>(null);
   const onOpenAccountsRef = useRef(onOpenAccounts);
@@ -153,7 +155,26 @@ export function SettingsPanel({
     if (open && tab === "accounts") {
       onOpenAccountsRef.current();
     }
-  }, [open, tab]);
+    if (open && tab === "security" && isHost && online) {
+      void api<Project[]>(base, "/api/admin/projects").then(setAllServerProjects).catch(() => {});
+    }
+  }, [open, tab, isHost, online, base]);
+
+  const toggleJoinProject = async (p: Project, join: boolean) => {
+    setProjBusyKey(p.key);
+    try {
+      const updated = await api<Project>(base, `/api/projects/${encodeURIComponent(p.key)}/members`, {
+        method: "PATCH",
+        body: join ? { add: [meName] } : { remove: [meName] },
+      });
+      setAllServerProjects((xs) => xs.map((x) => (x.id === updated.id ? updated : x)));
+      onOk(join ? `Đã tham gia dự án ${p.key}` : `Đã rời dự án ${p.key} (ẩn khỏi thanh bên)`);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setProjBusyKey(null);
+    }
+  };
 
   if (!open) return null;
 
@@ -850,6 +871,47 @@ export function SettingsPanel({
                               </div>
                             </div>
                           )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {isHost && allServerProjects.length > 0 && (
+                  <div className="set-card pin-sec-card">
+                    <div className="set-row">
+                      <div className="set-lbl">
+                        <span>Tất cả dự án trên máy chủ ({allServerProjects.length})</span>
+                        <span className="set-sub">Bạn chỉ thấy dự án mình tham gia ở thanh bên. Quản trị có thể tham gia lại hoặc rời dự án bất kỳ tại đây.</span>
+                      </div>
+                    </div>
+                    <div className="pin-mem-list">
+                      {allServerProjects.map((p) => {
+                        const joined = p.members.some((n) => n.trim().toLowerCase() === meName.trim().toLowerCase());
+                        const busy = projBusyKey === p.key;
+                        return (
+                          <div key={p.id} className="pin-mem-row">
+                            <div className="pin-mem-info">
+                              <div className="pin-mem-name">
+                                <b>{p.name}</b>
+                                <span className="key sm">{p.key}</span>
+                                <span className={`pin-badge ${joined ? "ok" : ""}`}>
+                                  {joined ? "Đang tham gia" : p.members.length === 0 ? "Chưa phân công" : "Không tham gia"}
+                                </span>
+                              </div>
+                              <div className="set-sub">
+                                Thành viên: {p.members.length > 0 ? p.members.join(", ") : "chưa có ai"}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className={joined ? "btn2 chat-xsbtn" : "btnp chat-xsbtn"}
+                              disabled={busy || !online}
+                              onClick={() => void toggleJoinProject(p, !joined)}
+                            >
+                              {busy ? "…" : joined ? "Rời dự án" : "+ Tham gia"}
+                            </button>
                           </div>
                         );
                       })}
