@@ -406,10 +406,11 @@ async fn install_update(
                 .creation_flags(flags)
                 .spawn()
         };
-        // CREATE_NO_WINDOW | DETACHED_PROCESS để script sống tiếp sau khi app thoát; thêm CREATE_BREAKAWAY_FROM_JOB
-        // để không bị tắt theo khi app nằm trong job object. Job không cho tách ra thì chạy không có cờ đó.
-        apply(0x0800_0000 | 0x0000_0008 | 0x0100_0000)
-            .or_else(|_| apply(0x0800_0000 | 0x0000_0008))
+        // CREATE_NO_WINDOW: tiến trình con trên Windows vẫn sống sau khi app thoát. Không dùng DETACHED_PROCESS:
+        // powershell.exe chạy với cờ đó được tạo ra nhưng không chạy script (đo thật trên Windows 10, 15/12/2026).
+        // Thêm CREATE_BREAKAWAY_FROM_JOB; job không cho tách ra thì chạy không có cờ đó.
+        apply(0x0800_0000 | 0x0100_0000)
+            .or_else(|_| apply(0x0800_0000))
             .map_err(|e| format!("Không khởi chạy được trình cài đặt: {e}"))?;
         let _ = app.emit("update-progress", UpdateProgress { phase: "install", loaded: 0 });
 
