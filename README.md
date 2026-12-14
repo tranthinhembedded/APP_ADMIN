@@ -12,7 +12,7 @@ Phần mềm quản lý dự án cho team, chạy trên Windows và Linux, có b
 | `packages/shared` | Kiểu dữ liệu, danh sách quyền và sự kiện WebSocket dùng chung |
 | `docs/ui-sketch` | Phác thảo giao diện đã duyệt |
 
-Chạy demo 2 người qua Tailscale: [docs/HUONG_DAN_DEMO.md](docs/HUONG_DAN_DEMO.md). Quy trình cùng sửa code: [CONTRIBUTING.md](CONTRIBUTING.md). Kế hoạch mạng nội bộ + WireGuard: [docs/TRIEN_KHAI_SERVER.md](docs/TRIEN_KHAI_SERVER.md). Kết nối Google để tự tạo phòng Meet: [docs/HUONG_DAN_GOOGLE_MEET.md](docs/HUONG_DAN_GOOGLE_MEET.md).
+Cài app và đăng nhập cho thành viên: [docs/HUONG_DAN_DANG_NHAP.md](docs/HUONG_DAN_DANG_NHAP.md). Chạy demo 2 người qua Tailscale: [docs/HUONG_DAN_DEMO.md](docs/HUONG_DAN_DEMO.md). Quy trình cùng sửa code: [CONTRIBUTING.md](CONTRIBUTING.md). Kế hoạch mạng nội bộ + WireGuard: [docs/TRIEN_KHAI_SERVER.md](docs/TRIEN_KHAI_SERVER.md). Kết nối Google để tự tạo phòng Meet: [docs/HUONG_DAN_GOOGLE_MEET.md](docs/HUONG_DAN_GOOGLE_MEET.md).
 
 ## Hai cách chạy server
 
