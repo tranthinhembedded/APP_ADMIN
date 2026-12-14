@@ -375,7 +375,8 @@ async fn install_update(
             "  Start-Sleep -Milliseconds 500\r\n",
             "}\r\n",
             // /P: hiện cửa sổ tiến trình cài, không hỏi gì; /R: cài xong bộ cài tự mở lại app; /UPDATE: giữ lối tắt cũ.
-            "Start-Process -FilePath $env:UPD_EXE -ArgumentList '/P','/R','/UPDATE' -Wait\r\n",
+            // Chờ riêng bộ cài: -Wait của PowerShell 5.1 chờ cả app mà bộ cài vừa mở lại nên sẽ treo tới khi app đóng.
+            "(Start-Process -FilePath $env:UPD_EXE -ArgumentList '/P','/R','/UPDATE' -PassThru).WaitForExit()\r\n",
             "Remove-Item -LiteralPath $env:UPD_EXE -Force -ErrorAction SilentlyContinue\r\n",
             "Start-Sleep -Seconds 3\r\n",
             "$name = [System.IO.Path]::GetFileNameWithoutExtension($env:UPD_APP)\r\n",
