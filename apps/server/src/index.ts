@@ -2,7 +2,7 @@ import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, existsSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,7 +84,27 @@ const FILES_DIR = resolve(process.env.APP_FILES_DIR?.trim()
 const REPOS_DIR = resolve(process.env.APP_REPOS_DIR?.trim() || `${DATA_DIR.replace(/[\\/]+$/, "")}-repos`);
 const REPO_BACKUP_DIR = BACKUP_DIR ? join(resolve(BACKUP_DIR), "repos") : null;
 // Gói cài đặt bản mới do trạm chủ nạp lên để các máy thành viên (Windows + Linux) tự nhận tín hiệu cập nhật.
-const UPDATES_DIR = resolve(process.env.APP_UPDATES_DIR?.trim() || join(DATA_DIR, "updates"));
+// Nằm cạnh thư mục DB, không nằm trong: sao lưu gói nguyên thư mục DB, để bên trong thì bản nào cũng kèm ~200 MB bộ cài.
+const UPDATES_DIR = ((): string => {
+  const set = process.env.APP_UPDATES_DIR?.trim();
+  if (set) return resolve(set);
+  const dir = resolve(`${DATA_DIR.replace(/[\\/]+$/, "")}-updates`);
+  // Bản ≤ 0.12.6 để bộ cài trong <DATA_DIR>/updates: dời ra chỗ mới một lần.
+  const old = join(DATA_DIR, "updates");
+  if (!existsSync(old)) return dir;
+  if (existsSync(dir)) {
+    console.warn(`[update] Có cả ${old} lẫn ${dir}: dùng thư mục sau; thư mục trước vẫn bị gói vào bản sao lưu, nên xoá đi`);
+    return dir;
+  }
+  try {
+    renameSync(old, dir);
+    console.log(`[update] Đã dời bộ cài ${old} -> ${dir}`);
+    return dir;
+  } catch (e) {
+    console.error(`[update] Không dời được ${old}, tạm dùng chỗ cũ: ${(e as Error).message}`);
+    return old;
+  }
+})();
 const UPDATE_MANIFEST = join(UPDATES_DIR, "latest.json");
 const UPDATE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(exe|deb|AppImage)$/i;
 const UPDATE_VER_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
@@ -375,18 +395,33 @@ const kickTokens = (tokens: Iterable<string>, reason: string) => {
 const onlineUsers = () => new Set(clientUser.values());
 const presence = (): ServerEvent => ({ type: "presence", online: clients.size, users: [...onlineUsers()].sort() });
 
+// ---- hai server (chính + dự phòng): xem deploy/du-phong ----
+// Có file STANDBY_FILE = server đang chờ: chỉ trả /api/health và /api/replica/db, không nhắc lịch, không sao lưu.
+// Script đồng bộ tạo/xoá file này; server kiểm mỗi 2 s nên không cần khởi động lại.
+const STANDBY_FILE = resolve(process.env.APP_STANDBY_FILE?.trim() || `${DATA_DIR.replace(/[\\/]+$/, "")}-standby`);
+const PEER_ADDRESS = process.env.APP_PEER_ADDRESS?.trim() || null; // máy còn lại; app tự chuyển sang khi máy này mất
+const REPLICA_TOKEN = process.env.APP_REPLICA_TOKEN?.trim() || ""; // trống = tắt /api/replica/db
+const WS_STANDBY = 4503;
+let standby = existsSync(STANDBY_FILE);
+let lastChangeAt: string | null = null; // lần ghi dữ liệu gần nhất, để script biết có cần đồng bộ không
+const standbyTimer = setInterval(() => {
+  const now = existsSync(STANDBY_FILE);
+  if (now && !standby) for (const ws of clients) ws.close(WS_STANDBY, "standby");
+  standby = now;
+}, 2000);
+
 // ---- sao lưu: lúc mở, định kỳ nếu có thay đổi, và lúc tắt ----
 const backup = new Backup(db, BACKUP_DIR, BACKUP_KEEP, (b) => broadcast({ type: "backup", backup: b }));
 // Bảng trắng giữ hình trong RAM và ghi theo đợt: ghi hết trước mỗi lần sao lưu để bản sao lưu đủ nét mới nhất.
 const boards = new BoardStore(db, (msg) => app.log.error(msg));
-const runBackup = async (why: string) => { await boards.flush(); return backup.run(why); };
+const runBackup = async (why: string) => { if (standby) return; await boards.flush(); return backup.run(why); };
 // Sao lưu lúc mở app chặn server khoảng 0,4 s: hoãn 60 s để app tải dữ liệu lần đầu cho nhanh.
 // Tắt app trước lúc đó thì sao lưu ngay khi tắt.
 const STARTUP_BACKUP_DELAY_SEC = Number(process.env.APP_STARTUP_BACKUP_DELAY_SEC ?? 60);
 let startupBackupPending = true;
 const startupBackup = setTimeout(() => { startupBackupPending = false; void runBackup("khởi động"); }, STARTUP_BACKUP_DELAY_SEC * 1000);
 const backupTimer = setInterval(() => { if (backup.dirty) void runBackup("định kỳ"); }, BACKUP_EVERY_MIN * 60_000);
-const changed = () => { backup.dirty = true; };
+const changed = () => { backup.dirty = true; lastChangeAt = new Date().toISOString(); };
 
 // ---- Google: token nằm cạnh thư mục DB trên trạm chủ, ngoài bản sao lưu ----
 const GOOGLE_DIR = resolve(process.env.APP_GOOGLE_DIR?.trim() || googleDirFor(DATA_DIR));
@@ -414,7 +449,7 @@ const hostOnly = (req: FastifyRequest): string | null => {
 };
 
 // ---- kiểm đăng nhập và quyền dự án cho mọi API ----
-const PUBLIC_ROUTES = new Set(["/", "/m", "/m/", "/m/*", "/api/health", "/api/google/callback", "/api/update/latest", "/api/update/download", "/api/auth/login"]);
+const PUBLIC_ROUTES = new Set(["/", "/m", "/m/", "/m/*", "/api/health", "/api/replica/db", "/api/google/callback", "/api/update/latest", "/api/update/download", "/api/auth/login"]);
 const deny = (reply: FastifyReply, code: number, error: string, reason: AuthFailReason, extra: Partial<AuthError> = {}) =>
   reply.code(code).send({ ...extra, error, reason } satisfies AuthError);
 const tokenOf = (req: FastifyRequest) => {
@@ -502,6 +537,9 @@ async function projectOfRoute(req: FastifyRequest, route: string): Promise<numbe
 }
 app.addHook("onRequest", async (req, reply) => {
   const route = req.routeOptions.url;
+  if (standby && route !== "/api/health" && route !== "/api/replica/db" && req.method !== "OPTIONS") {
+    return reply.code(503).send({ error: "Server dự phòng đang chờ, máy chính vẫn chạy", reason: "standby" });
+  }
   // Bỏ qua: không khớp route (404), preflight CORS, route công khai, cổng git (Basic auth riêng), /ws (kiểm trong handler để đóng với mã 4401).
   if (!route || req.method === "OPTIONS" || PUBLIC_ROUTES.has(route) || route === "/ws" || route.startsWith("/git/")) return;
   const s = sessions.get(tokenOf(req));
@@ -652,7 +690,17 @@ async function onClientEvent(socket: WebSocket, user: string, raw: string) {
 const startedAt = new Date().toISOString();
 app.get("/api/health", async (): Promise<HealthInfo> => ({
   ok: true, version: VERSION, startedAt, db: "pglite", online: clients.size, backup: backup.info, filesDir: FILES_DIR, git: GIT_VERSION,
+  standby, peer: PEER_ADDRESS, lastChangeAt,
 }));
+// Máy còn lại kéo bản DB mới nhất (cùng định dạng bản sao lưu) để chạy dự phòng.
+app.get("/api/replica/db", async (req, reply) => {
+  const got = Buffer.from(String(req.headers["x-replica-token"] ?? ""));
+  const want = Buffer.from(REPLICA_TOKEN);
+  if (!REPLICA_TOKEN || got.length !== want.length || !timingSafeEqual(got, want)) return reply.code(403).send({ error: "Sai mã đồng bộ" });
+  await boards.flush();
+  const blob = await db.dumpDataDir("gzip");
+  return reply.type("application/gzip").send(Buffer.from(await blob.arrayBuffer()));
+});
 app.post("/api/backup", async () => { await runBackup("thủ công"); return backup.info; });
 
 // ---- đăng nhập PIN ----
@@ -2565,6 +2613,7 @@ async function meetingRecipients(projectId: number, attendees: string, createdBy
   return [...new Set([...admins, createdBy].filter(Boolean))];
 }
 async function remindMeetings() {
+  if (standby) return; // máy đang chờ không gửi nhắc, máy chính đã gửi
   try {
     for (const m of await takeDueMeetings(db)) {
       const where = m.mode === "in_person" ? (m.location ? ` · ${m.location}` : "") : ` · ${MEETING_MODE_LABEL.meet}`;
@@ -2827,6 +2876,7 @@ app.get<{ Params: { key: string }; Querystring: { limit?: string } }>("/api/proj
 
 // ---- nhắc việc sắp / đã trễ hạn (tối đa 1 lần/ngày/việc) ----
 async function checkOverdueIssues() {
+  if (standby) return;
   try {
     const today = localServerYmd();
     const rows = (await db.query<{ id: number; project_id: number; key: string; title: string; assignee: string | null; due_date: string }>(
@@ -2912,9 +2962,10 @@ async function shutdown(sig: string) {
   clearTimeout(overdueStartup);
   clearInterval(overdueTimer);
   clearInterval(updateScanTimer);
+  clearInterval(standbyTimer);
   await app.close();
   await boards.flush();
-  if (backup.dirty || startupBackupPending) await backup.run("tắt app");
+  if (!standby && (backup.dirty || startupBackupPending)) await backup.run("tắt app");
   await db.close();
   process.exit(0);
 }

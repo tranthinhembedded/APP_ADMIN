@@ -10,7 +10,7 @@ import {
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo, type TrashItem,
 } from "@app/shared";
 import {
-  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pickUpdatePackage, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, runtimePlatform, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
+  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, useServerBase, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pickUpdatePackage, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, runtimePlatform, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig, type RuntimePlatform,
   setMySession, can,
 } from "./api";
@@ -115,7 +115,7 @@ function AppSession({
   onUpdateCfg: (c: MachineConfig) => void;
   onReset: () => void;
 }) {
-  const base = useMemo(() => baseUrl(cfg), [cfg]);
+  const base = useServerBase(cfg);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [hostErr, setHostErr] = useState<string | null>(null);
   const [ip, setIp] = useState<string | null>(null);
@@ -155,8 +155,10 @@ function AppSession({
           }
           setMySession(me);
           setAuthState({ state: "ready", session: me });
-        } catch {
+        } catch (e) {
           if (cancelled) return;
+          // 503 = server vừa chuyển sang chờ: giữ phiên, đợi app chuyển sang máy kia.
+          if (e instanceof ApiError && e.status === 503) { timer = window.setTimeout(check, 2000); return; }
           setApiToken("");
           setAuthState({ state: "locked", reason: "" });
         }
@@ -325,7 +327,7 @@ function Shell({
   const isLocalHost = cfg.role === "host";
   const isAdmin = isLocalHost || sessionIsHost;
   const isSuperAdmin = sessionIsSuperAdmin;
-  const base = useMemo(() => baseUrl(cfg), [cfg]);
+  const base = useServerBase(cfg);
   const [link, setLink] = useState<LinkState>("connecting");
   const [online, setOnline] = useState(0);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -2241,7 +2243,9 @@ function Shell({
         <span><i className={`dot ${link === "online" ? "live" : ""}`} style={{ background: link === "online" ? "var(--good)" : link === "offline" ? "var(--bad)" : "var(--warn)" }} />
           {cfg.role === "host"
             ? `Trạm chủ: máy này${ip ? ` · LAN ${ip}` : ""}${tsIp ? ` · Tailscale ${tsIp}` : ""} · ${link === "online" ? "đang chạy" : "đang khởi động"}`
-            : `Trạm chủ: ${cfg.hostAddress} · ${link === "online" ? "đã kết nối" : "mất kết nối"}`}
+            : base !== baseUrl(cfg)
+              ? `Server chính ${cfg.hostAddress} mất · đang dùng máy dự phòng ${new URL(base).hostname} · ${link === "online" ? "đã kết nối" : "mất kết nối"}`
+              : `Trạm chủ: ${cfg.hostAddress} · ${link === "online" ? "đã kết nối" : "mất kết nối"}`}
         </span>
         {hostInfo && <span className="path" title={hostInfo.data_dir}>Dữ liệu: {hostInfo.data_dir}</span>}
         {backup && (

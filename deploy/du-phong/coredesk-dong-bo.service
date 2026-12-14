@@ -1,0 +1,8 @@
+[Unit]
+Description=CoreDesk: đồng bộ với máy chính, tự nhận việc khi máy chính mất
+
+[Service]
+Type=oneshot
+ExecStart=%h/coredesk/bin/dong-bo.sh
+StandardOutput=append:%h/coredesk/du-phong.log
+StandardError=append:%h/coredesk/du-phong.log

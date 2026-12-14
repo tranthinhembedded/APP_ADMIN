@@ -790,6 +790,10 @@ export interface HealthInfo {
   backup: BackupInfo;
   filesDir: string; // thư mục chứa file dự án trên trạm chủ
   git: string | null; // phiên bản Git trên trạm chủ, null = chưa cài (trang Mã nguồn không dùng được)
+  // Hai server (chính + dự phòng); server cũ không có các trường này.
+  standby?: boolean; // true = đang chờ, chưa nhận người dùng
+  peer?: string | null; // địa chỉ máy còn lại
+  lastChangeAt?: string | null; // lần ghi dữ liệu gần nhất từ lúc server chạy
 }
 
 /** Sự kiện server đẩy qua WebSocket. */
