@@ -84,7 +84,27 @@ const FILES_DIR = resolve(process.env.APP_FILES_DIR?.trim()
 const REPOS_DIR = resolve(process.env.APP_REPOS_DIR?.trim() || `${DATA_DIR.replace(/[\\/]+$/, "")}-repos`);
 const REPO_BACKUP_DIR = BACKUP_DIR ? join(resolve(BACKUP_DIR), "repos") : null;
 // Gói cài đặt bản mới do trạm chủ nạp lên để các máy thành viên (Windows + Linux) tự nhận tín hiệu cập nhật.
-const UPDATES_DIR = resolve(process.env.APP_UPDATES_DIR?.trim() || join(DATA_DIR, "updates"));
+// Nằm cạnh thư mục DB, không nằm trong: sao lưu gói nguyên thư mục DB, để bên trong thì bản nào cũng kèm ~200 MB bộ cài.
+const UPDATES_DIR = ((): string => {
+  const set = process.env.APP_UPDATES_DIR?.trim();
+  if (set) return resolve(set);
+  const dir = resolve(`${DATA_DIR.replace(/[\\/]+$/, "")}-updates`);
+  // Bản ≤ 0.12.6 để bộ cài trong <DATA_DIR>/updates: dời ra chỗ mới một lần.
+  const old = join(DATA_DIR, "updates");
+  if (!existsSync(old)) return dir;
+  if (existsSync(dir)) {
+    console.warn(`[update] Có cả ${old} lẫn ${dir}: dùng thư mục sau; thư mục trước vẫn bị gói vào bản sao lưu, nên xoá đi`);
+    return dir;
+  }
+  try {
+    renameSync(old, dir);
+    console.log(`[update] Đã dời bộ cài ${old} -> ${dir}`);
+    return dir;
+  } catch (e) {
+    console.error(`[update] Không dời được ${old}, tạm dùng chỗ cũ: ${(e as Error).message}`);
+    return old;
+  }
+})();
 const UPDATE_MANIFEST = join(UPDATES_DIR, "latest.json");
 const UPDATE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(exe|deb|AppImage)$/i;
 const UPDATE_VER_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
