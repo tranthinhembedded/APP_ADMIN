@@ -10,7 +10,7 @@ import {
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo, type TrashItem,
 } from "@app/shared";
 import {
-  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, useServerBase, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pickUpdatePackage, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, runtimePlatform, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
+  ApiError, DEFAULT_BACKUP_DIR, api, auth, baseUrl, code, useServerBase, connectEvents, daily, deleteErrorApi, editChatMessage, getApiToken, getLatestUpdate, hostServerExitCode, inTauri, installRemoteUpdate, onUpdateProgress, type UpdateProgress, issueComments, lanIp, listBoards, listMails, listMyIssues, listNotifications, onAuthLost, openExternal, osNotify, pickUpdatePackage, pinChatMessage, queryConvMessages, queryProjectMessages, readNotifications, runtimePlatform, setApiToken, tailscaleIp, trashApi, updateFileFolder, loadConfig, saveConfig, setApiUser, startHostServer,
   type HostInfo, type LinkState, type MachineConfig, type RuntimePlatform,
   setMySession, can,
 } from "./api";
@@ -22,7 +22,7 @@ import {
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
   IconActivity, IconBoard, IconCalendar, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconFilter, IconFlag, IconLaptop, IconList, IconLogOut, IconMail, IconMeetings,
-  IconPlus, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
+  IconPlus, IconRefresh, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
 import { IssueDetail } from "./views/IssueDetail";
@@ -473,6 +473,7 @@ function Shell({
   const lastNotifiedUpdRef = useRef<string>("");
   const [updateDismissedVer, setUpdateDismissedVer] = useState<string | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
+  const [updProgress, setUpdProgress] = useState<UpdateProgress | null>(null);
 
   // Việc hôm nay (Task list today – cá nhân theo từng ngày, tự reset khi qua 00:00)
   const [todayYmd, setTodayYmd] = useState<string>(localTodayYmd);
@@ -1770,26 +1771,26 @@ function Shell({
   const triggerRemoteUpdate = async () => {
     if (!remoteUpdate || updatingApp) return;
     setUpdatingApp(true);
-    flash(`Đang tải v${remoteUpdate.version} (${myUpdatePkg?.fileName ?? myPlatform}) từ trạm chủ và kiểm tra SHA-256…`, true);
+    setUpdProgress(null);
+    // Màn hình tiến trình (xem dưới) hiện tới khi app tự đóng để cài; cài xong bộ cài tự mở lại bản mới.
+    const off = await onUpdateProgress(setUpdProgress);
     try {
       await installRemoteUpdate(base, remoteUpdate, myPlatform);
-      if (inTauri) {
-        flash(
-          myPlatform === "deb"
-            ? "Đã tải gói .deb & mở trình cài đặt – nhập mật khẩu hệ thống để hoàn tất cập nhật."
-            : "Đã xác thực bộ cài – app sẽ tự đóng, cài đặt và mở lại sau vài giây…",
-          true,
-        );
-        if (myPlatform === "deb") setUpdatingApp(false);
-      } else {
+      if (!inTauri) {
         flash(`Đã tải bộ cài ${myUpdatePkg?.fileName ?? remoteUpdate.fileName}`, true);
         setUpdatingApp(false);
       }
     } catch (e) {
+      off();
+      setUpdProgress(null);
       flash(`Cập nhật thất bại: ${(e as Error).message}`);
       setUpdatingApp(false);
     }
   };
+  const updTotal = myUpdatePkg?.size ?? 0;
+  const updPct = updProgress?.phase === "install" ? 100
+    : updProgress && updTotal ? Math.min(99, Math.round((updProgress.loaded / updTotal) * 100)) : 0;
+  const mb = (n: number) => (n / 1048576).toFixed(1);
 
   return (
     <div className="frame">
@@ -2415,6 +2416,36 @@ function Shell({
           onError={(m) => flash(m)}
           onOk={(m) => flash(m, true)}
         />
+      )}
+      {updatingApp && inTauri && remoteUpdate && (
+        <div className="modal" role="dialog" aria-modal="true" aria-label="Đang cập nhật CoreDesk">
+          <div className="dl-tray" style={{ width: 400 }}>
+            <div className="dl-tray-hd">
+              <IconRefresh size={13} className="spin" />
+              <span>Cập nhật CoreDesk v{myVersion} → v{remoteUpdate.version}</span>
+            </div>
+            <div className="dl-item">
+              <div className="dl-bar" role="progressbar" aria-valuenow={updPct} aria-valuemin={0} aria-valuemax={100}>
+                <i className={updProgress?.phase === "install" ? "done" : ""} style={{ width: `${updPct}%` }} />
+              </div>
+              <div className="dl-meta">
+                <span>
+                  {!updProgress
+                    ? "Đang kết nối máy chủ…"
+                    : updProgress.phase === "download"
+                      ? `Đang tải ${mb(updProgress.loaded)} / ${mb(updTotal)} MB`
+                      : myPlatform === "deb"
+                        ? "Nhập mật khẩu trong hộp thoại hệ thống để cài. Cài xong app tự mở lại."
+                        : "Đã tải và kiểm tra xong. App sẽ đóng, cài bản mới rồi tự mở lại…"}
+                </span>
+                <span>{updPct}%</span>
+              </div>
+              {updProgress?.phase === "install" && myPlatform === "deb" && (
+                <button type="button" className="btn2" onClick={() => { setUpdatingApp(false); setUpdProgress(null); }}>Đóng</button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
       {(popupQueue.length > 0 || downloads.length > 0) && (
         <div className="corner-stack" aria-live="polite">

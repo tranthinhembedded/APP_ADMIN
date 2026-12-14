@@ -262,7 +262,30 @@ fn runtime_platform() -> &'static str {
     { "deb" }
 }
 
-/// Tải bộ cài bản mới từ trạm chủ, kiểm tra đúng mã SHA-256, rồi tự cài (Windows .exe /S, Linux .AppImage hoặc .deb).
+#[derive(Clone, serde::Serialize)]
+struct UpdateProgress {
+    phase: &'static str, // "download" rồi "install"
+    loaded: u64,
+}
+
+/// Chạy lệnh tải bộ cài; mỗi 200 ms báo số byte đã ghi vào `dest` qua sự kiện `update-progress`.
+fn download_with_progress(app: &tauri::AppHandle, cmd: &mut Command, dest: &Path) -> Result<std::process::Output, String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Không chạy được bộ tải cập nhật: {e}"))?;
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        let loaded = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        let _ = app.emit("update-progress", UpdateProgress { phase: "download", loaded });
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    child.wait_with_output().map_err(|e| e.to_string())
+}
+
+/// Tải bộ cài bản mới từ trạm chủ, kiểm tra đúng mã SHA-256, rồi tự cài và mở lại bản mới
+/// (Windows .exe chạy /P /R: hiện tiến trình cài và tự mở app; Linux .AppImage hoặc .deb).
 #[tauri::command]
 async fn install_update(
     app: tauri::AppHandle,
@@ -303,6 +326,7 @@ async fn install_update(
         let dest_for_dl = dest.clone();
         let url_for_dl = url.clone();
         let sha_for_dl = sha.clone();
+        let app_dl = app.clone();
 
         tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
             use std::os::windows::process::CommandExt;
@@ -318,15 +342,16 @@ async fn install_update(
                 "  exit 2 ",
                 "}"
             );
-            let out = Command::new("powershell.exe")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", dl_script])
-                .env("UPD_URL", &url_for_dl)
-                .env("UPD_DEST", &dest_for_dl)
-                .env("UPD_SHA", &sha_for_dl)
-                .stdin(Stdio::null())
-                .creation_flags(0x0800_0000)
-                .output()
-                .map_err(|e| format!("Không chạy được bộ tải cập nhật: {e}"))?;
+            let out = download_with_progress(
+                &app_dl,
+                Command::new("powershell.exe")
+                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", dl_script])
+                    .env("UPD_URL", &url_for_dl)
+                    .env("UPD_DEST", &dest_for_dl)
+                    .env("UPD_SHA", &sha_for_dl)
+                    .creation_flags(0x0800_0000),
+                &dest_for_dl,
+            )?;
             if !out.status.success() {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 return Err(if err.is_empty() {
@@ -349,9 +374,12 @@ async fn install_update(
             "  if (-not (Get-Process -Id $pidNum -ErrorAction SilentlyContinue)) { break }\r\n",
             "  Start-Sleep -Milliseconds 500\r\n",
             "}\r\n",
-            "Start-Process -FilePath $env:UPD_EXE -ArgumentList '/S' -Wait\r\n",
+            // /P: hiện cửa sổ tiến trình cài, không hỏi gì; /R: cài xong bộ cài tự mở lại app; /UPDATE: giữ lối tắt cũ.
+            "Start-Process -FilePath $env:UPD_EXE -ArgumentList '/P','/R','/UPDATE' -Wait\r\n",
             "Remove-Item -LiteralPath $env:UPD_EXE -Force -ErrorAction SilentlyContinue\r\n",
-            "if ($env:UPD_APP -and (Test-Path -LiteralPath $env:UPD_APP)) {\r\n",
+            "Start-Sleep -Seconds 3\r\n",
+            "$name = [System.IO.Path]::GetFileNameWithoutExtension($env:UPD_APP)\r\n",
+            "if (-not (Get-Process -Name $name -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $env:UPD_APP)) {\r\n",
             "  Start-Process -FilePath $env:UPD_APP\r\n",
             "}\r\n",
             "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
@@ -359,24 +387,30 @@ async fn install_update(
         fs::write(&apply_script_path, apply_script).map_err(|e| format!("Không tạo được script cài đặt: {e}"))?;
 
         use std::os::windows::process::CommandExt;
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                apply_script_path.to_string_lossy().as_ref(),
-            ])
-            .env("UPD_PID", std::process::id().to_string())
-            .env("UPD_EXE", &dest)
-            .env("UPD_APP", &current_exe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            // CREATE_NO_WINDOW | DETACHED_PROCESS để script tiếp tục sống sau khi app thoát
-            .creation_flags(0x0800_0000 | 0x0000_0008)
-            .spawn()
+        let apply = |flags: u32| {
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    apply_script_path.to_string_lossy().as_ref(),
+                ])
+                .env("UPD_PID", std::process::id().to_string())
+                .env("UPD_EXE", &dest)
+                .env("UPD_APP", &current_exe)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(flags)
+                .spawn()
+        };
+        // CREATE_NO_WINDOW | DETACHED_PROCESS để script sống tiếp sau khi app thoát; thêm CREATE_BREAKAWAY_FROM_JOB
+        // để không bị tắt theo khi app nằm trong job object. Job không cho tách ra thì chạy không có cờ đó.
+        apply(0x0800_0000 | 0x0000_0008 | 0x0100_0000)
+            .or_else(|_| apply(0x0800_0000 | 0x0000_0008))
             .map_err(|e| format!("Không khởi chạy được trình cài đặt: {e}"))?;
+        let _ = app.emit("update-progress", UpdateProgress { phase: "install", loaded: 0 });
 
         // Chờ 250 ms để lệnh invoke kịp trả kết quả về giao diện rồi mới thoát app gọn.
         let handle = app.clone();
@@ -405,6 +439,7 @@ async fn install_update(
         let dest_dl = dest.clone();
         let url_dl = url.clone();
         let sha_dl = sha.clone();
+        let app_dl = app.clone();
 
         tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
             fs::create_dir_all(&target_dir).map_err(|e| format!("Không tạo được thư mục tải: {e}"))?;
@@ -423,14 +458,15 @@ async fn install_update(
                 "  echo \"File tải về bị hỏng (SHA-256 không khớp: $GOT)\" >&2; exit 2\n",
                 "fi\n"
             );
-            let out = Command::new("sh")
-                .args(["-c", dl_sh])
-                .env("UPD_URL", &url_dl)
-                .env("UPD_DEST", &dest_dl)
-                .env("UPD_SHA", &sha_dl)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| format!("Không chạy được bộ tải cập nhật: {e}"))?;
+            let out = download_with_progress(
+                &app_dl,
+                Command::new("sh")
+                    .args(["-c", dl_sh])
+                    .env("UPD_URL", &url_dl)
+                    .env("UPD_DEST", &dest_dl)
+                    .env("UPD_SHA", &sha_dl),
+                &dest_dl,
+            )?;
             if !out.status.success() {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 return Err(if err.is_empty() {
@@ -466,6 +502,7 @@ async fn install_update(
                     .stderr(Stdio::null())
                     .spawn()
                     .map_err(|e| format!("Không khởi chạy được cập nhật AppImage: {e}"))?;
+                let _ = app.emit("update-progress", UpdateProgress { phase: "install", loaded: 0 });
 
                 let handle = app.clone();
                 std::thread::spawn(move || {
@@ -485,6 +522,7 @@ async fn install_update(
         let deb_sh = concat!(
             "if command -v pkexec >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then\n",
             "  pkexec apt-get install -y --allow-downgrades \"$UPD_DEB\" && {\n",
+            "    kill \"$UPD_PID\" 2>/dev/null\n",
             "    for i in $(seq 1 30); do kill -0 \"$UPD_PID\" 2>/dev/null || break; sleep 0.3; done\n",
             "    nohup \"$UPD_APP\" >/dev/null 2>&1 &\n",
             "  }\n",
@@ -502,6 +540,7 @@ async fn install_update(
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Không mở được trình cài đặt .deb: {e}"))?;
+        let _ = app.emit("update-progress", UpdateProgress { phase: "install", loaded: 0 });
         return Ok(());
     }
 

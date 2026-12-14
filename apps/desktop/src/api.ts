@@ -414,6 +414,14 @@ export function pickUpdatePackage(
   return null;
 }
 
+/** Tiến trình cập nhật Rust gửi lên: "download" kèm số byte đã tải, rồi "install" khi app sắp tự đóng để cài. */
+export interface UpdateProgress { phase: "download" | "install"; loaded: number }
+export async function onUpdateProgress(fn: (p: UpdateProgress) => void): Promise<() => void> {
+  if (!inTauri) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<UpdateProgress>("update-progress", (ev) => fn(ev.payload));
+}
+
 /** Tải và cài đặt bản mới ngay trên máy này (Windows .exe /S, Linux .AppImage tự thay thế hoặc .deb qua pkexec). */
 export async function installRemoteUpdate(base: string, update: AppUpdateInfo, platform?: RuntimePlatform): Promise<void> {
   const plat = platform ?? (await runtimePlatform());
