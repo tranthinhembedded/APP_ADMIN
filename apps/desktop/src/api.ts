@@ -9,7 +9,7 @@ import {
   type ChatMessage, type ChatMessageEdit, type ChatMessagePin, type ConversationMessage, type Doc, type DocVersion, type FileInfo, type GlobalSearchResult, type Issue, type MyIssue, type TrashItem,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
 
@@ -33,6 +33,50 @@ export const saveConfig = (c: MachineConfig | null) =>
 
 export const baseUrl = (c: MachineConfig) =>
   `http://${c.role === "host" ? "127.0.0.1" : c.hostAddress.trim()}:${DEFAULT_PORT}`;
+
+// ---- hai server: server chính báo địa chỉ máy dự phòng qua /api/health (peer) ----
+// Thành viên dùng server chính; server chính mất hoặc đang chờ thì chuyển sang máy dự phòng, có lại thì quay về.
+const PEER_KEY = "app-admin.peer";
+const SERVER_CHECK_MS = 5000;
+const probe = async (base: string): Promise<{ standby?: boolean; peer?: string | null } | null> => {
+  try {
+    const r = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(3000) });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+};
+let currentBase = "";
+let watching = "";
+const baseSubs = new Set<() => void>();
+const setCurrentBase = (b: string) => { if (b !== currentBase) { currentBase = b; baseSubs.forEach((f) => f()); } };
+function watchServers(primary: string) {
+  if (watching === primary) return;
+  watching = primary;
+  setCurrentBase(primary);
+  const tick = async () => {
+    const h = await probe(primary);
+    if (h && !h.standby) {
+      if (h.peer) localStorage.setItem(PEER_KEY, h.peer); else localStorage.removeItem(PEER_KEY);
+      setCurrentBase(primary);
+    } else {
+      const peer = localStorage.getItem(PEER_KEY);
+      const peerBase = peer ? `http://${peer}:${DEFAULT_PORT}` : "";
+      const p = peerBase ? await probe(peerBase) : null;
+      if (p && !p.standby) setCurrentBase(peerBase);
+    }
+    if (watching === primary) window.setTimeout(tick, SERVER_CHECK_MS);
+  };
+  void tick();
+}
+/** Địa chỉ server đang dùng. Trạm chủ luôn là 127.0.0.1. */
+export function useServerBase(c: MachineConfig): string {
+  const primary = baseUrl(c);
+  const member = c.role === "member";
+  useEffect(() => { if (member) watchServers(primary); }, [member, primary]);
+  return useSyncExternalStore(
+    (f) => { baseSubs.add(f); return () => { baseSubs.delete(f); }; },
+    () => (member && watching === primary ? currentBase : primary),
+  );
+}
 
 // ---- gọi Rust ----
 export interface HostInfo { port: number; data_dir: string; log_file: string }
