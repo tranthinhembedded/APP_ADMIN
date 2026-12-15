@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-label="Kiến trúc CoreDesk: app máy tính, điện thoại và git nối về server CoreDesk; server sao lưu lên Google Drive và đồng bộ sang máy dự phòng">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="440" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0B1A3D"/><stop offset="0.52" stop-color="#0B2434"/><stop offset="1" stop-color="#0A2E2B"/>
+    </linearGradient>
+    <style>
+      text { font-family: "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif; }
+      .t { font-size: 19px; font-weight: 600; fill: #F2F3F5; }
+      .s { font-size: 14px; fill: #87909C; }
+      .k { font-size: 12px; font-weight: 700; letter-spacing: .8px; fill: #94A8F8; }
+      .box { fill: #0F1F2E; stroke: #FFFFFF; stroke-opacity: .1; stroke-width: 1.5; }
+      .hub { fill: #141E46; stroke: #5865F2; stroke-width: 2; }
+      .wire { fill: none; stroke: #FFFFFF; stroke-opacity: .12; stroke-width: 2; }
+      .flow { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 6 14; animation: flow 1.2s linear infinite; }
+      .rev { animation-direction: reverse; }
+      .blue { stroke: #5865F2; } .teal { stroke: #2DD4BF; } .amber { stroke: #F0B232; }
+      .live { animation: blink 1.6s ease-in-out infinite; }
+      .ring { transform-origin: 600px 220px; animation: ring 3s ease-out infinite; }
+      @keyframes flow { to { stroke-dashoffset: -40; } }
+      @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+      @keyframes ring { 0% { opacity: .5; transform: scale(1); } 100% { opacity: 0; transform: scale(1.25); } }
+    </style>
+  </defs>
+  <rect width="1200" height="440" rx="20" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="438.5" rx="19.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.5"/>
+
+  <text x="60" y="58" class="k">MÁY TRẠM</text>
+  <text x="1140" y="58" class="k" text-anchor="end">LƯU TRỮ</text>
+
+  <!-- wires -->
+  <path class="wire" d="M330 110 C 420 110, 420 190, 470 200"/>
+  <path class="wire" d="M330 220 L 470 220"/>
+  <path class="wire" d="M330 330 C 420 330, 420 250, 470 240"/>
+  <path class="wire" d="M730 200 C 790 190, 790 120, 870 120"/>
+  <path class="wire" d="M730 240 C 790 250, 790 320, 870 320"/>
+  <path class="flow blue" d="M330 110 C 420 110, 420 190, 470 200"/>
+  <path class="flow blue rev" d="M330 220 L 470 220"/>
+  <path class="flow teal" d="M330 330 C 420 330, 420 250, 470 240"/>
+  <path class="flow amber" d="M730 200 C 790 190, 790 120, 870 120"/>
+  <path class="flow amber" d="M730 240 C 790 250, 790 320, 870 320"/>
+  <g font-size="12" fill="#87909C" font-family="Segoe UI, Arial, sans-serif">
+    <text x="344" y="98">REST + WebSocket</text>
+    <text x="368" y="210">Web Push</text>
+    <text x="344" y="358">git push / pull</text>
+  </g>
+
+  <!-- left -->
+  <rect class="box" x="60" y="72" width="270" height="76" rx="14"/>
+  <text x="84" y="106" class="t">App máy tính</text><text x="84" y="130" class="s">Windows, Linux · Tauri 2</text>
+  <rect class="box" x="60" y="182" width="270" height="76" rx="14"/>
+  <text x="84" y="216" class="t">Điện thoại</text><text x="84" y="240" class="s">PWA · chat, thông báo</text>
+  <rect class="box" x="60" y="292" width="270" height="76" rx="14"/>
+  <text x="84" y="326" class="t">Git của dev</text><text x="84" y="350" class="s">clone bằng tên + PIN</text>
+
+  <!-- hub -->
+  <rect class="ring" x="470" y="150" width="260" height="140" rx="18" fill="none" stroke="#5865F2" stroke-width="2"/>
+  <rect class="hub" x="470" y="150" width="260" height="140" rx="18"/>
+  <circle class="live" cx="498" cy="180" r="5" fill="#23A55A"/>
+  <text x="512" y="185" font-size="12" font-weight="700" letter-spacing=".8" fill="#23A55A" font-family="Segoe UI, Arial, sans-serif">ĐANG CHẠY</text>
+  <text x="494" y="224" font-size="24" font-weight="700" fill="#F2F3F5" font-family="Segoe UI, Arial, sans-serif">Server CoreDesk</text>
+  <text x="494" y="252" class="s">Fastify · WebSocket · PGlite</text>
+  <text x="494" y="274" class="s">git server · Web Push</text>
+
+  <!-- right -->
+  <rect class="box" x="870" y="82" width="270" height="76" rx="14"/>
+  <text x="894" y="116" class="t">Google Drive</text><text x="894" y="140" class="s">sao lưu mỗi 30 phút, giữ 30 bản</text>
+  <rect class="box" x="870" y="282" width="270" height="76" rx="14"/>
+  <text x="894" y="316" class="t">Máy dự phòng</text><text x="894" y="340" class="s">đồng bộ liên tục, tự nhận việc</text>
+
+  <text x="600" y="412" text-anchor="middle" class="s">Toàn bộ dữ liệu nằm trên server của team. Chỉ gọi ra ngoài khi dùng Google Drive, Meet và Gmail.</text>
+</svg>
