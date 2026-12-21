@@ -23,7 +23,7 @@ Cùng một mã server, cùng schema DB, chạy theo một trong hai cách:
 
 Máy khác chọn vai **Thành viên** và nhập IP của server. Server tắt thì app hiện dải đỏ MẤT KẾT NỐI và tự nối lại khi server mở lên.
 
-**Máy dự phòng:** chạy thêm một server Linux thứ hai ở trạng thái chờ, tự kéo dữ liệu từ máy chính, tự nhận việc khi máy chính mất và trả dữ liệu khi máy chính bật lại; app tự chuyển qua lại. Cài đặt và giới hạn: [deploy/du-phong/README.md](../deploy/du-phong/README.md).
+**Máy dự phòng:** chạy thêm một server Linux thứ hai ở trạng thái chờ, tự kéo dữ liệu từ máy chính, tự nhận việc khi máy chính mất và gộp dữ liệu hai bên khi máy chính bật lại; app tự chuyển qua lại. Cài đặt và giới hạn: [deploy/du-phong/README.md](../deploy/du-phong/README.md).
 
 ## Đăng nhập và quyền
 
