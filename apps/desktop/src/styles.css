@@ -206,8 +206,19 @@ a.btn2 { text-decoration: none; }
 .empty { margin: auto; color: var(--muted); font-size: 14.5px; text-align: center; padding: 20px; }
 
 /* ---- board ---- */
-.cols { flex: 1; display: flex; gap: 12px; min-height: 0; }
-.col { flex: 1; min-width: 0; background: rgba(15, 23, 42, 0.56); border: 1px solid var(--line); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 9px; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
+.cols { flex: 1; display: flex; gap: 12px; min-width: 0; min-height: 0; overflow-x: auto; }
+.col { flex: 1; min-width: 165px; background: rgba(15, 23, 42, 0.56); border: 1px solid var(--line); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 9px; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
+.col { container-type: inline-size; }
+@container (max-width: 200px) { /* cột hẹp khi mở chi tiết: dòng trên là nhãn và nút xóa, dòng dưới là mã hoặc trễ hạn */
+  .card .card-top { flex-wrap: wrap; gap: 3px 4px; }
+  .card .card-top::before { content: ""; order: 1; flex-basis: 100%; }
+  .card .card-top > * { order: 2; }
+  .card .card-top > .card-tag { order: 0; max-width: calc(100% - 24px); }
+  .card .card-top > .card-del { order: 0; margin-left: auto; }
+  .card .card-top > .grow { display: none; }
+  .card .card-foot { gap: 4px; }
+  .card .card-asg-stack { padding-right: 0; }
+}
 .col.over { border-color: var(--acc); background: rgba(88, 101, 242, 0.12); box-shadow: inset 0 0 0 1px rgba(88, 101, 242, 0.36); }
 .ch { display: flex; align-items: center; gap: 7px; padding: 2px 4px 4px; white-space: nowrap; }
 .ch-ring { width: 9px; height: 9px; border-radius: 50%; border: 1.5px dashed var(--muted); flex: none; }
