@@ -74,7 +74,7 @@ Server có sẵn git. Clone bằng tên và PIN, push xong là app hiện ngay c
   <tr>
     <td width="50%" valign="top">
       <h3>Tài liệu</h3>
-      <p>Viết Markdown, xếp trang con tối đa ba cấp, giữ lịch sử từng phiên bản và xuất ra file <code>.md</code>.</p>
+      <p>Viết Markdown, xếp trang con tối đa ba cấp, giữ lịch sử từng phiên bản. Ảnh gắn theo từng tài liệu (thêm, dán hoặc kéo vào), trỏ tới bằng <code>![](hinh/tên-file.png)</code>; xuất ra <code>.md</code>, có ảnh thì ra <code>.zip</code> kèm thư mục <code>hinh/</code>.</p>
       <img src="docs/readme/man-hinh-tai-lieu.png" alt="Tài liệu Markdown" width="100%">
     </td>
     <td width="50%" valign="top">

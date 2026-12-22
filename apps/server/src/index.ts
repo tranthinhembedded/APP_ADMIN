@@ -4,7 +4,7 @@ import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, existsSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
@@ -17,7 +17,7 @@ import {
   type AppUpdateInfo, type DailyTaskList, type DailyTaskPatch, type NewDailyTask, type UpdatePackageFile, type UpdatePlatform, type UpdateStatus,
   type NewChatMessage, type NewRepo, type RepoPatch, type IssueCode, type NewConversation, type ConversationPatch, type ConversationInfo, type DocPatch, type GoogleClientConfig, type Meeting, type MeetingResult, type MeetingPatch, type NewMeeting, type NewProject,
   type ChecklistPatch, type ErrorPatch, type HealthInfo, type IssuePatch, type NewErrorLog, type NewIssue, type ServerEvent,
-  BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
+  BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, DOC_IMAGE_MAX_MB, type DocImage, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
   hasAssignee, SEARCH_LIMIT, SEARCH_LIMIT_MAX, type ChatMessageEdit, type ChatMessagePin, type GlobalSearchResult, type MyIssue,
   type PushStatus, type PushSubscriptionInput, type LinkPatch, type NewLink,
@@ -493,6 +493,8 @@ const ROUTE_PERM: Record<string, Permission> = {
   "PATCH /api/docs/:id": "doc.edit",
   "POST /api/docs/:id/restore": "doc.edit",
   "DELETE /api/docs/:id": "doc.delete",
+  "PUT /api/docs/:id/images/:name": "doc.edit",
+  "DELETE /api/docs/:id/images/:name": "doc.edit",
   "POST /api/projects/:key/boards": "doc.edit",
   "PATCH /api/boards/:id": "doc.edit",
   "DELETE /api/boards/:id": "doc.delete",
@@ -1227,11 +1229,94 @@ app.delete<{ Params: { id: string } }>("/api/docs/:id", async (req, reply) => {
   await saveDocToTrash(db, before, actorOf(req));
   const res = await deleteDoc(db, before.id);
   if (!res) return reply.code(404).send({ error: "Không có tài liệu này" });
+  const key = projectAccess.get(res.doc.projectId)?.key;
+  if (key) for (const id of res.deletedIds) moveDir(docImagesDir(key, id), deletedDocImagesDir(key, id));
   changed();
   for (const id of res.deletedIds) broadcast({ type: "doc.deleted", id, projectId: res.doc.projectId });
   broadcast({ type: "trash.changed", projectId: res.doc.projectId });
   await log(res.doc.projectId, actorOf(req), "doc.deleted", null, { title: res.doc.title });
   return res.doc;
+});
+
+// ---- ảnh của tài liệu: <KEY>/_tai-lieu/<id tài liệu>/<tên file>, trỏ tới theo tên file ----
+const DOC_IMAGE_MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp",
+};
+const docImagesDir = (key: string, id: number) => join(FILES_DIR, key, "_tai-lieu", String(id));
+/** Xóa tài liệu thì ảnh cất ở đây, khôi phục từ thùng rác thì chuyển về. */
+const deletedDocImagesDir = (key: string, id: number) => join(FILES_DIR, "_DA_XOA", key, "_tai-lieu", String(id));
+const moveDir = (from: string, to: string) => {
+  if (!existsSync(from)) return;
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(dirname(to), { recursive: true });
+  renameSync(from, to);
+};
+/** Tên ảnh dùng được: chỉ tên file (bỏ thư mục), đuôi ảnh quen, không ký tự lạ. */
+const docImageName = (raw: string) => {
+  const n = basename(raw.replace(/\\/g, "/")).trim();
+  return n.length <= 120 && !n.startsWith(".") && !/[\x00-\x1f:*?"<>|]/.test(n) && DOC_IMAGE_MIME[extname(n).slice(1).toLowerCase()] ? n : null;
+};
+const docImageTarget = async (idRaw: string, nameRaw: string) => {
+  const doc = await getDoc(db, Number(idRaw));
+  const key = doc && projectAccess.get(doc.projectId)?.key;
+  const name = docImageName(nameRaw);
+  return { doc, dir: key ? docImagesDir(key, doc.id) : null, name };
+};
+
+app.get<{ Params: { id: string } }>("/api/docs/:id/images", async (req, reply) => {
+  const { dir } = await docImageTarget(req.params.id, "x.png");
+  if (!dir) return reply.code(404).send({ error: "Không có tài liệu này" });
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter((n) => docImageName(n)); } catch { /* chưa có ảnh */ }
+  return names.sort((a, b) => a.localeCompare(b, "vi")).map((name): DocImage => {
+    const st = statSync(join(dir, name));
+    return { name, size: st.size, updatedAt: st.mtime.toISOString() };
+  });
+});
+
+/** Tải ảnh lên, thân là byte ảnh (application/octet-stream). Trùng tên thì thay ảnh cũ. */
+app.put<{ Params: { id: string; name: string } }>("/api/docs/:id/images/:name", async (req, reply) => {
+  const { dir, name } = await docImageTarget(req.params.id, req.params.name);
+  if (!dir) return reply.code(404).send({ error: "Không có tài liệu này" });
+  if (!name) return reply.code(415).header("connection", "close").send({ error: "Chỉ nhận ảnh PNG, JPG, GIF, WEBP, SVG, BMP" });
+  const full = join(dir, name);
+  mkdirSync(dir, { recursive: true });
+  const max = DOC_IMAGE_MAX_MB * 1024 * 1024;
+  let size = 0;
+  const counter = new Transform({
+    transform(chunk: Buffer, _e, cb) { size += chunk.length; cb(size > max ? new Error(`Ảnh quá ${DOC_IMAGE_MAX_MB} MB`) : null, chunk); },
+  });
+  try {
+    await pipeline(req.body as Readable, counter, createWriteStream(full + ".tmp"));
+    renameSync(full + ".tmp", full);
+  } catch (e) {
+    try { unlinkSync(full + ".tmp"); } catch { /* đã xóa */ }
+    const code = (e as NodeJS.ErrnoException).code;
+    return reply.code(code ? 500 : 413).header("connection", "close").send({ error: code ? `Không ghi được ảnh (${code})` : (e as Error).message });
+  }
+  changed();
+  return reply.code(201).send({ name, size, updatedAt: new Date().toISOString() } satisfies DocImage);
+});
+
+app.get<{ Params: { id: string; name: string } }>("/api/docs/:id/images/:name", async (req, reply) => {
+  const { dir, name } = await docImageTarget(req.params.id, req.params.name);
+  const full = dir && name ? join(dir, name) : null;
+  if (!full || !existsSync(full)) return reply.code(404).send({ error: "Không có ảnh này" });
+  return reply
+    .header("content-type", DOC_IMAGE_MIME[extname(full).slice(1).toLowerCase()])
+    .header("cache-control", "no-cache")
+    .header("x-content-type-options", "nosniff")
+    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox") // SVG mở thẳng cũng không chạy được script
+    .send(createReadStream(full));
+});
+
+app.delete<{ Params: { id: string; name: string } }>("/api/docs/:id/images/:name", async (req, reply) => {
+  const { dir, name } = await docImageTarget(req.params.id, req.params.name);
+  const full = dir && name ? join(dir, name) : null;
+  if (!full || !existsSync(full)) return reply.code(404).send({ error: "Không có ảnh này" });
+  unlinkSync(full);
+  changed();
+  return { ok: true };
 });
 
 // ---- thùng rác 7 ngày (thẻ Kanban & Tài liệu) ----
@@ -1242,7 +1327,11 @@ app.post<{ Params: { id: string } }>("/api/trash/:id/restore", async (req, reply
   if (!restored) return reply.code(404).send({ error: "Không thấy mục này trong thùng rác" });
   changed();
   if (restored.issue) broadcast({ type: "issue.upserted", issue: restored.issue });
-  if (restored.doc) broadcast({ type: "doc.upserted", doc: restored.doc });
+  if (restored.doc) {
+    const key = projectAccess.get(restored.projectId)?.key;
+    if (key && restored.fromDocId) moveDir(deletedDocImagesDir(key, restored.fromDocId), docImagesDir(key, restored.doc.id));
+    broadcast({ type: "doc.upserted", doc: restored.doc });
+  }
   broadcast({ type: "trash.changed", projectId: restored.projectId });
   return restored;
 });

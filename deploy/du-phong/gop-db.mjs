@@ -1,6 +1,6 @@
 // Gộp DB của hai máy đã cùng nhận việc. So từng dòng với bản gốc (lần cuối hai máy giống nhau) để biết bên nào thêm, sửa, xóa.
 // Dùng: node gop-db.mjs <gốc> <mini> <máy chính> <ra> <chép.tsv>   (4 file đầu cùng định dạng bản sao lưu .tar.gz)
-// chép.tsv: thư mục ảnh bảng trắng cần chép trên máy chính ("cũ<TAB>mới", tính từ thư mục files).
+// chép.tsv: thư mục ảnh bảng trắng, ảnh tài liệu cần chép trên máy chính ("cũ<TAB>mới", tính từ thư mục files).
 // Lỗi thì thoát mã 1 và không ghi file ra. PGlite lấy từ ../app như nap-db.mjs.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -24,6 +24,8 @@ const SAME_THING = {
   repos: (r) => `${r.project_id}/${r.name.toLowerCase()}`,
   push_subscriptions: (r) => r.endpoint,
 };
+// Ảnh nằm trong thư mục files theo id dòng: đổi id thì chép thư mục sang id mới.
+const IMAGE_DIR = { boards: "_bang-trang", docs: "_tai-lieu" };
 // Số id nằm ngoài khóa ngoại: trong link và group_key của thông báo.
 const LINK_IDS = { issueId: "issues", errorId: "error_logs", meetingId: "meetings", conversationId: "conversations", messageId: "chat_messages" };
 const GROUP_IDS = {
@@ -104,9 +106,9 @@ for (const t of TABLES) {
     const id = remap[t].get(r.id);
     if (t === "chat_messages") rawId.set(id ?? r.id, r.id);
     if (id === undefined || base[t].has(pk(t, r))) continue;
-    if (t === "boards") {
+    if (IMAGE_DIR[t]) {
       const proj = mainRows.projects.find((p) => p.id === r.project_id).key;
-      copies.push(`${proj}/_bang-trang/${r.id}\t${proj}/_bang-trang/${id}\n`);
+      copies.push(`${proj}/${IMAGE_DIR[t]}/${r.id}\t${proj}/${IMAGE_DIR[t]}/${id}\n`);
     }
     r.id = id;
   }

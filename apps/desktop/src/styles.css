@@ -435,7 +435,7 @@ input[type="date"], input[type="time"] { color-scheme: dark; }
 .ditem:hover { background: rgba(255, 255, 255, 0.05); }
 .ditem.on { background: var(--acc-soft); border-color: rgba(88, 101, 242, 0.4); }
 .docpane { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 16px 22px; }
-.dtitle { background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--ink); font: inherit; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; padding: 4px 8px; min-width: 0; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
+.dtitle { background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--ink); font: inherit; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; padding: 4px 8px; min-width: min(260px, 100%); transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
 .dtitle:hover { border-color: var(--line); }
 .dtitle:focus { border-color: var(--acc); background: rgba(6, 14, 28, 0.6); outline: none; box-shadow: 0 0 0 3px var(--acc-ring); }
 .mdedit { flex: 1; font-family: var(--font-mono); font-size: 13.5px; line-height: 1.65; resize: none; padding: 12px 14px; font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
@@ -1805,3 +1805,10 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 .link-pin.on { color: var(--warn); }
 /* ô tìm trong .file-bar (cột dọc) không được co theo flex: 1 */
 .file-bar .bf-search { flex: none; }
+
+/* ---- ảnh trong tài liệu ---- */
+.md .md-img { display: block; max-width: 100%; max-height: 70vh; margin: 10px 0 4px; border-radius: var(--r-sm); border: 1px solid var(--line); background: #ffffff; }
+.doc-imgs { display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 6px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); flex: none; }
+.doc-imgs-h { color: var(--subtle); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; flex: none; }
+.doc-img { display: flex; align-items: center; gap: 6px; flex: none; max-width: 240px; padding: 3px 6px 3px 3px; border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 12px; color: var(--muted); }
+.doc-img img { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; background: #ffffff; cursor: pointer; flex: none; }

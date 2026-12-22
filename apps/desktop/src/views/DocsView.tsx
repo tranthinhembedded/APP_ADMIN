@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { DOC_MAX_DEPTH, type Doc, type DocPatch, type DocVersion, type Project } from "@app/shared";
-import { can, docVersions } from "../api";
+import { DOC_IMAGE_MAX_MB, DOC_MAX_DEPTH, foldVi, type Doc, type DocImage, type DocPatch, type DocVersion, type Project } from "@app/shared";
+import { can, docImages, docVersions } from "../api";
 import { saveBlobDownload } from "../downloads";
-import { IconActivity, IconChevron, IconClose, IconDownload, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconTrash } from "../icons";
+import { IconActivity, IconChevron, IconClose, IconDownload, IconFileText, IconFolder, IconFolderOpen, IconImage, IconPlus, IconTrash } from "../icons";
 import { Markdown, toggleTaskLine } from "../markdown";
 import { fmtDateTime } from "../ui";
+import { makeZip } from "../zip";
 
 export type DocPatchResult = { ok: true } | { ok: false; conflict?: Doc };
 
@@ -16,15 +17,39 @@ function safeFileName(raw: string): string {
     .slice(0, 80) || "tai-lieu";
 }
 
-function downloadMarkdown(title: string, body: string): string {
+/** Tên file trong đường dẫn ảnh: "hinh/h1%20a.png" -> "h1 a.png". */
+const imageFileName = (src: string) => {
+  const n = src.split(/[\\/]/).pop() ?? "";
+  try { return decodeURIComponent(n); } catch { return n; }
+};
+/** Tên gọn cho ảnh dán/kéo vào: bỏ khoảng trắng để dùng được trong ![](...). */
+const pastedName = (f: File, i: number) => {
+  const ext = (f.type.split("/")[1] ?? "png").replace("jpeg", "jpg").replace("svg+xml", "svg");
+  const generic = !f.name || /^image\.\w+$/i.test(f.name);
+  const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  return generic ? `anh-${stamp}${i ? `-${i}` : ""}.${ext}` : f.name.replace(/\s+/g, "-");
+};
+
+/** Xuất .md; tài liệu có ảnh thì xuất .zip gồm file .md và ảnh đúng đường dẫn trong bài (mặc định hinh/). */
+async function exportDoc(title: string, body: string, images: { img: DocImage; url: string }[]): Promise<string> {
   const cleanTitle = title.trim();
   const content = cleanTitle && !body.trimStart().startsWith(`# ${cleanTitle}`)
     ? `# ${cleanTitle}\n\n${body}`
     : body;
-  const filename = `${safeFileName(cleanTitle)}.md`;
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  void saveBlobDownload(blob, filename);
-  return filename;
+  const name = safeFileName(cleanTitle);
+  if (!images.length) {
+    void saveBlobDownload(new Blob([content], { type: "text/markdown;charset=utf-8" }), `${name}.md`);
+    return `${name}.md`;
+  }
+  const refs = [...body.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)].map((m) => m[1]).filter((u) => !/^https?:/i.test(u) && !u.includes(".."));
+  const files = [{ path: `${name}.md`, data: new TextEncoder().encode(content) }];
+  for (const { img, url } of images) {
+    const ref = refs.find((r) => imageFileName(r) === img.name);
+    const path = ref ? ref.replace(/^\.?\//, "").split("/").map((x) => { try { return decodeURIComponent(x); } catch { return x; } }).join("/") : `hinh/${img.name}`;
+    files.push({ path, data: new Uint8Array(await (await fetch(url)).arrayBuffer()) });
+  }
+  void saveBlobDownload(makeZip(files), `${name}.zip`);
+  return `${name}.zip`;
 }
 
 const TEMPLATE = `# Mục đích
@@ -323,6 +348,13 @@ export function DocsView({ project, docs, me, base, focusId, trashCount = 0, onO
             onRestored={onRestored}
             onAddChild={depthOf(sel.id, byId) < DOC_MAX_DEPTH ? () => openCreateChild(sel.id) : undefined}
             onLink={onLink}
+            onRelLink={(url) => {
+              // [SO_THIET_KE_SERVER.md](SO_THIET_KE_SERVER.md) -> mở tài liệu cùng tên trong dự án
+              const want = foldVi(imageFileName(url).replace(/\.md$/i, "")).replace(/[_\-\s]+/g, " ").trim();
+              const hit = docs.find((d) => foldVi(d.title).replace(/[_\-\s]+/g, " ").trim() === want);
+              if (hit) setSelId(hit.id);
+              else onFlash?.(`Không thấy tài liệu "${imageFileName(url)}" trong dự án này`);
+            }}
             onFlash={onFlash}
           />
         ) : (
@@ -333,7 +365,7 @@ export function DocsView({ project, docs, me, base, focusId, trashCount = 0, onO
   );
 }
 
-function DocEditor({ doc, base, level, descCount, parentOptions, me, fresh, onPatch, onDelete, onRestored, onAddChild, onLink, onFlash }: {
+function DocEditor({ doc, base, level, descCount, parentOptions, me, fresh, onPatch, onDelete, onRestored, onAddChild, onLink, onRelLink, onFlash }: {
   doc: Doc; base?: string; level: number; descCount: number;
   parentOptions: Array<{ id: number; label: string }>;
   me: string; fresh: boolean;
@@ -342,6 +374,7 @@ function DocEditor({ doc, base, level, descCount, parentOptions, me, fresh, onPa
   onRestored?: (doc: Doc) => void;
   onAddChild?: () => void;
   onLink: (url: string) => void;
+  onRelLink: (url: string) => void;
   onFlash?: (msg: string, ok?: boolean) => void;
 }) {
   const [mode, setMode] = useState<"view" | "edit">(fresh || !doc.body.trim() ? "edit" : "view");
@@ -358,6 +391,37 @@ function DocEditor({ doc, base, level, descCount, parentOptions, me, fresh, onPa
   const [restoringId, setRestoringId] = useState<number | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const editing = mode === "edit" && state !== "saved";
+  const [images, setImages] = useState<DocImage[]>([]);
+  const [delImg, setDelImg] = useState<string | null>(null);
+  const area = useRef<HTMLTextAreaElement>(null);
+  const pick = useRef<HTMLInputElement>(null);
+  const loadImages = () => { if (base) docImages.list(base, doc.id).then(setImages).catch(() => setImages([])); };
+  useEffect(loadImages, [base, doc.id, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  const imgUrl = (img: DocImage) => docImages.url(base ?? "", doc.id, img);
+  const imageSrc = (src: string) => { const img = images.find((x) => x.name === imageFileName(src)); return img ? imgUrl(img) : null; };
+
+  /** Tải ảnh lên; insert = chèn ![](hinh/tên) vào chỗ con trỏ (dán, kéo thả). */
+  const uploadImages = async (files: File[], insert: boolean) => {
+    if (!base || !can("doc.edit")) return;
+    const added: string[] = [];
+    for (const [i, f] of files.filter((x) => x.type.startsWith("image/")).entries()) {
+      if (f.size > DOC_IMAGE_MAX_MB * 1048576) { onFlash?.(`${f.name}: quá ${DOC_IMAGE_MAX_MB} MB`); continue; }
+      const name = insert ? pastedName(f, i) : f.name;
+      try { await docImages.upload(base, doc.id, name, f); added.push(name); }
+      catch (e) { onFlash?.(`Không tải được ${name}: ${(e as Error).message}`); }
+    }
+    loadImages();
+    if (!added.length) return;
+    if (insert) {
+      const el = area.current, at = el?.selectionStart ?? body.length;
+      const text = added.map((n) => `![](hinh/${n})`).join("\n");
+      change(`${body.slice(0, at)}${text}\n${body.slice(at)}`);
+    } else onFlash?.(`Đã thêm ${added.length} ảnh`, true);
+  };
+  const insertRef = (name: string) => {
+    const at = area.current?.selectionStart ?? body.length;
+    change(`${body.slice(0, at)}![](hinh/${name.replace(/\s/g, "%20")})${body.slice(at)}`);
+  };
   useEffect(() => { if (fresh) setMode("edit"); }, [fresh]);
 
   // Người khác sửa: cập nhật ngay nếu mình không đang gõ dở.
@@ -458,13 +522,13 @@ function DocEditor({ doc, base, level, descCount, parentOptions, me, fresh, onPa
         )}
         <button
           className="btn2"
-          title="Xuất tài liệu ra file Markdown (.md)"
+          title={images.length ? "Xuất .zip gồm file .md và ảnh" : "Xuất tài liệu ra file Markdown (.md)"}
           onClick={() => {
-            const name = downloadMarkdown(title || doc.title, body);
-            onFlash?.(`Đã xuất ${name}`, true);
+            exportDoc(title || doc.title, body, images.map((img) => ({ img, url: imgUrl(img) })))
+              .then((name) => onFlash?.(`Đã xuất ${name}`, true), (e) => onFlash?.(`Không xuất được: ${(e as Error).message}`));
           }}
         >
-          <IconDownload size={14} />Xuất .md
+          <IconDownload size={14} />{images.length ? "Xuất .zip" : "Xuất .md"}
         </button>
         {confirmDel
           ? (
@@ -582,12 +646,42 @@ function DocEditor({ doc, base, level, descCount, parentOptions, me, fresh, onPa
         </div>
       )}
 
+      {mode === "edit" && base && (
+        <div className="doc-imgs" aria-label="Ảnh của tài liệu">
+          <span className="doc-imgs-h">ẢNH ({images.length})</span>
+          <button className="btn2" disabled={!can("doc.edit")} onClick={() => pick.current?.click()} title="Chọn một hoặc nhiều ảnh, VD: cả thư mục hinh/">
+            <IconImage size={14} />Thêm ảnh
+          </button>
+          <input ref={pick} type="file" accept="image/*" multiple hidden
+            onChange={(e) => { void uploadImages(Array.from(e.target.files ?? []), false); e.target.value = ""; }} />
+          {!images.length && <span className="muted">hoặc dán (Ctrl+V), kéo ảnh vào ô soạn</span>}
+          {images.map((img) => (
+            <div key={img.name} className="doc-img" title={`Bấm ảnh để chèn ![](hinh/${img.name})`}>
+              <img src={imgUrl(img)} alt={img.name} loading="lazy" onClick={() => insertRef(img.name)} />
+              <span className="ell">{img.name}</span>
+              {delImg === img.name ? (
+                <><button className="btnbad" onClick={() => {
+                  setDelImg(null);
+                  if (base) docImages.remove(base, doc.id, img.name).then(loadImages, (e) => onFlash?.(`Không xóa được: ${(e as Error).message}`));
+                }}>Xóa</button>
+                  <button className="btn2" onClick={() => setDelImg(null)}>Hủy</button></>
+              ) : (
+                <button className="xbtn" disabled={!can("doc.edit")} aria-label={`Xóa ảnh ${img.name}`} onClick={() => setDelImg(img.name)}><IconClose size={12} /></button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {mode === "edit" ? (
-        <textarea className="inp mdedit" value={body} onChange={(e) => change(e.target.value)} onBlur={() => state === "dirty" && void save({ body })}
+        <textarea ref={area} className="inp mdedit" value={body} onChange={(e) => change(e.target.value)} onBlur={() => state === "dirty" && void save({ body })}
+          onPaste={(e) => { const f = Array.from(e.clipboardData.files); if (f.some((x) => x.type.startsWith("image/"))) { e.preventDefault(); void uploadImages(f, true); } }}
+          onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
+          onDrop={(e) => { const f = Array.from(e.dataTransfer.files); if (f.length) { e.preventDefault(); void uploadImages(f, true); } }}
           placeholder={"VD:\n# Bước 1\n- [ ] Cấp nguồn 24 V\n| Thông số | Giá trị |\n|---|---|\n| Exposure | 3 ms |"} />
       ) : (
         <div className="mdview">
-          {body.trim() ? <Markdown text={body} onLink={onLink} onToggle={(line) => { const v = toggleTaskLine(body, line); setBody(v); void save({ body: v }); }} />
+          {body.trim() ? <Markdown text={body} onLink={onLink} onRelLink={onRelLink} image={imageSrc} onToggle={(line) => { const v = toggleTaskLine(body, line); setBody(v); void save({ body: v }); }} />
             : <div className="empty-row">Trang trống</div>}
         </div>
       )}
