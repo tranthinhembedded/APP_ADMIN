@@ -4,7 +4,7 @@ import {
   type Doc, type ErrorLog, type FileInfo, type GlobalSearchHit, type Issue, type Meeting, type Project, type ProjectLink,
 } from "@app/shared";
 import { globalSearch } from "../api";
-import { IconBoard, IconChat, IconDocs, IconErrors, IconExternal, IconFiles, IconMeetings, IconSearch, IconUsers } from "../icons";
+import { IconBoard, IconChat, IconDocs, IconErrors, IconFiles, IconLink, IconMeetings, IconSearch, IconUsers } from "../icons";
 import { fmtDateTime } from "../ui";
 
 export interface SearchHit {
@@ -35,7 +35,7 @@ const KIND_ICON: Record<GlobalSearchHit["kind"], ReactNode> = {
   doc: <IconDocs size={15} />,
   error: <IconErrors size={15} />,
   file: <IconFiles size={15} />,
-  link: <IconExternal size={15} />,
+  link: <IconLink size={15} />,
   meeting: <IconMeetings size={15} />,
   chat: <IconChat size={15} />,
   dm: <IconUsers size={15} />,
@@ -129,7 +129,7 @@ export function CommandPalette({
         out.push({
           id: `l-${l.id}`, group: "Liên kết", title: l.title,
           meta: l.group || l.url,
-          icon: <IconExternal size={15} />,
+          icon: <IconLink size={15} />,
           run: () => { onJumpLink(l.id); onClose(); },
         });
       }

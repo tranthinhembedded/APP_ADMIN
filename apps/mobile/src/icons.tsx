@@ -41,6 +41,9 @@ export const IconBell = ({ size = 21 }: { size?: number }) => (
 export const IconUser = ({ size = 21 }: { size?: number }) => (
   <Svg size={size} d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" />
 );
+export const IconLink = ({ size = 20 }: { size?: number }) => (
+  <Svg size={size} d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+);
 export const IconBack = ({ size = 21 }: { size?: number }) => <Svg size={size} d="M15 18l-6-6 6-6" />;
 export const IconSend = ({ size = 19 }: { size?: number }) => <Svg size={size} d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />;
 export const IconPaperclip = ({ size = 20 }: { size?: number }) => (
