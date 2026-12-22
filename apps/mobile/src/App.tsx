@@ -3,12 +3,12 @@ import {
   NOTIFICATION_KIND_LABEL,
   type AppNotification, type AuthMe, type ChatAttachment, type ChatMessage,
   type Conversation, type ConversationMessage, type Member, type Project,
-  type PushStatus, type ServerEvent,
+  type ProjectLink, type PushStatus, type ServerEvent,
 } from "@app/shared";
 import {
   ApiError, authApi, chatFileUrl, connectWs, conversationsApi, disableBrowserPush,
   enableBrowserPush, ensureServiceWorker, getCurrentPushSubscription, getSavedUser,
-  getToken, membersApi, messagesApi, notificationsApi, onAuthLost, projectChatApi,
+  getToken, linksApi, membersApi, messagesApi, notificationsApi, onAuthLost, projectChatApi,
   projectsApi, pushApi, type LinkState,
 } from "./api";
 import {
@@ -705,7 +705,8 @@ function ChatRoomView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
 
-  const [mode, setMode] = useState<"normal" | "search" | "pinned">("normal");
+  const [mode, setMode] = useState<"normal" | "search" | "pinned" | "links">("normal");
+  const [links, setLinks] = useState<ProjectLink[] | null>(null);
   const [searchQ, setSearchQ] = useState("");
 
   const [draft, setDraft] = useState("");
@@ -903,8 +904,7 @@ function ChatRoomView({
     );
   };
 
-  return (
-    <>
+  const header = (
       <header className="m-header">
         <button className="m-icon-btn ghost" onClick={onBack} aria-label="Quay lại">
           <IconBack />
@@ -913,6 +913,19 @@ function ChatRoomView({
           <h1>{title}</h1>
           {subtitle && <div className="m-header-sub">{subtitle}</div>}
         </div>
+        {room.kind === "project" && (
+          <button
+            className={`m-icon-btn ${mode === "links" ? "active" : ""}`}
+            aria-label="Liên kết của dự án"
+            onClick={() => {
+              if (mode === "links") { setMode("normal"); return; }
+              setMode("links"); setLinks(null);
+              linksApi.list(room.key).then(setLinks).catch(() => { setLinks([]); onToast("Không tải được liên kết"); });
+            }}
+          >
+            <IconFile />
+          </button>
+        )}
         <button
           className={`m-icon-btn ${mode === "search" ? "active" : ""}`}
           aria-label="Tìm tin nhắn"
@@ -934,6 +947,35 @@ function ChatRoomView({
           <IconPin />
         </button>
       </header>
+  );
+
+  if (mode === "links") return (
+    <>
+      {header}
+      <div className="chat-toolbar">
+        <span style={{ flex: 1, fontSize: 13, color: "var(--amber)" }}>Liên kết của dự án ({links?.length ?? 0})</span>
+        <button className="btn sm secondary" onClick={() => setMode("normal")}>Đóng</button>
+      </div>
+      <div className="chat-scroll">
+        {links === null && <div className="empty">Đang tải liên kết...</div>}
+        {links?.length === 0 && <div className="empty">Chưa có liên kết. Thêm trên máy tính, mục Liên kết</div>}
+        {links?.map((l) => (
+          <a key={l.id} className="notif-card" href={l.url} target="_blank" rel="noreferrer">
+            <div className="notif-top">
+              {l.group ? <span className="pill amber">{l.group}</span> : <span />}
+              {l.pinned && <span className="room-time">Đã ghim</span>}
+            </div>
+            <div className="notif-title">{l.title}</div>
+            <div className="notif-body">{l.note || new URL(l.url).hostname.replace(/^www\./, "")}</div>
+          </a>
+        ))}
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      {header}
 
       {mode === "search" && (
         <form

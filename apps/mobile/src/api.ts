@@ -4,7 +4,7 @@ import {
   type ChatAttachment, type ChatMessage, type ChatMessageEdit, type ChatMessagePin,
   type Conversation, type ConversationMessage, type Member, type NewChatMessage,
   type NotificationList, type PinChange, type Project, type PushDeviceInfo, type PushStatus,
-  type PushSubscriptionInput, type ServerEvent,
+  type ProjectLink, type PushSubscriptionInput, type ServerEvent,
 } from "@app/shared";
 
 const TOKEN_KEY = "coredesk.mobile.token";
@@ -120,6 +120,10 @@ export const projectChatApi = {
     req<ChatMessage>(`/api/projects/${encodeURIComponent(key)}/messages`, { method: "POST", body }),
   markRead: (key: string) =>
     req<{ ids: number[]; unread: number }>(`/api/projects/${encodeURIComponent(key)}/chat/read`, { method: "POST" }),
+};
+
+export const linksApi = {
+  list: (key: string) => req<ProjectLink[]>(`/api/projects/${encodeURIComponent(key)}/links`),
 };
 
 export const messagesApi = {

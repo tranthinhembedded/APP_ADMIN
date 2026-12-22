@@ -363,6 +363,22 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS push_subscriptions_member_idx ON push_subscriptions(LOWER(member_name));
   `,
+  // 23: liên kết cần thiết của dự án
+  `
+  CREATE TABLE IF NOT EXISTS project_links (
+    id         SERIAL PRIMARY KEY,
+    project_id INT  NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    url        TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    group_name TEXT NOT NULL DEFAULT '',
+    note       TEXT NOT NULL DEFAULT '',
+    pinned     BOOLEAN NOT NULL DEFAULT false,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS project_links_project_idx ON project_links(project_id, created_at DESC);
+  `,
 ];
 
 export type Db = PGlite;

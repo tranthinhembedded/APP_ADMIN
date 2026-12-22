@@ -141,6 +141,38 @@ export const FILE_NAME_HEADER = "x-file-name";
 export const FILE_FOLDER_HEADER = "x-file-folder";
 export const MAX_FILE_MB = 500;
 
+// ---- Liên kết cần thiết của dự án ----
+export const LINK_URL_MAX = 2000;
+export const LINK_TITLE_MAX = 200;
+export const LINK_GROUP_MAX = 60;
+export const LINK_NOTE_MAX = 500;
+export interface ProjectLink {
+  id: number;
+  projectId: number;
+  url: string;
+  title: string;
+  group: string; // nhóm tự gõ (VD: "Datasheet", "Mua hàng"), "" = chưa phân nhóm
+  note: string;
+  pinned: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+/** Bỏ trống title thì server tự lấy tên trang. */
+export interface NewLink { url: string; title?: string; group?: string; note?: string; pinned?: boolean }
+export type LinkPatch = Partial<NewLink>;
+/** Thêm https:// khi thiếu, chỉ nhận http/https. Không hợp lệ thì trả null. */
+export function normalizeLinkUrl(raw: string): string | null {
+  const t = raw.trim();
+  if (!t || t.length > LINK_URL_MAX || /\s/.test(t)) return null;
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(t) ? t : `https://${t}`);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---- Lịch họp ----
 export const MEETING_MODES = ["meet", "in_person"] as const;
 export type MeetingMode = (typeof MEETING_MODES)[number]; // meet = Google Meet, in_person = họp trực tiếp
@@ -264,8 +296,8 @@ export const SEARCH_LIMIT = 40;
 export const SEARCH_LIMIT_MAX = 80;
 export const SEARCH_PER_KIND = 10;
 export interface GlobalSearchHit {
-  kind: "issue" | "doc" | "error" | "file" | "meeting" | "chat" | "dm";
-  id: number; // id của việc / tài liệu / lỗi / file / cuộc họp / tin nhắn
+  kind: "issue" | "doc" | "error" | "file" | "link" | "meeting" | "chat" | "dm";
+  id: number; // id của việc / tài liệu / lỗi / file / liên kết / cuộc họp / tin nhắn
   projectKey?: string;
   projectName?: string;
   conversationId?: number; // kind = "dm"
@@ -275,6 +307,7 @@ export interface GlobalSearchHit {
   snippet?: string;
   meta?: string; // trạng thái việc, mức độ lỗi, người làm…
   createdAt?: string;
+  url?: string; // kind = "link"
 }
 export interface GlobalSearchResult {
   query: string;
@@ -643,7 +676,7 @@ export type ActivityAction =
   | "error.created" | "error.fixed" | "error.reopened" | "error.updated"
   | "check.added" | "check.done" | "check.undone" | "check.removed"
   | "project.created" | "doc.created" | "doc.updated" | "doc.deleted"
-  | "file.uploaded" | "file.deleted" | "meeting.created" | "meeting.updated" | "meeting.deleted"
+  | "file.uploaded" | "file.deleted" | "link.added" | "link.deleted" | "meeting.created" | "meeting.updated" | "meeting.deleted"
   | "repo.created" | "repo.pushed"
   | "board.created" | "board.renamed" | "board.deleted" | "board.edited"
   | "report.sent";
@@ -821,6 +854,8 @@ export type ServerEvent =
   | { type: "file.added"; file: FileInfo }
   | { type: "file.updated"; file: FileInfo }
   | { type: "file.deleted"; id: number; projectId: number }
+  | { type: "link.upserted"; link: ProjectLink }
+  | { type: "link.deleted"; id: number; projectId: number }
   | { type: "meeting.upserted"; meeting: Meeting }
   | { type: "meeting.deleted"; id: number; projectId: number }
   | { type: "chat.added"; message: ChatMessage }
