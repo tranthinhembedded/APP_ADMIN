@@ -1,4 +1,4 @@
-// Tìm toàn cục (Ctrl+K): việc, tài liệu, lỗi, file, lịch họp, chat dự án, chat cá nhân/nhóm.
+// Tìm toàn cục (Ctrl+K): việc, tài liệu, lỗi, file, liên kết, lịch họp, chat dự án, chat cá nhân/nhóm.
 // Phạm vi do index.ts truyền vào (chỉ dự án mình vào được, cuộc trò chuyện mình là thành viên).
 // PGlite không có unaccent nên đọc các cột chữ rồi so khớp không dấu trong JS; quy mô 2–3 người nên đủ nhanh.
 import {
@@ -80,6 +80,13 @@ export async function globalSearch(db: Db, scope: SearchScope, q: string, limit:
       kind: "file", id: r.id, ...at(r.project_id), title: r.name, meta: r.uploaded_by || undefined, createdAt: iso(r.created_at),
     }));
 
+    const links = (await db.query<{ id: number; project_id: number; url: string; title: string; group_name: string; note: string; created_at: Date }>(
+      `SELECT id, project_id, url, title, group_name, note, created_at FROM project_links WHERE project_id = ANY($1::int[]) ORDER BY pinned DESC, created_at DESC`, [pids])).rows;
+    take(links, (r) => `${r.title} ${r.url} ${r.group_name} ${r.note}`, (r) => ({
+      kind: "link", id: r.id, ...at(r.project_id), title: r.title, url: r.url,
+      snippet: r.note ? snippetAround(r.note, q) : undefined, meta: r.group_name || new URL(r.url).hostname, createdAt: iso(r.created_at),
+    }));
+
     const meetings = (await db.query<{
       id: number; project_id: number; title: string; location: string; attendees: string; notes: string; starts_at: Date;
     }>(
@@ -116,6 +123,6 @@ export async function globalSearch(db: Db, scope: SearchScope, q: string, limit:
     for (const g of groups) if (i < g.length && out.length < limit) out.push(g[i]);
   }
   // Trả gom theo nhóm (đúng thứ tự nhóm ở trên) để giao diện chia mục dễ.
-  const order = ["issue", "doc", "error", "file", "meeting", "chat", "dm"];
+  const order = ["issue", "doc", "error", "file", "link", "meeting", "chat", "dm"];
   return out.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 }

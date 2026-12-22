@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   STATUS_LABEL, foldVi,
-  type Doc, type ErrorLog, type FileInfo, type GlobalSearchHit, type Issue, type Meeting, type Project,
+  type Doc, type ErrorLog, type FileInfo, type GlobalSearchHit, type Issue, type Meeting, type Project, type ProjectLink,
 } from "@app/shared";
 import { globalSearch } from "../api";
-import { IconBoard, IconChat, IconDocs, IconErrors, IconFiles, IconMeetings, IconSearch, IconUsers } from "../icons";
+import { IconBoard, IconChat, IconDocs, IconErrors, IconExternal, IconFiles, IconMeetings, IconSearch, IconUsers } from "../icons";
 import { fmtDateTime } from "../ui";
 
 export interface SearchHit {
@@ -24,6 +24,7 @@ const GROUP_LABEL: Record<GlobalSearchHit["kind"], string> = {
   doc: "Tài liệu",
   error: "Error log",
   file: "File Drive",
+  link: "Liên kết",
   meeting: "Lịch họp",
   chat: "Chat nhóm dự án",
   dm: "Chat cá nhân / nhóm riêng",
@@ -34,22 +35,24 @@ const KIND_ICON: Record<GlobalSearchHit["kind"], ReactNode> = {
   doc: <IconDocs size={15} />,
   error: <IconErrors size={15} />,
   file: <IconFiles size={15} />,
+  link: <IconExternal size={15} />,
   meeting: <IconMeetings size={15} />,
   chat: <IconChat size={15} />,
   dm: <IconUsers size={15} />,
 };
 
 export function CommandPalette({
-  base, projects, activeKey, issues, docs, files, errors, meetings,
-  onSelectProject, onJumpIssue, onJumpDoc, onJumpFiles, onJumpError, onJumpMeeting, onJumpChat, onJumpConv, onClose,
+  base, projects, activeKey, issues, docs, files, links, errors, meetings,
+  onSelectProject, onJumpIssue, onJumpDoc, onJumpFiles, onJumpLink, onJumpError, onJumpMeeting, onJumpChat, onJumpConv, onClose,
 }: {
   base: string;
   projects: Project[]; activeKey: string | null;
-  issues: Issue[]; docs: Doc[]; files: FileInfo[]; errors: ErrorLog[]; meetings: Meeting[];
+  issues: Issue[]; docs: Doc[]; files: FileInfo[]; links: ProjectLink[]; errors: ErrorLog[]; meetings: Meeting[];
   onSelectProject: (key: string) => void;
   onJumpIssue: (id: number, projectKey?: string) => void;
   onJumpDoc: (id: number, projectKey?: string) => void;
   onJumpFiles: (projectKey?: string) => void;
+  onJumpLink: (id: number, projectKey?: string) => void;
   onJumpError: (id: number, projectKey?: string) => void;
   onJumpMeeting: (id: number, projectKey?: string) => void;
   onJumpChat: (projectKey: string) => void;
@@ -121,6 +124,16 @@ export function CommandPalette({
         });
       }
     }
+    for (const l of links) {
+      if (match(l.title, l.url, l.group, l.note)) {
+        out.push({
+          id: `l-${l.id}`, group: "Liên kết", title: l.title,
+          meta: l.group || l.url,
+          icon: <IconExternal size={15} />,
+          run: () => { onJumpLink(l.id); onClose(); },
+        });
+      }
+    }
     for (const m of meetings) {
       if (match(m.title, m.attendees, m.notes)) {
         out.push({
@@ -143,7 +156,7 @@ export function CommandPalette({
       }
     }
     return out.slice(0, 30);
-  }, [q, issues, docs, errors, files, meetings, projects, activeKey, onJumpIssue, onJumpDoc, onJumpError, onJumpFiles, onJumpMeeting, onSelectProject, onClose]);
+  }, [q, issues, docs, errors, files, links, meetings, projects, activeKey, onJumpIssue, onJumpDoc, onJumpError, onJumpFiles, onJumpLink, onJumpMeeting, onSelectProject, onClose]);
 
   const hits = useMemo<SearchHit[]>(() => {
     if (!q.trim() || remote === null) return localHits;
@@ -166,6 +179,7 @@ export function CommandPalette({
         else if (h.kind === "doc") onJumpDoc(h.id, projKey);
         else if (h.kind === "error") onJumpError(h.id, projKey);
         else if (h.kind === "file") onJumpFiles(projKey);
+        else if (h.kind === "link") onJumpLink(h.id, projKey);
         else if (h.kind === "meeting") onJumpMeeting(h.id, projKey);
         else if (h.kind === "chat" && projKey) onJumpChat(projKey);
         else if (h.kind === "dm" && h.conversationId != null) onJumpConv(h.conversationId);
@@ -189,7 +203,7 @@ export function CommandPalette({
       });
     }
     return out;
-  }, [q, remote, localHits, projects, onSelectProject, onJumpIssue, onJumpDoc, onJumpError, onJumpFiles, onJumpMeeting, onJumpChat, onJumpConv, onClose]);
+  }, [q, remote, localHits, projects, onSelectProject, onJumpIssue, onJumpDoc, onJumpError, onJumpFiles, onJumpLink, onJumpMeeting, onJumpChat, onJumpConv, onClose]);
 
   useEffect(() => { setIdx(0); }, [q, remote]);
 

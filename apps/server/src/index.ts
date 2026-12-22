@@ -20,7 +20,7 @@ import {
   BOARD_IMAGE_MAX_MB, BOARD_TITLE_MAX, type BoardPatch, type ClientEvent,
   MAIL_BODY_MAX_KB, MAIL_RECIPIENTS_MAX, MAIL_SUBJECT_MAX, type MailPatch,
   hasAssignee, SEARCH_LIMIT, SEARCH_LIMIT_MAX, type ChatMessageEdit, type ChatMessagePin, type GlobalSearchResult, type MyIssue,
-  type PushStatus, type PushSubscriptionInput,
+  type PushStatus, type PushSubscriptionInput, type LinkPatch, type NewLink,
 } from "@app/shared";
 import {
   createIssue, createProject, deleteIssue, deleteProject, getIssue, getProjectById, getProjectByKey, listIssues, listIssuesOfProjects, listProjects,
@@ -59,6 +59,7 @@ import { EMAIL_RE, GmailError, GmailRelay } from "./gmail.js";
 import { findRepoRow, getRepoRow, insertRepo, listRepoRows, setRepoDescription, toRepo, touchPushed, type RepoRow } from "./repos.js";
 import { DAILY_DATE_RE, carryOverDailyTasks, createDailyTask, deleteDailyTask, listDailyDates, listDailyTasks, updateDailyTask } from "./daily.js";
 import { PushService, pushDirFor } from "./push.js";
+import { createLink, deleteLink, listLinks, updateLink } from "./links.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -466,6 +467,7 @@ const ITEM_PROJECT_SQL: Record<string, string> = {
   boards: `SELECT project_id FROM boards WHERE id = $1`,
   mails: `SELECT project_id FROM mails WHERE id = $1`,
   files: `SELECT project_id FROM files WHERE id = $1`,
+  links: `SELECT project_id FROM project_links WHERE id = $1`,
   meetings: `SELECT project_id FROM meetings WHERE id = $1`,
   errors: `SELECT project_id FROM error_logs WHERE id = $1`,
   repos: `SELECT project_id FROM repos WHERE id = $1`,
@@ -502,6 +504,9 @@ const ROUTE_PERM: Record<string, Permission> = {
   "POST /api/projects/:key/files": "file.upload",
   "PATCH /api/files/:id": "file.upload",
   "DELETE /api/files/:id": "file.delete",
+  "POST /api/projects/:key/links": "doc.edit",
+  "PATCH /api/links/:id": "doc.edit",
+  "DELETE /api/links/:id": "doc.edit",
   "POST /api/projects/:key/meetings": "meeting.edit",
   "PATCH /api/meetings/:id": "meeting.edit",
   "POST /api/meetings/:id/meet": "meeting.edit",
@@ -1984,6 +1989,39 @@ app.get<{ Querystring: { q?: string; limit?: string } }>("/api/search", async (r
   }));
   const hits = await globalSearch(db, { projects, conversations }, query, limit);
   return { query, hits } satisfies GlobalSearchResult;
+});
+
+// ---- liên kết cần thiết của dự án ----
+app.get<{ Params: { key: string } }>("/api/projects/:key/links", async (req, reply) => {
+  const pid = await projectId(db, req.params.key);
+  if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
+  return listLinks(db, pid);
+});
+app.post<{ Params: { key: string }; Body: NewLink }>("/api/projects/:key/links", async (req, reply) => {
+  const pid = await projectId(db, req.params.key);
+  if (pid == null) return reply.code(404).send({ error: "Không có dự án" });
+  const link = await createLink(db, pid, req.body, actorOf(req));
+  if (typeof link === "string") return reply.code(400).send({ error: link });
+  changed();
+  broadcast({ type: "link.upserted", link });
+  await log(pid, actorOf(req), "link.added", null, { title: link.title });
+  return reply.code(201).send(link);
+});
+app.patch<{ Params: { id: string }; Body: LinkPatch }>("/api/links/:id", async (req, reply) => {
+  const link = await updateLink(db, Number(req.params.id), req.body);
+  if (typeof link === "string") return reply.code(400).send({ error: link });
+  if (!link) return reply.code(404).send({ error: "Không có liên kết này" });
+  changed();
+  broadcast({ type: "link.upserted", link });
+  return link;
+});
+app.delete<{ Params: { id: string } }>("/api/links/:id", async (req, reply) => {
+  const link = await deleteLink(db, Number(req.params.id));
+  if (!link) return reply.code(404).send({ error: "Không có liên kết này" });
+  changed();
+  broadcast({ type: "link.deleted", id: link.id, projectId: link.projectId });
+  await log(link.projectId, actorOf(req), "link.deleted", null, { title: link.title });
+  return { ok: true };
 });
 
 // ---- trò chuyện kiểu Teams: nhóm, cá nhân ----

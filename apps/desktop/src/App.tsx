@@ -4,7 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import {
   CHAT_PAGE, ISSUE_STATUSES, STATUS_LABEL, chatSnippet, formatAssignees, hasAssignee, parseAssignees,
   type Activity, type AppNotification, type AppUpdateInfo, type BoardInfo, type ChatAttachment, type ChatMessage, type BackupInfo, type ChecklistItem, type Conversation, type ConversationInfo,
-  type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount,
+  type ConversationMessage, type ConversationPatch, type DailyDateSummary, type DailyTask, type DailyTaskPatch, type Doc, type DocPatch, type FileInfo, type GmailAccount, type LinkPatch, type NewLink, type ProjectLink,
   type GoogleClientConfig, type GoogleStatus, type IssueComment, type IssuePatch, type MailSummary, type Meeting, type MeetingPatch, type MeetingResult,
   type Member, type MyIssue, type NewConversation, type NewIssueComment, type NewMeeting, type NewProject, type ErrorLog, type ErrorPatch, type HealthInfo,
   type Issue, type IssueStatus, type NewErrorLog, type Project, type Repo, type TrashItem,
@@ -31,6 +31,7 @@ import { ActivityView } from "./views/ActivityView";
 import { TimelineView } from "./views/TimelineView";
 import { DocsView, type DocPatchResult } from "./views/DocsView";
 import { FilesView } from "./views/FilesView";
+import { LinksView } from "./views/LinksView";
 import { TrashModal } from "./views/TrashModal";
 import { MeetingsView, meetCode } from "./views/MeetingsView";
 import { NewProjectDialog } from "./views/NewProject";
@@ -51,10 +52,10 @@ import type { ParsedKanbanRow } from "./kanbanImport";
 
 const WhiteboardView = lazy(() => import("./views/WhiteboardView"));
 
-type View = "today" | "my" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "meetings" | "errors" | "report" | "activity" | "members";
-const VIEWS: Exclude<View, "today" | "my">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "meetings", "errors", "report", "activity", "members"];
+type View = "today" | "my" | "board" | "timeline" | "chat" | "code" | "docs" | "whiteboard" | "files" | "links" | "meetings" | "errors" | "report" | "activity" | "members";
+const VIEWS: Exclude<View, "today" | "my">[] = ["board", "timeline", "chat", "code", "docs", "whiteboard", "files", "links", "meetings", "errors", "report", "activity", "members"];
 const VIEW_LABEL: Record<View, string> = {
-  today: "Việc hôm nay", my: "Việc của tôi", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký", members: "Thành viên",
+  today: "Việc hôm nay", my: "Việc của tôi", board: "Board", timeline: "Timeline", chat: "Chat", code: "Mã nguồn", docs: "Tài liệu", whiteboard: "Bảng trắng", files: "File Drive", links: "Liên kết", meetings: "Lịch họp", errors: "Error log", report: "Báo cáo", activity: "Nhật ký", members: "Thành viên",
 };
 const VIEW_ICON: Record<View, ReactNode> = {
   today: <IconCheck size={15} />,
@@ -66,6 +67,7 @@ const VIEW_ICON: Record<View, ReactNode> = {
   docs: <IconDocs size={15} />,
   whiteboard: <IconWhiteboard size={15} />,
   files: <IconFiles size={15} />,
+  links: <IconExternal size={15} />,
   meetings: <IconMeetings size={15} />,
   errors: <IconErrors size={15} />,
   report: <IconMail size={15} />,
@@ -76,6 +78,8 @@ const VIEW_ICON: Record<View, ReactNode> = {
 /** Cập nhật danh sách theo id: có thì thay, chưa có thì thêm. */
 const upsert = <T extends { id: number }>(list: T[], x: T, front = false) =>
   list.some((y) => y.id === x.id) ? list.map((y) => (y.id === x.id ? x : y)) : front ? [x, ...list] : [...list, x];
+/** Giống thứ tự server: ghim lên đầu, mới trước. */
+const sortLinks = (l: ProjectLink[]) => [...l].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt));
 
 function parseSemver(v: string): [number, number, number] | null {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(v.trim());
@@ -396,6 +400,8 @@ function Shell({
   const [mails, setMails] = useState<MailSummary[]>([]);
   const [gmail, setGmail] = useState<GmailAccount | null>(loadGmail);
   const [files, setFiles] = useState<FileInfo[]>([]);
+  const [links, setLinks] = useState<ProjectLink[]>([]);
+  const [focusLink, setFocusLink] = useState<number | null>(null);
   const [trash, setTrash] = useState<TrashItem[]>([]);
   const [trashOpen, setTrashOpen] = useState(false);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
@@ -447,6 +453,7 @@ function Shell({
     [projects],
   );
   const parentProject = project?.parentId ? (projects.find((p) => p.id === project.parentId) ?? null) : null;
+  const activeRoot = parentProject ?? project;
   // Sự kiện realtime chỉ nhận khi đúng dự án đang mở.
   const projectId = useRef<number | null>(null);
   projectId.current = project?.id ?? null;
@@ -670,13 +677,15 @@ function Shell({
     ]);
     setIssues(is); setErrors(es); setActivity(as); setDocs(ds); setFiles(fs); setMeetings(ms);
     // Trạm chủ bản cũ chưa có chat/mã nguồn/bảng trắng/báo cáo/thùng rác: bỏ qua, các màn khác vẫn chạy.
-    const [cm, rs, bs, ml, tr] = await Promise.all([
+    const [cm, rs, bs, ml, tr, lk] = await Promise.all([
       api<ChatMessage[]>(base, `/api/projects/${key}/messages`).catch(() => []),
       code.listRepos(base, key).catch(() => []),
       listBoards(base, key).catch(() => []),
       listMails(base, key).catch(() => []),
       trashApi.list(base, key).catch(() => []),
+      api<ProjectLink[]>(base, `/api/projects/${key}/links`).catch(() => []),
     ]);
+    setLinks(lk);
     setMessages(cm); setChatMore(cm.length === CHAT_PAGE); setChatSeen({ key, id: Number(localStorage.getItem(`app-admin.chatSeen.${key}`)) || (cm.at(-1)?.id ?? 0) });
     setRepos(rs);
     setBoards(bs);
@@ -844,6 +853,8 @@ function Shell({
     if (ev.type === "file.added" && mine(ev.file.projectId)) setFiles((l) => upsert(l, ev.file, true));
     if (ev.type === "file.updated" && mine(ev.file.projectId)) setFiles((l) => l.map((x) => (x.id === ev.file.id ? ev.file : x)));
     if (ev.type === "file.deleted" && mine(ev.projectId)) setFiles((l) => l.filter((x) => x.id !== ev.id));
+    if (ev.type === "link.upserted" && mine(ev.link.projectId)) setLinks((l) => sortLinks(upsert(l, ev.link, true)));
+    if (ev.type === "link.deleted" && mine(ev.projectId)) setLinks((l) => l.filter((x) => x.id !== ev.id));
     if (ev.type === "trash.changed" && mine(ev.projectId) && activeRef.current) {
       void trashApi.list(base, activeRef.current).then(setTrash).catch(() => {});
     }
@@ -1280,6 +1291,17 @@ function Shell({
       flash(folder ? `Đã chuyển vào thư mục "${folder}"` : "Đã bỏ phân loại thư mục", true);
     } catch (e) { flash(`Không đổi được thư mục: ${(e as Error).message}`); }
   };
+  const addLink = async (body: NewLink) => {
+    const it = await call<ProjectLink>(`/api/projects/${active}/links`, "POST", body);
+    if (it) setLinks((l) => sortLinks(upsert(l, it, true)));
+    return !!it;
+  };
+  const patchLink = async (id: number, p: LinkPatch) => {
+    const it = await call<ProjectLink>(`/api/links/${id}`, "PATCH", p);
+    if (it) setLinks((l) => sortLinks(upsert(l, it)));
+    return !!it;
+  };
+  const deleteLink = async (id: number) => { if (await call(`/api/links/${id}`, "DELETE")) setLinks((l) => l.filter((x) => x.id !== id)); };
   const restoreTrash = async (id: number) => {
     if (!canEdit()) return;
     try {
@@ -1875,6 +1897,34 @@ function Shell({
         </div>
       )}
       <div className="body">
+        {rootProjects.length > 0 && (
+          // Cột dự án: bấm một lần là đổi dự án, số là thông báo chưa đọc của dự án đó (gồm dự án con). Style tạm inline, agy chuyển vào styles.css.
+          <nav className="proj-rail" aria-label="Dự án"
+            style={{ width: 56, flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: "12px 0", overflowY: "auto", background: "var(--side)", borderRight: "1px solid var(--split)" }}>
+            {rootProjects.map((p) => {
+              const keys = new Set([p.key, ...projects.filter((x) => x.parentId === p.id).map((x) => x.key)]);
+              const unread = notifications.reduce((n, x) => n + (!x.read && x.link.projectKey && keys.has(x.link.projectKey) ? Math.max(1, x.count) : 0), 0);
+              const on = p.id === activeRoot?.id;
+              return (
+                <button key={p.id} type="button" className="proj-tile" title={`${p.name} (${p.key})`} aria-label={p.name} aria-current={on || undefined}
+                  onClick={() => {
+                    setActiveConvId(null);
+                    if (on) return;
+                    setActive(p.key); setCollapsed((c) => ({ ...c, [p.key]: false })); setView("board"); setSelIssue(null);
+                  }}
+                  style={{ position: "relative", width: 40, height: 40, flex: "none", borderRadius: 10, cursor: "pointer", font: "inherit", fontSize: 11.5, fontWeight: 700, letterSpacing: 0.3,
+                    color: on ? "#ffffff" : "var(--muted)", background: on ? "var(--acc-soft)" : "rgba(255, 255, 255, 0.04)", border: `1px solid ${on ? "var(--acc)" : "var(--line)"}` }}>
+                  {p.key.slice(0, 3)}
+                  {unread > 0 && (
+                    <span style={{ position: "absolute", top: -5, right: -6, minWidth: 18, height: 18, padding: "0 5px", borderRadius: 9, background: "var(--acc)", color: "#ffffff", fontSize: 10.5, lineHeight: "18px" }}>
+                      {unread > 99 ? "99+" : unread}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
         <aside className="side">
           <button className="searchbtn" onClick={() => setSearchOpen(true)}>
             <IconSearch size={14} />
@@ -1934,6 +1984,7 @@ function Shell({
                         {v === "whiteboard" && boards.length > 0 && <span className="r">{boards.length}</span>}
                         {v === "report" && mails.length > 0 && <span className="r">{mails.length}</span>}
                         {v === "files" && files.length > 0 && <span className="r">{files.length}</span>}
+                        {v === "links" && links.length > 0 && <span className="r">{links.length}</span>}
                         {v === "meetings" && (() => { const n = meetings.filter((m) => new Date(m.startsAt).getTime() + m.minutes * 60_000 > Date.now()).length; return n > 0 && <span className="r">{n}</span>; })()}
                         {v === "members" && <span className="r">{p.members.length}</span>}
                       </div>
@@ -1942,7 +1993,7 @@ function Shell({
                 </>
               );
 
-              return rootProjects.map((p) => {
+              return rootProjects.filter((p) => p.id === activeRoot?.id).map((p) => {
                 const isAct = p.key === active;
                 const openMenu = isAct && !collapsed[p.key];
                 const subs = projects.filter((x) => x.parentId === p.id);
@@ -1981,7 +2032,6 @@ function Shell({
                         </button>
                       )}
                     </div>
-                    {openMenu && renderViews(p, false)}
                     {subs.length > 0 && (
                       <div className="subproj-tree">
                         {subs.map((sp) => {
@@ -2015,6 +2065,7 @@ function Shell({
                         })}
                       </div>
                     )}
+                    {openMenu && renderViews(p, false)}
                   </div>
                 );
               });
@@ -2195,6 +2246,8 @@ function Shell({
             : view === "files" ? <FilesView project={project} files={files} base={base} user={cfg.userName} filesDir={filesDir} isHost={isLocalHost}
                 canEdit={canEdit} onDelete={deleteFile} onChangeFolder={changeFileFolder} onFlash={flash}
                 onOpenFolder={() => filesDir && open(files.length ? `${filesDir}${filesDir.includes("\\") ? "\\" : "/"}${project.key}` : filesDir)} />
+            : view === "links" ? <LinksView project={project} links={links} focusId={focusLink}
+                onAdd={addLink} onUpdate={patchLink} onDelete={deleteLink} onOpen={open} onFlash={flash} />
             : view === "meetings" ? <MeetingsView project={project} meetings={meetings} me={cfg.userName} focusId={focusMeeting}
                 google={google} isHost={isAdmin} onCreate={createMeeting} onPatch={patchMeeting} onDelete={deleteMeeting}
                 onCreateMeetRoom={createMeetRoom} onGoogleConfig={saveGoogleConfig} onGoogleConnect={connectGoogle} onGoogleDisconnect={disconnectGoogle} onOpen={open} />
@@ -2348,11 +2401,12 @@ function Shell({
       {searchOpen && (
         <CommandPalette
           base={base}
-          projects={projects} activeKey={active} issues={issues} docs={docs} files={files} errors={errors} meetings={meetings}
+          projects={projects} activeKey={active} issues={issues} docs={docs} files={files} links={links} errors={errors} meetings={meetings}
           onSelectProject={(k) => { setActive(k); setCollapsed((c) => ({ ...c, [k]: false })); setActiveConvId(null); setView("board"); setSelIssue(null); }}
           onJumpIssue={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setMyOnly(false); setActiveConvId(null); setView("board"); setSelIssue(id); }}
           onJumpDoc={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusDoc(id); setView("docs"); }}
           onJumpFiles={(pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setView("files"); }}
+          onJumpLink={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusLink(id); setView("links"); }}
           onJumpError={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusError(id); setView("errors"); }}
           onJumpMeeting={(id, pk) => { if (pk && pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setFocusMeeting(id); setView("meetings"); }}
           onJumpChat={(pk) => { if (pk !== active) { setActive(pk); setCollapsed((c) => ({ ...c, [pk]: false })); } setActiveConvId(null); setView("chat"); }}

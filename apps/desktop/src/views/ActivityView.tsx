@@ -32,6 +32,8 @@ export function activityText(a: Activity): string {
     case "doc.deleted": return "xóa tài liệu";
     case "file.uploaded": return "tải file lên";
     case "file.deleted": return "xóa file";
+    case "link.added": return "lưu liên kết";
+    case "link.deleted": return "xóa liên kết";
     case "meeting.created": return `lên lịch họp ${when(a.detail.to)}`;
     case "meeting.updated": return `đổi lịch họp ${when(a.detail.to)}`;
     case "meeting.deleted": return "hủy cuộc họp";

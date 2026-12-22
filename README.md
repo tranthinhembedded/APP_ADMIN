@@ -103,6 +103,7 @@ Server có sẵn git. Clone bằng tên và PIN, push xong là app hiện ngay c
 
 - **Việc hôm nay:** mỗi người tự lên danh sách việc trong ngày, kéo từ việc được giao sang.
 - **File Drive:** kho file của dự án, có thư mục và thùng rác.
+- **Liên kết:** lưu link cần thiết của dự án (datasheet, trang mua hàng…), dán địa chỉ là tự lấy tên trang, chia nhóm, ghim lên đầu, tìm được bằng Ctrl+K, xem được trên điện thoại.
 - **Error log:** ghi lỗi gặp khi chạy thử, mức độ, người xử lý, gắn với việc liên quan.
 - **Báo cáo:** tổng hợp tiến độ dự án và gửi bằng Gmail.
 - **Phân quyền:** đăng nhập bằng tên và PIN; quản trị tích quyền cho từng người, mỗi người chỉ thấy dự án mình tham gia.
