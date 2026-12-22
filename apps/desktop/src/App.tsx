@@ -453,6 +453,7 @@ function Shell({
     [projects],
   );
   const parentProject = project?.parentId ? (projects.find((p) => p.id === project.parentId) ?? null) : null;
+  const activeRoot = parentProject ?? project;
   // Sự kiện realtime chỉ nhận khi đúng dự án đang mở.
   const projectId = useRef<number | null>(null);
   projectId.current = project?.id ?? null;
@@ -1896,6 +1897,34 @@ function Shell({
         </div>
       )}
       <div className="body">
+        {rootProjects.length > 0 && (
+          // Cột dự án: bấm một lần là đổi dự án, số là thông báo chưa đọc của dự án đó (gồm dự án con). Style tạm inline, agy chuyển vào styles.css.
+          <nav className="proj-rail" aria-label="Dự án"
+            style={{ width: 56, flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: "12px 0", overflowY: "auto", background: "var(--side)", borderRight: "1px solid var(--split)" }}>
+            {rootProjects.map((p) => {
+              const keys = new Set([p.key, ...projects.filter((x) => x.parentId === p.id).map((x) => x.key)]);
+              const unread = notifications.reduce((n, x) => n + (!x.read && x.link.projectKey && keys.has(x.link.projectKey) ? Math.max(1, x.count) : 0), 0);
+              const on = p.id === activeRoot?.id;
+              return (
+                <button key={p.id} type="button" className="proj-tile" title={`${p.name} (${p.key})`} aria-label={p.name} aria-current={on || undefined}
+                  onClick={() => {
+                    setActiveConvId(null);
+                    if (on) return;
+                    setActive(p.key); setCollapsed((c) => ({ ...c, [p.key]: false })); setView("board"); setSelIssue(null);
+                  }}
+                  style={{ position: "relative", width: 40, height: 40, flex: "none", borderRadius: 10, cursor: "pointer", font: "inherit", fontSize: 11.5, fontWeight: 700, letterSpacing: 0.3,
+                    color: on ? "#ffffff" : "var(--muted)", background: on ? "var(--acc-soft)" : "rgba(255, 255, 255, 0.04)", border: `1px solid ${on ? "var(--acc)" : "var(--line)"}` }}>
+                  {p.key.slice(0, 3)}
+                  {unread > 0 && (
+                    <span style={{ position: "absolute", top: -5, right: -6, minWidth: 18, height: 18, padding: "0 5px", borderRadius: 9, background: "var(--acc)", color: "#ffffff", fontSize: 10.5, lineHeight: "18px" }}>
+                      {unread > 99 ? "99+" : unread}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
         <aside className="side">
           <button className="searchbtn" onClick={() => setSearchOpen(true)}>
             <IconSearch size={14} />
@@ -1964,7 +1993,7 @@ function Shell({
                 </>
               );
 
-              return rootProjects.map((p) => {
+              return rootProjects.filter((p) => p.id === activeRoot?.id).map((p) => {
                 const isAct = p.key === active;
                 const openMenu = isAct && !collapsed[p.key];
                 const subs = projects.filter((x) => x.parentId === p.id);
@@ -2003,7 +2032,6 @@ function Shell({
                         </button>
                       )}
                     </div>
-                    {openMenu && renderViews(p, false)}
                     {subs.length > 0 && (
                       <div className="subproj-tree">
                         {subs.map((sp) => {
@@ -2037,6 +2065,7 @@ function Shell({
                         })}
                       </div>
                     )}
+                    {openMenu && renderViews(p, false)}
                   </div>
                 );
               });
