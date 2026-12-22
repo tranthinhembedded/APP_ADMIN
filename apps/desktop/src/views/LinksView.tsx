@@ -61,18 +61,18 @@ export function LinksView({ project, links, focusId, onAdd, onUpdate, onDelete, 
       </div>
 
       {editable && (
-        <form className="row" style={{ gap: 8, marginBottom: 12 }} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <input className="inp" style={{ flex: "2 1 0", minWidth: 0 }} value={form.url} autoFocus={editId != null}
-            placeholder="Dán địa chỉ, VD: https://www.st.com/…" aria-label="Địa chỉ liên kết"
+        <form className="link-form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <input className="inp url" value={form.url} autoFocus={editId != null}
+            placeholder="Dán địa chỉ, VD: https://…" aria-label="Địa chỉ liên kết"
             onChange={(e) => setForm({ ...form, url: e.target.value })} />
-          <input className="inp" style={{ flex: "1 1 0", minWidth: 0 }} value={form.title} maxLength={LINK_TITLE_MAX}
+          <input className="inp" value={form.title} maxLength={LINK_TITLE_MAX}
             placeholder={editId != null ? "Tên liên kết" : "Tên (trống: tự lấy)"} aria-label="Tên liên kết"
             onChange={(e) => setForm({ ...form, title: e.target.value })} />
-          <input className="inp" style={{ flex: "0 1 170px", minWidth: 0 }} value={form.group} maxLength={LINK_GROUP_MAX} list="link-groups"
+          <input className="inp grp" value={form.group} maxLength={LINK_GROUP_MAX} list="link-groups"
             placeholder="Nhóm, VD: Mua hàng" aria-label="Nhóm"
             onChange={(e) => setForm({ ...form, group: e.target.value })} />
           <datalist id="link-groups">{groups.map((g) => <option key={g} value={g} />)}</datalist>
-          <input className="inp" style={{ flex: "1 1 0", minWidth: 0 }} value={form.note} maxLength={LINK_NOTE_MAX}
+          <input className="inp" value={form.note} maxLength={LINK_NOTE_MAX}
             placeholder="Ghi chú ngắn" aria-label="Ghi chú"
             onChange={(e) => setForm({ ...form, note: e.target.value })} />
           <button className="btnp" type="submit" disabled={!urlOk || busy}>
@@ -107,13 +107,13 @@ export function LinksView({ project, links, focusId, onAdd, onUpdate, onDelete, 
           {visible.map((l) => (
             <div key={l.id} id={`link-${l.id}`} className="tr ftr">
               <div className="wrap">
-                <a href={l.url} onClick={(e) => { e.preventDefault(); onOpen(l.url); }} title={l.url}><b>{l.title}</b></a>
+                <a className="link-title" href={l.url} onClick={(e) => { e.preventDefault(); onOpen(l.url); }} title={l.url}>{l.title}</a>
                 <div className="muted sm">{host(l.url)}{l.note ? ` · ${l.note}` : ""}</div>
               </div>
               <div className="muted sm">{l.group || "—"}</div>
               <div>
-                <button className="xbtn" disabled={!editable} aria-label={l.pinned ? "Bỏ ghim" : "Ghim lên đầu"} title={l.pinned ? "Bỏ ghim" : "Ghim lên đầu"}
-                  style={l.pinned ? { color: "var(--warn)" } : undefined} onClick={() => void onUpdate(l.id, { pinned: !l.pinned })}>
+                <button className={`xbtn link-pin ${l.pinned ? "on" : ""}`} disabled={!editable} aria-label={l.pinned ? "Bỏ ghim" : "Ghim lên đầu"} title={l.pinned ? "Bỏ ghim" : "Ghim lên đầu"}
+                  onClick={() => void onUpdate(l.id, { pinned: !l.pinned })}>
                   <IconPin size={14} />
                 </button>
               </div>

@@ -130,6 +130,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* ---- thanh trái ---- */
 .body { flex: 1; display: flex; min-height: 0; }
+/* cột dự án: mỗi dự án gốc một ô, bấm một lần là đổi dự án */
+.proj-rail { width: 56px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; overflow-y: auto; background: var(--side); border-right: 1px solid var(--split); }
+.proj-tile { position: relative; width: 40px; height: 40px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; font: inherit; font-size: 11.5px; font-weight: 700; letter-spacing: 0.03em; color: var(--muted); background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line); cursor: pointer; transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease); }
+.proj-tile:hover { color: var(--ink); border-color: var(--line-glow); }
+.proj-tile.on { color: #ffffff; background: var(--acc-soft); border-color: var(--acc); }
+.proj-tile .n { position: absolute; top: -5px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--acc); color: #ffffff; font-size: 10.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.proj-tile.add { border-style: dashed; }
+.proj-tile.add:hover:not(:disabled) { background: var(--acc); border-color: var(--acc); color: #ffffff; }
+.proj-tile:disabled { opacity: 0.4; cursor: default; }
 .side { width: 256px; background: var(--side); border-right: 1px solid var(--split); display: flex; flex-direction: column; font-size: 13.5px; flex: none; padding-top: 10px; }
 .searchbtn { margin: 2px 12px 10px; background: rgba(15, 31, 46, 0.65); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; text-align: left; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
 .searchbtn:hover { border-color: var(--line-glow); background: var(--surface-2); color: var(--ink); }
@@ -1784,3 +1793,15 @@ button.gstat:hover { border-color: var(--line-glow); background: var(--surface-2
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---- Liên kết ---- */
+.link-form { display: flex; gap: 8px; margin-bottom: 12px; }
+.link-form .inp { flex: 1 1 0; min-width: 0; }
+.link-form .inp.url { flex-grow: 2; }
+.link-form .inp.grp { flex: 0 1 190px; }
+.link-form button { flex: none; }
+.link-title { color: var(--ink); font-weight: 600; text-decoration: none; }
+.link-title:hover { color: var(--lav); text-decoration: underline; }
+.link-pin.on { color: var(--warn); }
+/* ô tìm trong .file-bar (cột dọc) không được co theo flex: 1 */
+.file-bar .bf-search { flex: none; }

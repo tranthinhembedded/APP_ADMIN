@@ -21,7 +21,7 @@ import {
 } from "./downloads";
 import { ACCOUNTS_EVENT, loadGmail } from "./gmail";
 import {
-  IconActivity, IconBoard, IconCalendar, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconFilter, IconFlag, IconLaptop, IconList, IconLogOut, IconMail, IconMeetings,
+  IconActivity, IconBoard, IconCalendar, IconChat, IconCheck, IconChevron, IconClose, IconCode, IconCoreDeskLogo, IconDocs, IconDownload, IconErrors, IconExternal, IconFiles, IconFilter, IconLink, IconFlag, IconLaptop, IconList, IconLogOut, IconMail, IconMeetings,
   IconPlus, IconRefresh, IconSearch, IconServer, IconSettings, IconTimeline, IconTrash, IconUpload, IconUserCheck, IconUserPlus, IconUsers, IconWhiteboard, IconWinClose, IconWinMax, IconWinMin,
 } from "./icons";
 import { STATUS_COLOR, avatarStyle, convTitle, fmtDate, initials, lateDays, loadNotifyMuted, otherMember, playNotifySound, saveNotifyMuted, sortConversations, sortNotifications } from "./ui";
@@ -67,7 +67,7 @@ const VIEW_ICON: Record<View, ReactNode> = {
   docs: <IconDocs size={15} />,
   whiteboard: <IconWhiteboard size={15} />,
   files: <IconFiles size={15} />,
-  links: <IconExternal size={15} />,
+  links: <IconLink size={15} />,
   meetings: <IconMeetings size={15} />,
   errors: <IconErrors size={15} />,
   report: <IconMail size={15} />,
@@ -1897,34 +1897,29 @@ function Shell({
         </div>
       )}
       <div className="body">
-        {rootProjects.length > 0 && (
-          // Cột dự án: bấm một lần là đổi dự án, số là thông báo chưa đọc của dự án đó (gồm dự án con). Style tạm inline, agy chuyển vào styles.css.
-          <nav className="proj-rail" aria-label="Dự án"
-            style={{ width: 56, flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: "12px 0", overflowY: "auto", background: "var(--side)", borderRight: "1px solid var(--split)" }}>
-            {rootProjects.map((p) => {
-              const keys = new Set([p.key, ...projects.filter((x) => x.parentId === p.id).map((x) => x.key)]);
-              const unread = notifications.reduce((n, x) => n + (!x.read && x.link.projectKey && keys.has(x.link.projectKey) ? Math.max(1, x.count) : 0), 0);
-              const on = p.id === activeRoot?.id;
-              return (
-                <button key={p.id} type="button" className="proj-tile" title={`${p.name} (${p.key})`} aria-label={p.name} aria-current={on || undefined}
-                  onClick={() => {
-                    setActiveConvId(null);
-                    if (on) return;
-                    setActive(p.key); setCollapsed((c) => ({ ...c, [p.key]: false })); setView("board"); setSelIssue(null);
-                  }}
-                  style={{ position: "relative", width: 40, height: 40, flex: "none", borderRadius: 10, cursor: "pointer", font: "inherit", fontSize: 11.5, fontWeight: 700, letterSpacing: 0.3,
-                    color: on ? "#ffffff" : "var(--muted)", background: on ? "var(--acc-soft)" : "rgba(255, 255, 255, 0.04)", border: `1px solid ${on ? "var(--acc)" : "var(--line)"}` }}>
-                  {p.key.slice(0, 3)}
-                  {unread > 0 && (
-                    <span style={{ position: "absolute", top: -5, right: -6, minWidth: 18, height: 18, padding: "0 5px", borderRadius: 9, background: "var(--acc)", color: "#ffffff", fontSize: 10.5, lineHeight: "18px" }}>
-                      {unread > 99 ? "99+" : unread}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        )}
+        <nav className="proj-rail" aria-label="Dự án">
+          {rootProjects.map((p) => {
+            // Số trên ô: thông báo chưa đọc của dự án và các dự án con.
+            const keys = new Set([p.key, ...projects.filter((x) => x.parentId === p.id).map((x) => x.key)]);
+            const unread = notifications.reduce((n, x) => n + (!x.read && x.link.projectKey && keys.has(x.link.projectKey) ? Math.max(1, x.count) : 0), 0);
+            const on = p.id === activeRoot?.id;
+            return (
+              <button key={p.id} type="button" className={`proj-tile ${on ? "on" : ""}`} title={`${p.name} (${p.key})`} aria-label={p.name} aria-current={on || undefined}
+                onClick={() => {
+                  setActiveConvId(null);
+                  if (on) return;
+                  setActive(p.key); setCollapsed((c) => ({ ...c, [p.key]: false })); setView("board"); setSelIssue(null);
+                }}>
+                {p.key.slice(0, 3)}
+                {unread > 0 && <span className="n">{unread > 99 ? "99+" : unread}</span>}
+              </button>
+            );
+          })}
+          <button type="button" className="proj-tile add" disabled={!can("project.manage")} onClick={() => canEdit() && openNewProject(null)}
+            aria-label="Thêm dự án" title={can("project.manage") ? "Thêm dự án" : "Chưa có quyền tạo dự án"}>
+            <IconPlus size={16} />
+          </button>
+        </nav>
         <aside className="side">
           <button className="searchbtn" onClick={() => setSearchOpen(true)}>
             <IconSearch size={14} />
@@ -1943,11 +1938,7 @@ function Shell({
             <span>Việc của tôi</span>
             <span className="r num">{myCount}</span>
           </div>
-          <div className="sec row">DỰ ÁN<div className="grow" />
-            <button className="addp" disabled={!can("project.manage")} onClick={() => canEdit() && openNewProject(null)} aria-label="Thêm dự án" title={can("project.manage") ? "Thêm dự án" : "Chưa có quyền tạo dự án"}>
-              <IconPlus size={14} />
-            </button>
-          </div>
+          <div className="sec">DỰ ÁN</div>
           <div className="side-scroll">
             {(() => {
               const selectProject = (p: Project) => {

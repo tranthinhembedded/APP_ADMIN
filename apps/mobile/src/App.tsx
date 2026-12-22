@@ -12,7 +12,7 @@ import {
   projectsApi, pushApi, type LinkState,
 } from "./api";
 import {
-  IconBack, IconBell, IconChat, IconCheck, IconClose, IconFile, IconHash,
+  IconBack, IconBell, IconChat, IconCheck, IconClose, IconFile, IconHash, IconLink,
   IconLogo, IconPaperclip, IconPin, IconPlus, IconSearch, IconSend, IconUser, IconVideo,
 } from "./icons";
 import {
@@ -923,7 +923,7 @@ function ChatRoomView({
               linksApi.list(room.key).then(setLinks).catch(() => { setLinks([]); onToast("Không tải được liên kết"); });
             }}
           >
-            <IconFile />
+            <IconLink />
           </button>
         )}
         <button
