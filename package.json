@@ -1,7 +1,7 @@
 {
   "name": "app-admin",
   "private": true,
-  "version": "0.12.11",
+  "version": "0.12.12",
   "workspaces": [
     "packages/*",
     "apps/*"
