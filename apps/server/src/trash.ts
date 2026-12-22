@@ -65,7 +65,7 @@ export async function listTrash(db: Db, projectKey: string): Promise<TrashItem[]
 
 export async function restoreTrashItem(
   db: Db, id: number, actor: string,
-): Promise<{ kind: TrashKind; projectId: number; issue?: Issue; doc?: Doc } | null> {
+): Promise<{ kind: TrashKind; projectId: number; issue?: Issue; doc?: Doc; fromDocId?: number } | null> {
   const r = (await db.query<TrashRow>(`SELECT * FROM trash_items WHERE id = $1`, [id])).rows[0];
   if (!r) return null;
   const pRow = (await db.query<{ key: string }>(`SELECT key FROM projects WHERE id = $1`, [r.project_id])).rows[0];
@@ -101,7 +101,7 @@ export async function restoreTrashItem(
   const doc = await createDoc(db, pRow.key, srcDoc.title, srcDoc.body ?? "", actor, null);
   if (!doc) return null;
   await db.query(`DELETE FROM trash_items WHERE id = $1`, [id]);
-  return { kind: "doc", projectId: r.project_id, doc };
+  return { kind: "doc", projectId: r.project_id, doc, fromDocId: srcDoc.id };
 }
 
 export async function deleteTrashItem(db: Db, id: number): Promise<TrashItem | null> {

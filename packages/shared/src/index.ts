@@ -141,6 +141,10 @@ export const FILE_NAME_HEADER = "x-file-name";
 export const FILE_FOLDER_HEADER = "x-file-folder";
 export const MAX_FILE_MB = 500;
 
+// ---- Ảnh của tài liệu: trỏ tới bằng ![chú thích](hinh/<tên file>) ----
+export const DOC_IMAGE_MAX_MB = 10;
+export interface DocImage { name: string; size: number; updatedAt: string }
+
 // ---- Liên kết cần thiết của dự án ----
 export const LINK_URL_MAX = 2000;
 export const LINK_TITLE_MAX = 200;

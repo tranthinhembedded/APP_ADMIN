@@ -168,6 +168,13 @@ describe("gộp DB hai máy", () => {
     assert.equal(copies, `DSP/_bang-trang/11\tDSP/_bang-trang/${id}\n`);
   });
 
+  test("tài liệu mới hai bên trùng id thì chép thư mục ảnh tài liệu", async () => {
+    const doc = (t: string) => `INSERT INTO docs (project_id, title, body, updated_by) VALUES (1,'${t}','','Đạt');`;
+    const { q, copies } = await merge(doc("mini"), doc("chính"));
+    const id = (await q(`SELECT id FROM docs WHERE title='chính'`))[0].id;
+    assert.equal(copies, `DSP/_tai-lieu/11\tDSP/_tai-lieu/${id}\n`);
+  });
+
   test("xóa thành viên và thu hồi phiên luôn thắng", async () => {
     const { q } = await merge(`UPDATE members SET last_seen=now(), perms='{}' WHERE name='An'; UPDATE auth_sessions SET last_seen=now()`,
       `DELETE FROM auth_sessions; DELETE FROM project_members WHERE member='An'; DELETE FROM members WHERE name='An'`);

@@ -6,7 +6,7 @@ import {
   type Board, type BoardInfo, type BoardPatch, type ClientEvent,
   type AccountCheck, type GmailAccount, type GmailAuthStart, type GoogleStatus, type Mail, type MailPatch, type MailSummary, type ProjectReport,
   type CommitDetail, type CommitSummary, type GitRef, type IssueCode, type IssueComment, type NewIssueComment, type NewRepo, type Repo, type RepoBlob, type RepoPatch, type RepoTree,
-  type ChatMessage, type ChatMessageEdit, type ChatMessagePin, type ConversationMessage, type Doc, type DocVersion, type FileInfo, type GlobalSearchResult, type Issue, type MyIssue, type TrashItem,
+  type ChatMessage, type ChatMessageEdit, type ChatMessagePin, type ConversationMessage, type Doc, type DocImage, type DocVersion, type FileInfo, type GlobalSearchResult, type Issue, type MyIssue, type TrashItem,
 } from "@app/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useSyncExternalStore } from "react";
@@ -485,6 +485,21 @@ export const docVersions = {
   list: (base: string, docId: number) => api<DocVersion[]>(base, `/api/docs/${docId}/versions`),
   restore: (base: string, docId: number, versionId: number) =>
     api<Doc>(base, `/api/docs/${docId}/restore`, { method: "POST", body: { versionId } }),
+};
+/** Ảnh của tài liệu, trỏ tới theo tên file. */
+export const docImages = {
+  list: (base: string, docId: number) => api<DocImage[]>(base, `/api/docs/${docId}/images`),
+  url: (base: string, docId: number, img: DocImage) =>
+    withToken(`${base}/api/docs/${docId}/images/${encodeURIComponent(img.name)}?v=${Date.parse(img.updatedAt)}`),
+  upload: async (base: string, docId: number, name: string, data: Blob): Promise<DocImage> => {
+    const r = await fetch(`${base}/api/docs/${docId}/images/${encodeURIComponent(name)}`, {
+      method: "PUT", headers: { ...authHeaders(), "content-type": "application/octet-stream" }, body: data,
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `HTTP ${r.status}`);
+    return r.json();
+  },
+  remove: (base: string, docId: number, name: string) =>
+    api<{ ok: true }>(base, `/api/docs/${docId}/images/${encodeURIComponent(name)}`, { method: "DELETE" }),
 };
 export const trashApi = {
   list: (base: string, projectKey: string) => api<TrashItem[]>(base, `/api/projects/${projectKey}/trash`),
